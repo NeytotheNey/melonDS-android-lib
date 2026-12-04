@@ -2371,6 +2371,10 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     // GPU::ComputePace: leaves a fence for each earlier render the GPU hasn't finished
     if (gpu.ComputePace != 0 || PaceFenceCount != 0)
         UpdatePace(gpu);
+    // GPU::Adaptive3D: an earlier render still unfinished means the GPU is behind. counted here,
+    // before the frame can be left out, and once a frame: not for a redraw
+    if (gpu.VCount == 215 && !PaceRedraw)
+        gpu.Adaptive3DCount.Late += PaceFenceCount >= 1;
     SLOW_LAP(Pace);
     // whether line 0 of this frame read the 3D back, for CanSkipForPace
     bool captured = CapturedSinceRender;

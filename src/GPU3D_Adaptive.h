@@ -29,7 +29,9 @@ namespace melonDS
 // GPU::Adaptive3DCount: what adaptive 3D did at line 215 since the frontend last zeroed it.
 // Renders were drawn, Skipped left out by the cadence, Flushes are the renders of a left-out scene
 // drawn because the scene stopped changing (also in Renders), and Refused are the renders the
-// cadence would have left out but the renderer's guards wouldn't let it (also in Renders)
+// cadence would have left out but the renderer's guards wouldn't let it (also in Renders). Late
+// counts the frames whose pacing check (GPU::GLPace, GPU::ComputePace) found an earlier frame's
+// fence unfinished, a sign the GPU is behind; with pacing off it stays 0
 
 // the guards that refused a render, as indices into Adaptive3DStats::Why and bits (1u << index) in
 // the renderers' masks. Line: not line 215, or a redraw. Targets, Seams, NeedsDepth, Sun: the GL
@@ -46,7 +48,7 @@ enum
 
 struct Adaptive3DStats
 {
-    u32 Renders = 0, Skipped = 0, Flushes = 0, Refused = 0;
+    u32 Renders = 0, Skipped = 0, Flushes = 0, Refused = 0, Late = 0;
     // how often each guard was among those that refused a render (AdaptiveWhy_*)
     u32 Why[AdaptiveWhy_Count] = {};
 

@@ -1089,8 +1089,9 @@ public:
     // sets it between frames; the renderers clamp what they read to 1..3
     int Adaptive3D = 1;
     // what adaptive 3D did at line 215, added to by the renderers on the emulator thread and read and
-    // zeroed by the frontend between frames (Adaptive3DStats)
-    Adaptive3DStats Adaptive3DCount;
+    // zeroed by the frontend between frames (Adaptive3DStats). mutable for the OpenGL renderer's
+    // Blit, which gets a const GPU and counts Late there
+    mutable Adaptive3DStats Adaptive3DCount;
     // debug only, compute renderer: 8, 16 or 32 forces that tile size at any scale where it can
     // work, for A/B runs. 0 is the size the scale picks (TileSizeForScale)
     int ComputeTileSize = 0;

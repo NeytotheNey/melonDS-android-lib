@@ -5297,6 +5297,8 @@ void GLRenderer::Blit(const GPU& gpu)
     // past that fence, so the two never both wait
     if (gpu.GLPace != 0 || PaceFenceCount != 0)
         UpdatePace(gpu);
+    // GPU::Adaptive3D: an earlier frame still unfinished means the GPU is behind
+    gpu.Adaptive3DCount.Late += PaceFenceCount >= 1;
     if (gpu.GLPace != 0 && PaceFenceCount >= 2)
         WaitForPace();
 
