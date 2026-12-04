@@ -1015,6 +1015,7 @@ void GLRenderer::Reset(GPU& gpu)
     EarlyCapture = false;
     // pacing starts over with the new console
     DropPaceFences();
+    ResetAdaptive();
 }
 
 void GLRenderer::SetHiddenTextures(const u32* hashes, u32 count)
@@ -4432,6 +4433,11 @@ void GLRenderer::RenderFrame(GPU& gpu)
     if (TexCacheStats)
         TexCacheStats->FrameStart(GLStatsNowNs(), *TexHeap, TexCacheAsked);
 #endif
+    // whether line 0 of this frame read the 3D back, for AdaptiveSkipGuards
+    bool captured = CapturedSinceRender;
+    if (gpu.VCount == 215)
+        CapturedSinceRender = false;
+
     bool keep = KeepRequested;
     KeepRequested = false;
     // an earlier readback is of the frame this replaces (a skipped one too, to keep it simple)
@@ -4512,15 +4518,81 @@ void GLRenderer::RenderFrame(GPU& gpu)
     // and the sun shadows go into the depth's flags, so new ones need the frame drawn again
     bool sunChanged = DepthWanted && Sun != SunDrawn;
     // and new hidden textures change what's drawn, new light and UI textures the depth's flags, and new focus textures its focus
-    if (!textureChanged && !texPalChanged && !TargetsChanged && !seamsChanged && !needsDepth && !sunChanged && !HiddenTexturesChanged
-        && !LightTexturesChanged && !UiTexturesChanged && !FocusTexturesChanged && gpu.GPU3D.RenderFrameIdentical)
+    bool mustDraw = TargetsChanged || seamsChanged || needsDepth || sunChanged || HiddenTexturesChanged || LightTexturesChanged
+        || UiTexturesChanged || FocusTexturesChanged;
+    bool changed = mustDraw || textureChanged || texPalChanged || !gpu.GPU3D.RenderFrameIdentical;
+    // nor when the render before was left out by adaptive 3D, as MainFramebuffer is older than the scene
+    if (!changed && !AdaptiveStale)
     {
 #ifdef MELONADE_DEBUG_TOOLS
         if (Timers)
             Timers->Sec.Skipped++;
 #endif
+        if (gpu.VCount == 215)
+            Cadence.NoteIdentical();
         return;
     }
+
+    // GPU::Adaptive3D: a frame that changed, or one that only has a left-out scene to show, is
+    // drawn when the cadence says so. one it leaves out returns like an identical frame: Blit, the
+    // compositor and the capture readback keep reading MainFramebuffer's color buffer as the last
+    // render left it (a kept one is never asked for here, see AdaptiveSkipGuards), and nothing
+    // below has run, so the flags it clears stay as they are (AdaptiveSkipGuards has them clear
+    // anyway). the texture and palette chunks DeriveState handed this frame wait for the next
+    // render's upload; what reads VRAM on the CPU (the opaque scans, the heap, the texture hashes)
+    // was told of them above. with a divisor of 1 the cadence always draws
+    if (gpu.VCount == 215 && !AdaptiveRedraw)
+    {
+        int divisor = std::clamp(gpu.Adaptive3D, 1, AdaptiveCadence::MaxDivisor);
+        // mustDraw's terms, told apart for the refusal counts
+        u32 drawWhy = (TargetsChanged ? 1u << AdaptiveWhy_Targets : 0) | (seamsChanged ? 1u << AdaptiveWhy_Seams : 0)
+            | (needsDepth ? 1u << AdaptiveWhy_NeedsDepth : 0) | (sunChanged ? 1u << AdaptiveWhy_Sun : 0)
+            | (HiddenTexturesChanged || LightTexturesChanged || UiTexturesChanged || FocusTexturesChanged
+                ? 1u << AdaptiveWhy_Textures : 0);
+        u32 why = divisor > 1 ? AdaptiveSkipGuards(gpu, keep, captured, drawWhy) : 0;
+        bool canSkip = divisor > 1 && why == 0;
+        u32 refusedBefore = gpu.Adaptive3DCount.Refused;
+        bool draw = Cadence.Decide(divisor, changed, AdaptiveStale, canSkip, gpu.Adaptive3DCount);
+        if (gpu.Adaptive3DCount.Refused != refusedBefore)
+            gpu.Adaptive3DCount.CountWhy(why);
+        if (!draw)
+        {
+            if (textureChanged)
+            {
+                SkippedTextureDirty |= textureDirty;
+                SkippedTextureChanged = true;
+            }
+            if (texPalChanged)
+            {
+                SkippedTexPalDirty |= texPalDirty;
+                SkippedTexPalChanged = true;
+            }
+            AdaptiveStale = true;
+#ifdef MELONADE_DEBUG_TOOLS
+            if (Timers)
+                Timers->Sec.Skipped++;
+#endif
+            return;
+        }
+    }
+    AdaptiveStale = false;
+    AdaptiveRenderNs = PaceNowNs();
+    // the chunks of the renders left out before this one, uploaded with this frame's below
+    if (SkippedTextureChanged)
+    {
+        textureDirty |= SkippedTextureDirty;
+        textureChanged = true;
+        SkippedTextureDirty.Clear();
+        SkippedTextureChanged = false;
+    }
+    if (SkippedTexPalChanged)
+    {
+        texPalDirty |= SkippedTexPalDirty;
+        texPalChanged = true;
+        SkippedTexPalDirty.Clear();
+        SkippedTexPalChanged = false;
+    }
+
     TargetsChanged = false;
     SunDrawn = Sun;
     HiddenTexturesChanged = false;
@@ -5161,6 +5233,62 @@ void GLRenderer::WaitForPace() noexcept
     PaceLog.MaxWaitNs = std::max(PaceLog.MaxWaitNs, waited);
 }
 
+// GPU::Adaptive3D: whether this render can be left out, by ComputeRenderer::CanSkipForPace's rules:
+// not when a display capture may read its 3D back (a render outside of line 215 is a redraw for
+// one, a frame that captured most likely does again, and the game may have armed the next one
+// already; one armed later gets RedrawSkippedFrame at line 0), nor into a color buffer kept for the
+// Blit, nor with HalfCamera while it counts on its scenes being drawn (HalfCamera::CanSkipRender;
+// paused, as it is with the setting off after having been on, it never does), nor when the last
+// render is half a second old by the clock. nor for
+// any of the reasons this renderer draws a frame that's otherwise identical (mustDraw: new targets,
+// seams, depth, sun shadows, hidden, light, UI or focus textures: drawWhy, their AdaptiveWhy_* bits),
+// and never while the frontend wants depth, whose effects would read a scene older than the camera
+// they're given. returns every guard that fails as (1u << AdaptiveWhy_*) bits, 0 when it can be left out
+u32 GLRenderer::AdaptiveSkipGuards(const GPU& gpu, bool keep, bool captured, u32 drawWhy) const noexcept
+{
+    u32 captureCnt = gpu.GPU2D_A.CaptureCnt;
+    bool captureArmed = (captureCnt & (1u << 31)) && ((captureCnt >> 29) & 0x3) != 1;
+    u32 why = drawWhy;
+    if (gpu.VCount != 215 || AdaptiveRedraw)
+        why |= 1u << AdaptiveWhy_Line;
+    if (DepthWanted)
+        why |= 1u << AdaptiveWhy_DepthWanted;
+    if (keep)
+        why |= 1u << AdaptiveWhy_Keep;
+    if (captured)
+        why |= 1u << AdaptiveWhy_Captured;
+    if (captureArmed)
+        why |= 1u << AdaptiveWhy_CaptureArmed;
+    if (!gpu.GPU3D.CanHalfCameraSkipRender())
+        why |= 1u << AdaptiveWhy_HalfCam;
+    if (PaceNowNs() - AdaptiveRenderNs >= 500000000)
+        why |= 1u << AdaptiveWhy_Old;
+    return why;
+}
+
+// a render that adaptive 3D left out, drawn after all. RenderFrame draws the 3D state latched at
+// VBlank, with the texture VRAM as it is now, as HalfCamera's redraws do
+void GLRenderer::RedrawSkippedFrame(GPU& gpu)
+{
+    if (!AdaptiveStale)
+        return;
+
+    AdaptiveRedraw = true;
+    RenderFrame(gpu);
+    AdaptiveRedraw = false;
+}
+
+// a reset or a savestate load: the scene a render was left out of is gone, so there's nothing to
+// redraw. the next render comes anyway: Reset's TargetsChanged, or the load's VRAM that all counts
+// as changed, and the cadence draws the first changed scene after its reset. the left-out chunks
+// stay for that render: uploading them again costs little, and a chunk missed would stay wrong
+void GLRenderer::ResetAdaptive() noexcept
+{
+    AdaptiveStale = false;
+    CapturedSinceRender = false;
+    Cadence.Reset();
+}
+
 void GLRenderer::Blit(const GPU& gpu)
 {
     // GPU::GLPace: before this frame's compositor goes in the queue, the frame before the last must
@@ -5227,6 +5355,9 @@ void GLRenderer::PrepareEarlyCaptureFrame()
 // stays as it is, and the next early readback overwrites the other
 bool GLRenderer::TakeEarlyCaptureFrame(bool use)
 {
+    // this frame reads the 3D back, here or with the PrepareCaptureFrame that follows
+    CapturedSinceRender |= use;
+
     bool early = use && EarlyCapture;
     EarlyCapture = false;
     if (early)
@@ -5269,6 +5400,7 @@ void GLRenderer::SavestateLoaded()
     CurGLCompositor.ResetShadow2D();
     // line 0 reads back MainFramebuffer again, as it did before the early readback
     EarlyCapture = false;
+    ResetAdaptive();
     // GPU::GLTexCache: nothing to do. the load ends in GPU::ResetVRAMCache, so every texture and
     // palette chunk counts as changed at the next frame's DeriveState: the records are rehashed
     // against VRAM, and (128, step 4b) every color plane's palette words against the loaded palette

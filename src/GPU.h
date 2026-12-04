@@ -24,6 +24,7 @@
 
 #include "GPU2D.h"
 #include "GPU3D.h"
+#include "GPU3D_Adaptive.h"
 #include "NonStupidBitfield.h"
 
 namespace melonDS
@@ -1082,6 +1083,14 @@ public:
     // the GLPACE log line on
     int GLPace = 1;
     bool GLPaceLog = false;
+    // OpenGL and compute renderers: the scene divisor of adaptive 3D (AdaptiveCadence). 1 draws every
+    // scene. 2 and 3 draw one of every 2 or 3 scenes that changed and keep showing the last 3D image
+    // for the others, when that's safe (the renderers' guards, as for ComputePace 2). the frontend
+    // sets it between frames; the renderers clamp what they read to 1..3
+    int Adaptive3D = 1;
+    // what adaptive 3D did at line 215, added to by the renderers on the emulator thread and read and
+    // zeroed by the frontend between frames (Adaptive3DStats)
+    Adaptive3DStats Adaptive3DCount;
     // debug only, compute renderer: 8, 16 or 32 forces that tile size at any scale where it can
     // work, for A/B runs. 0 is the size the scale picks (TileSizeForScale)
     int ComputeTileSize = 0;

@@ -20,6 +20,7 @@
 
 #ifdef OGLRENDERER_ENABLED
 #include "GPU3D.h"
+#include "GPU3D_Adaptive.h"
 #include "NonStupidBitfield.h"
 #include "GPU_OpenGL.h"
 #include "OpenGLSupport.h"
@@ -119,6 +120,8 @@ public:
     const TextureList* GetTextureList() const override { return TexList.get(); }
     bool TakeOutputLayout(int buffer, OutputLayout& layout) override { return CurGLCompositor.TakeOutputLayout(buffer, layout); }
     void SavestateLoaded() override;
+    [[nodiscard]] bool NeedsCaptureRedraw() const noexcept override { return AdaptiveStale; }
+    void RedrawSkippedFrame(GPU& gpu) override;
 
     // debug only: the compositor's passes for GPU::GLTimers, and GPU::Hash3DLogging (no-ops in
     // release builds)
@@ -706,6 +709,26 @@ private:
     void PopPaceFences(int count) noexcept;
     void UpdatePace(const GPU& gpu) noexcept;
     void WaitForPace() noexcept;
+
+    // GPU::Adaptive3D: the last render at line 215 was left out, so MainFramebuffer is older than
+    // the scene and the next render isn't skipped as identical. AdaptiveRedraw is set while
+    // RedrawSkippedFrame draws it after all, and AdaptiveRenderNs is when the last render was made.
+    // with a divisor of 1 nothing is left out, so none of this changes what's drawn
+    bool AdaptiveStale = false;
+    bool AdaptiveRedraw = false;
+    s64 AdaptiveRenderNs = 0;
+    // line 0 read the 3D back for a display capture since the last RenderFrame at line 215
+    bool CapturedSinceRender = false;
+    AdaptiveCadence Cadence;
+    // the texture and palette chunks DeriveState handed the renders that were left out, which
+    // the next render uploads to TexMem and TexPalMem with its own. sized like GPU::VRAMDirty_Texture's
+    // and VRAMDirty_TexPal's 512 byte chunks (GPU.h isn't included here)
+    NonStupidBitField<512*1024 / 512> SkippedTextureDirty;
+    NonStupidBitField<128*1024 / 512> SkippedTexPalDirty;
+    bool SkippedTextureChanged = false;
+    bool SkippedTexPalChanged = false;
+    void ResetAdaptive() noexcept;
+    u32 AdaptiveSkipGuards(const GPU& gpu, bool keep, bool captured, u32 drawWhy) const noexcept;
 
 #ifdef MELONADE_DEBUG_TOOLS
     // GPU discovery (docs/plan-gpu-discovery.md), all null while their switches are off, and then

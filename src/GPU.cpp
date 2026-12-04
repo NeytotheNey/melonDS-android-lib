@@ -1234,7 +1234,7 @@ void GPU::SetPowerCnt(u32 val) noexcept
     if (!(Held2DQueued && (HeldTo2DThread & 8)))
         Sync2D(CapFlush_PowCnt, false);
 
-    // ComputePace 2: a render left out for pacing can still be asked for at line 0, and turning the
+    // ComputePace 2 and Adaptive3D: a render left out can still be asked for at line 0, and turning the
     // rendering engine off clears the 3D state it would be drawn from. so it's drawn now. a reset or
     // a savestate load has dropped it by the time it gets here
     if (!(val & (1<<2)) && GPU3D.RenderingEnabled && GPU3D.GetCurrentRenderer().NeedsCaptureRedraw())
@@ -2441,8 +2441,8 @@ void GPU::StartScanline(u32 line) noexcept
                 GPU3D.RedrawRealScene(*this);
             }
 
-            // ComputePace 2: the same for a capture armed after a render that was skipped to let
-            // the GPU catch up, which would read an older scene's 3D back. the test is VBlankEnd's
+            // ComputePace 2 and Adaptive3D: the same for a capture armed after a render that was
+            // left out, which would read an older scene's 3D back. the test is VBlankEnd's
             if ((GPU2D_A.CaptureCnt & (1u << 31)) && ((GPU2D_A.CaptureCnt >> 29) & 0x3) != 1
                 && GPU3D.GetCurrentRenderer().NeedsCaptureRedraw())
             {
