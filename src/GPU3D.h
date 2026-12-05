@@ -861,10 +861,12 @@ public:
     // on the GPU for it. without an override no line is logged
     virtual void QueueHash3D(GPU& gpu, u32 frame) {}
 
-    // GPU::ComputePace 2: the last render was left out to let the GPU catch up, so the 3D image
-    // is older than the scene. GPU then has it drawn after all (RedrawSkippedFrame) at line 0
-    // before a display capture reads it back, and before the 3D state it's drawn from is cleared.
-    // the redraw is the render that was left out: same latched state, same textures
+    // GPU::ComputePace 2 or GPU::Adaptive3D: the last render was left out, so the 3D image is
+    // older than the scene. GPU then has it drawn after all (RedrawSkippedFrame) at line 0 before a
+    // display capture reads it back, and before the 3D state it's drawn from is cleared. the redraw
+    // is the render that was left out: the same latched state, and with the compute renderer the
+    // same textures (the OpenGL renderer's has the texture VRAM as it is at the redraw, as its
+    // HalfCamera redraws do)
     [[nodiscard]] virtual bool NeedsCaptureRedraw() const noexcept { return false; }
     virtual void RedrawSkippedFrame(GPU& gpu) {}
 

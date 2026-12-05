@@ -27,6 +27,7 @@
 #include "types.h"
 
 #include "GPU3D.h"
+#include "GPU3D_Adaptive.h"
 #include "WideMelon.h"
 
 #include "OpenGLSupport.h"
@@ -499,14 +500,16 @@ private:
     static constexpr int MaxPaceFences = 8;
     GLsync PaceFences[MaxPaceFences] {};
     int PaceFenceCount = 0;
-    // the last render was left out for pacing (mode 2), so the image is older than the scene and
-    // the next render isn't skipped as identical. PaceRedraw is set while RedrawSkippedFrame draws
-    // it after all, and PaceRenderNs is when the last render was submitted
+    // the last render was left out for pacing (mode 2) or by adaptive 3D, so the image is older
+    // than the scene and the next render isn't skipped as identical. PaceRedraw is set while
+    // RedrawSkippedFrame draws it after all, and PaceRenderNs is when the last render was submitted
     bool PaceStale = false;
     bool PaceRedraw = false;
     s64 PaceRenderNs = 0;
     // line 0 read the 3D back for a display capture since the last render at line 215
     bool CapturedSinceRender = false;
+    // GPU::Adaptive3D: which changed scenes are drawn, with CanSkipForPace as its guards
+    AdaptiveCadence Cadence;
     // the COMPPACE log, zeroed with every line
     struct
     {
@@ -521,6 +524,7 @@ private:
     void UpdatePace(const GPU& gpu) noexcept;
     void WaitForPace() noexcept;
     bool CanSkipForPace(const GPU& gpu, bool keep, bool captured) const noexcept;
+    u32 AdaptiveSkipWhy(const GPU& gpu, bool keep, bool captured) const noexcept;
 
     int RequestedViewWidth = 256;
     int ViewWidth = 256;

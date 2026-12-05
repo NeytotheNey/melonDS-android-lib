@@ -1966,11 +1966,12 @@ void ComputeRenderer::LogWhy(const GPU& gpu) noexcept
     WhyLog.StartNs = now;
 }
 
-// GPU::ComputePace 2: whether this render can be left out, which it can't when a display capture
-// may read its 3D back: a render outside of line 215 is a redraw for one, a frame that captured
-// most likely does again (as GPU::CaptureHeldThisFrame has it), and the game may have armed the next
-// one already. a capture armed later gets a redraw at line 0 (RedrawSkippedFrame). nor into new
-// targets or with settings that changed (ForceRender), nor with HalfCamera while it counts on its
+// GPU::ComputePace 2 and GPU::Adaptive3D: whether this render can be left out, which it can't
+// when a display capture may read its 3D back: a render outside of line 215 is a redraw for one,
+// a frame that captured most likely does again (as GPU::CaptureHeldThisFrame has it), and the game
+// may have armed the next one already. a capture armed later gets a redraw at line 0
+// (RedrawSkippedFrame). nor into new targets or with settings that changed (ForceRender), nor with
+// HalfCamera while it counts on its
 // scenes being drawn (HalfCamera::CanSkipRender; without ComputeOpt_HalfCamPace, whenever there is
 // one), nor when the last render is half a second old by the clock on the wall,
 // whatever the fences say (the clock, as fast-forward runs many frames in that time)
@@ -1984,8 +1985,35 @@ bool ComputeRenderer::CanSkipForPace(const GPU& gpu, bool keep, bool captured) c
         && halfCamIdle && SteadyNowNs() - PaceRenderNs < 500000000;
 }
 
-// a render that was left out for pacing, drawn after all: RenderFrame then draws what line 215
-// would have, from the 3D state latched at VBlank and the textures as line 215 left them
+// GPU::Adaptive3DCount: which of CanSkipForPace's guards fail, as (1u << AdaptiveWhy_*) bits, for
+// the refusal counts. it mirrors CanSkipForPace term for term, so the two must stay in step
+u32 ComputeRenderer::AdaptiveSkipWhy(const GPU& gpu, bool keep, bool captured) const noexcept
+{
+    u32 captureCnt = gpu.GPU2D_A.CaptureCnt;
+    bool captureArmed = (captureCnt & (1u << 31)) && ((captureCnt >> 29) & 0x3) != 1;
+    bool halfCamIdle = gpu.GPU3D.GetHalfCamera() == 0
+        || ((OptMask & ComputeOpt_HalfCamPace) && gpu.GPU3D.CanHalfCameraSkipRender());
+    u32 why = 0;
+    if (gpu.VCount != 215 || PaceRedraw)
+        why |= 1u << AdaptiveWhy_Line;
+    if (ForceRender)
+        why |= 1u << AdaptiveWhy_Force;
+    if (keep)
+        why |= 1u << AdaptiveWhy_Keep;
+    if (captured)
+        why |= 1u << AdaptiveWhy_Captured;
+    if (captureArmed)
+        why |= 1u << AdaptiveWhy_CaptureArmed;
+    if (!halfCamIdle)
+        why |= 1u << AdaptiveWhy_HalfCam;
+    if (SteadyNowNs() - PaceRenderNs >= 500000000)
+        why |= 1u << AdaptiveWhy_Old;
+    return why;
+}
+
+// a render that was left out for pacing or by adaptive 3D, drawn after all: RenderFrame then
+// draws what line 215 would have, from the 3D state latched at VBlank and the textures as line
+// 215 left them
 void ComputeRenderer::RedrawSkippedFrame(GPU& gpu)
 {
     if (!PaceStale)
@@ -2004,6 +2032,7 @@ void ComputeRenderer::ResetPace() noexcept
         ForceRender = true;
     PaceStale = false;
     CapturedSinceRender = false;
+    Cadence.Reset();
 }
 
 // GPU::ComputeCheck (docs/compute-on-mali.md): one count of the COMPCHECK line, with the
@@ -2342,6 +2371,10 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     // GPU::ComputePace: leaves a fence for each earlier render the GPU hasn't finished
     if (gpu.ComputePace != 0 || PaceFenceCount != 0)
         UpdatePace(gpu);
+    // GPU::Adaptive3D: an earlier render still unfinished means the GPU is behind. counted here,
+    // before the frame can be left out, and once a frame: not for a redraw
+    if (gpu.VCount == 215 && !PaceRedraw)
+        gpu.Adaptive3DCount.Late += PaceFenceCount >= 1;
     SLOW_LAP(Pace);
     // whether line 0 of this frame read the 3D back, for CanSkipForPace
     bool captured = CapturedSinceRender;
@@ -2501,7 +2534,30 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         if (Stats)
             Stats->Sec.Skipped++;
 #endif
+        if (gpu.VCount == 215)
+            Cadence.NoteIdentical();
         return;
+    }
+
+    // GPU::Adaptive3D: a frame that changed, or one that only has a left-out scene to show, is
+    // drawn when the cadence says so. one it leaves out goes as a paced one does below, without the
+    // wait. with a divisor of 1 the cadence always draws, and the frame goes on as it did without it
+    bool adaptiveAsked = gpu.VCount == 215 && !PaceRedraw;
+    if (adaptiveAsked)
+    {
+        int divisor = std::clamp(gpu.Adaptive3D, 1, AdaptiveCadence::MaxDivisor);
+        bool changed = texChanged || !identical || ForceRender;
+        bool canSkip = divisor > 1 && CanSkipForPace(gpu, keep, captured);
+        u32 refusedBefore = gpu.Adaptive3DCount.Refused;
+        bool draw = Cadence.Decide(divisor, changed, PaceStale, canSkip, gpu.Adaptive3DCount);
+        if (gpu.Adaptive3DCount.Refused != refusedBefore)
+            gpu.Adaptive3DCount.CountWhy(AdaptiveSkipWhy(gpu, keep, captured));
+        if (!draw)
+        {
+            ClearBitmapDirty |= clrBitmapDirty;
+            PaceStale = true;
+            return;
+        }
     }
 
     if (gpu.ComputePace != 0 && PaceFenceCount >= 2)
@@ -2516,6 +2572,9 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
             PaceStale = true;
             PaceLog.Skipped++;
             WhyLog.Paced += gpu.ComputeWhy;
+            // the cadence's scenes since its last draw stand, as this one wasn't drawn either
+            if (adaptiveAsked)
+                Cadence.UndoDraw(gpu.Adaptive3DCount);
             return;
         }
 
@@ -3231,9 +3290,10 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
             PopPaceFences(1);
         PaceFences[PaceFenceCount++] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         glFlush();
-        PaceRenderNs = SteadyNowNs();
         PaceLog.Renders++;
     }
+    // for CanSkipForPace, which adaptive 3D asks without pacing too
+    PaceRenderNs = SteadyNowNs();
 
     glBindSampler(0, 0);
 #ifdef MELONADE_DEBUG_TOOLS
