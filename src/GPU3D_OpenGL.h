@@ -212,6 +212,7 @@ private:
     [[nodiscard]] TargetView CurrentTarget() const noexcept { return {TargetWidth, TargetMargin, TargetShiftX, TargetShiftY}; }
     TargetView FrameTarget(const GPU& gpu) noexcept;
     bool ResizeTargets(bool betterpolygons, int scale, const TargetView& target) noexcept;
+    void FillNewColorBuffer(GLuint lastColorTex, int lastW, int lastH) noexcept;
     void KeepColorBuffer() noexcept;
     void ResolveDepth(const GPU3D& gpu3d) noexcept;
     void FreeDepthOut() noexcept;
