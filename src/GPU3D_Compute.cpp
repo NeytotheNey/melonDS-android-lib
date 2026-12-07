@@ -2722,9 +2722,11 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     RenderFrameStartNs = SteadyNowNs();
     Slow = {};
     SlowLast = RenderFrameStartNs;
+    SlowFirsts = 0;
     // the SPORK line's pace wait, for a render SporkGL draws
     s64 paceWaitNs = 0;
-    SlowFirsts = 0;
+    // a render that returns early draws nothing, so GetLine's capture wait isn't SporkGL's
+    SporkLastDrawn = false;
     if (gpu.ComputeTimers || gpu.ComputePeaks || gpu.ComputeSync || Stats)
         UpdateStats(gpu);
     Hash3DFullOn = gpu.Hash3DFullLogging;
@@ -3345,24 +3347,27 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
 #endif
     // whether SporkGL draws this render, else why not (counted for the SPORK line)
     const bool spork = SporkWanted != 0 && SporkFallback(gpu, totalTileBound) == SporkWhy_Draw;
+#ifdef MELONADE_DEBUG_TOOLS
+    // the SPORK line's times before the hulls (the setup loop and what comes before it, without
+    // the pace wait) and of the hulls, counted below once the render is sure to be drawn
+    s64 setupNs = 0, hullNs = 0;
+#endif
     if (spork)
     {
         // its fans, in a loop of their own so the SPORK line times it with two clock reads
 #ifdef MELONADE_DEBUG_TOOLS
         const s64 hullStart = SteadyNowNs();
+        setupNs = hullStart - RenderFrameStartNs - paceWaitNs;
 #endif
         SporkVertexCount = SporkIndexCount = 0;
         for (int i = 0; i < numPolygons; i++)
             SetSporkGeometry(i, *gpu.GPU3D.RenderPolygonRAM[i]);
-        SporkFirstIndex[numPolygons] = SporkIndexCount;
+        // sporkdraw 2 and 3 draw a triangle list without indices
+        SporkFirstIndex[numPolygons] = SporkDrawMode >= 2 ? SporkVertexCount : SporkIndexCount;
 #ifdef MELONADE_DEBUG_TOOLS
-        SporkLog.HullNs += SteadyNowNs() - hullStart;
-        SporkLog.PaceNs += paceWaitNs;
+        hullNs = SteadyNowNs() - hullStart;
 #endif
     }
-#ifdef MELONADE_DEBUG_TOOLS
-    SporkLastDrawn = spork;
-#endif
     SLOW_LAP(Setup);
     // Compute's passes draw this render: in Compute mode all of them, in SporkGL's a fallback, or
     // both in check mode
@@ -3421,11 +3426,24 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
             KeptFramebuffer = 0;
         }
         ForceRender = true;
+        // nothing draws it, so the SPORK line doesn't count it as SporkGL's (check mode, or an X
+        // span room too small)
+        if (spork)
+            SporkLog.Renders[SporkWhy_Draw]--;
 #ifdef MELONADE_DEBUG_TOOLS
         LogSlow(numPolygons, numVariants, totalTileBound, numSetupIndices);
 #endif
         return;
     }
+#ifdef MELONADE_DEBUG_TOOLS
+    if (spork)
+    {
+        SporkLog.SetupNs += setupNs;
+        SporkLog.HullNs += hullNs;
+        SporkLog.PaceNs += paceWaitNs;
+    }
+    SporkLastDrawn = spork;
+#endif
 
     if (numYSpans > 0)
     {

@@ -657,6 +657,10 @@ private:
     */
     // GPU::SporkGL as Reset and RenderFrame last saw it, 0 to 4
     int SporkWanted = 0;
+    // temporary, debug switch sporkdraw (GPU::SporkDraw), 0 to 3: how the hulls are drawn and
+    // uploaded (SetSporkGeometry, DrawSpork). 0 indexed fans with primitive restart, 1 indexed
+    // triangles, 2 a triangle list in a buffer made again at full size, 3 a triangle list
+    int SporkDrawMode = 0;
     // the batch in progress has SporkGL's programs after Compute's 33, decided at its first step
     bool SporkBatch = false;
     // its programs and targets are made for the targets as they are
@@ -696,13 +700,19 @@ private:
     // for a render SporkGL draws (SetSporkGeometry): its grown hull's (at most 14: 10 vertices and
     // the box's 4) or its box's 4, in order around it, drawn as a GL_TRIANGLE_FAN from the first.
     // SporkIndices has each polygon's corner numbers and then the restart index, SporkFirstIndex
-    // where each polygon's start, and after the last polygon the count
+    // where each polygon's start, and after the last polygon the count. with sporkdraw 1,
+    // SporkIndices has the fan's triangles instead, 3 corner numbers each; with 2 and 3,
+    // SporkVertices has them as a triangle list of 3 vertices each, no indices, and SporkFirstIndex
+    // counts vertices
     static constexpr int SporkMaxVertices = 14;
+    // a polygon's most triangle list vertices (sporkdraw 2 and 3) or indices (1): its fan's
+    // triangles, 3 each
+    static constexpr int SporkMaxListVertices = 3 * (SporkMaxVertices - 2);
     // GL_PRIMITIVE_RESTART_FIXED_INDEX's index for GL_UNSIGNED_SHORT, which no corner can have
     static constexpr u16 SporkRestartIndex = 0xFFFF;
     static_assert(PolygonRAMSize * SporkMaxVertices <= SporkRestartIndex, "a corner's number would be the restart index");
-    s32 SporkVertices[PolygonRAMSize * SporkMaxVertices * 3];
-    u16 SporkIndices[PolygonRAMSize * (SporkMaxVertices + 1)];
+    s32 SporkVertices[PolygonRAMSize * SporkMaxListVertices * 3];
+    u16 SporkIndices[PolygonRAMSize * SporkMaxListVertices];
     u32 SporkFirstIndex[PolygonRAMSize + 1];
     u32 SporkVertexCount = 0, SporkIndexCount = 0;
     // the setup loop's scaled positions of each polygon, which SetSporkGeometry reads after it
@@ -722,9 +732,9 @@ private:
     };
     // debug only: the SPORK line, zeroed with every line: renders by SporkWhy, draw calls, Compute's
     // work buffers allocated for a render and the CPU time that took. then, summed over the renders
-    // SporkGL drew: the emulator thread's time in SetSporkGeometry, in DrawSpork's uploads, in the
-    // rest of DrawSpork, in the pace wait, in GetLine's wait for the capture after it, and in all of
-    // RenderFrame; and the vertices
+    // SporkGL drew: the emulator thread's time in RenderFrame before the hulls (but the pace wait),
+    // in SetSporkGeometry, in DrawSpork's uploads, in the rest of DrawSpork, in the pace wait, in
+    // GetLine's wait for the capture after it, and in all of RenderFrame; and the vertices
     struct
     {
         s64 StartNs = 0;
@@ -732,7 +742,7 @@ private:
         u64 Draws = 0;
         u32 Allocs = 0;
         double AllocMs = 0;
-        s64 HullNs = 0, UploadNs = 0, DrawNs = 0, PaceNs = 0, CaptureNs = 0, RenderNs = 0;
+        s64 SetupNs = 0, HullNs = 0, UploadNs = 0, DrawNs = 0, PaceNs = 0, CaptureNs = 0, RenderNs = 0;
         u64 Vertices = 0;
     } SporkLog;
     // debug only: SporkGL drew the last render, so GetLine's capture wait counts for it

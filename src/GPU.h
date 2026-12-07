@@ -1146,6 +1146,10 @@ public:
     // other render falling back to Compute. 4 SporkGL whose programs fail on purpose, so the
     // session falls back. only the debug switch sets it for now
     int SporkGL = 0;
+    // temporary, debug only (switch sporkdraw): how SporkGL draws and uploads its hulls, to find
+    // what costs Adreno GPU time. 0 indexed fans with primitive restart, 1 indexed triangles, 2 a
+    // triangle list in a buffer made again at full size, 3 a triangle list. same triangles in all
+    int SporkDraw = 0;
     // debug only, GPU discovery (docs/plan-gpu-discovery.md, all set before the game runs):
     // OpenGL renderer: 1 logs a GLTIME line once a second with each pass's GPU time from GL timer
     // queries, 2 the same passes timed on the CPU between glFinish calls (much slower, shares only)
