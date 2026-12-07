@@ -1140,6 +1140,12 @@ public:
     bool ComputeSSBO = false;
     int ComputeCalc = 0;
     int ComputeFlat = 1;
+    // compute renderer, SporkGL (docs/plan-sporkgl.md): 0 draws with Compute's passes. 1 SporkGL:
+    // the GPU's rasteriser picks the pixels and a fragment shader runs Rasterise's and DepthBlend's
+    // code on framebuffer fetch. 2 check mode: both, compared (SPORKCHECK). 3 SporkGL with every
+    // other render falling back to Compute. 4 SporkGL whose programs fail on purpose, so the
+    // session falls back. only the debug switch sets it for now
+    int SporkGL = 0;
     // debug only, GPU discovery (docs/plan-gpu-discovery.md, all set before the game runs):
     // OpenGL renderer: 1 logs a GLTIME line once a second with each pass's GPU time from GL timer
     // queries, 2 the same passes timed on the CPU between glFinish calls (much slower, shares only)

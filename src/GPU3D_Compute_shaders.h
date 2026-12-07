@@ -71,7 +71,7 @@ namespace ComputeRendererShaders
 
 */
 
-const std::string XSpanSetupBuffer{R"(
+inline const std::string XSpanSetupBuffer{R"(
 
 const uint XSpanSetup_Linear = 1U << 0;
 const uint XSpanSetup_FillInside = 1U << 1;
@@ -130,7 +130,7 @@ layout (std430, binding = 1) buffer XSpanSetupsBuffer
 
 )"};
 
-const std::string YSpanSetupBuffer{R"(
+inline const std::string YSpanSetupBuffer{R"(
 
 struct YSpanSetup
 {
@@ -245,7 +245,7 @@ layout (std430, binding = 2) buffer YSpanSetupsBuffer
 
 )"};
 
-const std::string PolygonBuffer{R"(
+inline const std::string PolygonBuffer{R"(
 struct Polygon
 {
     int FirstXSpan;
@@ -267,7 +267,7 @@ layout (std430, binding = 0) readonly buffer PolygonBuffer
 };
 )"};
 
-const std::string BinningBuffer{R"(
+inline const std::string BinningBuffer{R"(
 
 layout (std430, binding = 6) buffer BinResultBuffer
 {
@@ -320,7 +320,7 @@ const int BinningWorkOffsetsStart = BinningMaskStart+TilesPerLine*TileLines*BinS
             bits 0-15: X position on screen
             bits 15-31: Y position on screen
 */
-const std::string WorkDescBuffer{R"(
+inline const std::string WorkDescBuffer{R"(
 layout (std430, binding = 7) buffer WorkDescBuffer
 {
     //uvec2 UnsortedWorkDescs[MaxWorkTiles];
@@ -350,7 +350,25 @@ const uint WorkDescsSortedStart = WorkDescsUnsortedStart+uint(MaxWorkTiles);
     OptOneTileBuffer (only with OptPackAttr): a pixel's color and depth words are side by side
     in one buffer, twice the size
 */
-const std::string Tilebuffers{R"(
+// the attribute packing alone, which SporkGL's fragment shader has without the tile memory
+inline const std::string TileAttrPacking{R"(#ifdef OptPackAttr
+const uint TileColorMask = 0x1F3F3F3FU;
+
+uint PackTileAttr(uint attr)
+{
+    return ((attr << 4) | (attr << 22) | (attr << 17)) & ~TileColorMask;
+}
+
+uint UnpackTileAttr(uint tile)
+{
+    tile &= ~TileColorMask;
+    return ((tile >> 4) | (tile >> 22) | (tile >> 17)) & 0x1F0FU;
+}
+#endif
+
+)"};
+
+inline const std::string Tilebuffers{R"(
 #ifdef OptOneTileBuffer
 layout (std430, binding = 2) buffer ColorTileBuffer
 {
@@ -377,24 +395,9 @@ layout (std430, binding = 4) buffer AttrTileBuffer
 #define TileDepth(i) DepthTiles[i]
 #endif
 
-#ifdef OptPackAttr
-const uint TileColorMask = 0x1F3F3F3FU;
+)" + TileAttrPacking};
 
-uint PackTileAttr(uint attr)
-{
-    return ((attr << 4) | (attr << 22) | (attr << 17)) & ~TileColorMask;
-}
-
-uint UnpackTileAttr(uint tile)
-{
-    tile &= ~TileColorMask;
-    return ((tile >> 4) | (tile >> 22) | (tile >> 17)) & 0x1F0FU;
-}
-#endif
-
-)"};
-
-const std::string ResultBuffer{R"(
+inline const std::string ResultBuffer{R"(
 layout (std430, binding = 5) buffer ResultBuffer
 {
     uint ResultValue[];
@@ -405,7 +408,7 @@ const uint ResultDepthStart = ResultColorStart+uint(ScreenWidth)*uint(ScreenHeig
 const uint ResultAttrStart = ResultDepthStart+uint(ScreenWidth)*uint(ScreenHeight)*2u;
 )"};
 
-const char* Common = R"(
+inline const char* const Common = R"(
 
 const int CoarseTileCountX = 8;
 const int CoarseTileW = (CoarseTileCountX * TileSize);
@@ -715,7 +718,7 @@ uint InterpolateZWBuffer(int z0, int z1, int ifactor)
 // a long edge, and differently on every line, so decals a little in front of a surface lose to it
 // in stripes. this one is z0 + (z1 - z0) * i / idiff rounded down, exactly, which is what the
 // OpenGL renderer's interpolation gets to within a step or two
-const char* PreciseDepthZ = R"(
+inline const char* const PreciseDepthZ = R"(
 #if defined(InterpSpans) || defined(Rasterise)
 uint InterpolateZPrecise(int z0, int z1, int i, int irecip, int idiff)
 {
@@ -761,7 +764,7 @@ uint InterpolateZPrecise(int z0, int z1, int i, int irecip, int idiff)
 #endif
 )";
 
-const std::string InterpSpans = 
+inline const std::string InterpSpans = 
     PolygonBuffer +
     XSpanSetupBuffer +
     YSpanSetupBuffer + R"(
@@ -974,7 +977,7 @@ void main()
 
 )";
 
-const std::string ClearIndirectWorkCount =
+inline const std::string ClearIndirectWorkCount =
     BinningBuffer + R"(
 
 layout (local_size_x = 32) in;
@@ -993,7 +996,7 @@ void main()
 
 )";
 
-const std::string ClearCoarseBinMask =
+inline const std::string ClearCoarseBinMask =
     BinningBuffer + R"(
 layout (local_size_x = ClearCoarseBinMaskLocalSize) in;
 
@@ -1007,7 +1010,7 @@ void main()
 
 // a polygon's bin test for a tile: its rows, then the X range from its extremes or the X spans at
 // the tile's top and bottom rows. SporkGL runs the same test per pixel
-const std::string BinPolygonFunction{R"(
+inline const std::string BinPolygonFunction{R"(
 bool BinPolygon(Polygon polygon, ivec2 topLeft, ivec2 botRight)
 {
     if (polygon.YTop > botRight.y || polygon.YBot <= topLeft.y)
@@ -1064,7 +1067,7 @@ bool BinPolygon(Polygon polygon, ivec2 topLeft, ivec2 botRight)
     return true;
 })"};
 
-const std::string BinCombined =
+inline const std::string BinCombined =
     PolygonBuffer +
     BinningBuffer +
     XSpanSetupBuffer +
@@ -1206,7 +1209,7 @@ void main()
 
 )";
 
-const std::string CalcOffsets = 
+inline const std::string CalcOffsets = 
     BinningBuffer + R"(
 
 layout (local_size_x = 32) in;
@@ -1268,7 +1271,7 @@ void main()
 
 )";
 
-const std::string SortWork =
+inline const std::string SortWork =
     PolygonBuffer +
     BinningBuffer +
     WorkDescBuffer + R"(
@@ -1299,7 +1302,7 @@ void main()
 // tile color in color. before it: position, tileOffset, and the polygon loads, polygonIdx, polyYTop
 // and polyYBot with OptFieldLoads, polygon without. SporkGL's fragment shader runs the same text
 // with its own TileDepth and the Spork hooks defined (SporkBinAfterCover needs polygonIdx either way)
-const std::string RasterisePixelBody{R"(
+inline const std::string RasterisePixelBody{R"(
     uint color = 0U;
 #ifdef OptFieldLoads
     if (position.y >= polyYTop && position.y < polyYBot)
@@ -1521,7 +1524,12 @@ const std::string RasterisePixelBody{R"(
             vec2 uvf = vec2(ivec2(u, v)) * vec2(1.0 / 16.0) * InvTextureSize;
 #endif
 
+#ifdef SporkTextureLod
+            // SporkGL: a fragment shader has no derivatives here. one level and NEAREST: the same texel
+            uvec4 texcolor = textureLod(CurrentTexture, vec3(uvf, polygon.TextureLayer), 0.0);
+#else
             uvec4 texcolor = texture(CurrentTexture, vec3(uvf, polygon.TextureLayer));
+#endif
 #ifdef Decal
             if (texcolor.a == 31U)
             {
@@ -1577,7 +1585,24 @@ const std::string RasterisePixelBody{R"(
         }
     })"};
 
-const std::string Rasterise =
+// the color dither, which SporkGL's fragment shader has too
+inline const std::string DitherFunctions{R"(// the vertex colors are interpolated with 3 bits below the 6 the polygon gets, which the
+// hardware drops. with ColorDither they pick between the two nearest 6 bit values with a
+// 4x4 ordered pattern over the framebuffer pixels instead, so gradients don't band. a vertex's
+// own color is (c << 4) | 0xF or 0, which minus 7 has those 3 bits clear, so it lands on the
+// same 6 bit value as without (flat polygons don't get the pattern) and the result never goes
+// past 63. the table is 7 minus a 4x4 Bayer matrix halved, so (0, 0) has 7, which gives exactly
+// the hardware's c >> 3: the low-res copy (LowResFB, what capture and GetLine read) only takes
+// the hi-res pixels at multiples of the scale, all (0, 0) in the pattern at scale 4 and 8, so
+// it stays as on hardware there instead of a level darker
+const int DitherThresholds[16] = int[16](7, 3, 6, 2, 1, 5, 0, 4, 6, 2, 7, 3, 0, 4, 1, 5);
+
+int DitherColor(int c, int threshold)
+{
+    return (max(c - 7, 0) + threshold) >> 3;
+})"};
+
+inline const std::string Rasterise =
     PolygonBuffer +
     WorkDescBuffer +
     XSpanSetupBuffer +
@@ -1593,21 +1618,7 @@ layout (location = 1) uniform vec2 InvTextureSize;
 // ComputeRenderer::SetColorDither, not hardware behaviour
 layout (location = 2) uniform uint ColorDither;
 
-// the vertex colors are interpolated with 3 bits below the 6 the polygon gets, which the
-// hardware drops. with ColorDither they pick between the two nearest 6 bit values with a
-// 4x4 ordered pattern over the framebuffer pixels instead, so gradients don't band. a vertex's
-// own color is (c << 4) | 0xF or 0, which minus 7 has those 3 bits clear, so it lands on the
-// same 6 bit value as without (flat polygons don't get the pattern) and the result never goes
-// past 63. the table is 7 minus a 4x4 Bayer matrix halved, so (0, 0) has 7, which gives exactly
-// the hardware's c >> 3: the low-res copy (LowResFB, what capture and GetLine read) only takes
-// the hi-res pixels at multiples of the scale, all (0, 0) in the pattern at scale 4 and 8, so
-// it stays as on hardware there instead of a level darker
-const int DitherThresholds[16] = int[16](7, 3, 6, 2, 1, 5, 0, 4, 6, 2, 7, 3, 0, 4, 1, 5);
-
-int DitherColor(int c, int threshold)
-{
-    return (max(c - 7, 0) + threshold) >> 3;
-}
+)" + DitherFunctions + R"(
 
 void RasteriseTile(uint workIdx)
 {
@@ -1647,7 +1658,7 @@ void main()
 // polygonIdx, tileColor, pixelindex for TileDepth (and AttrTiles without OptPackAttr), and the
 // pixel's color, depth, attr, stencil and prevIsShadowMask. a continue ends the visit with what it
 // changed so far, so SporkGL's fragment shader runs the same text in a loop of one
-const std::string DepthBlendVisitBody{R"(
+inline const std::string DepthBlendVisitBody{R"(
                 uint polygonAttr = Polygons[polygonIdx].Attr;
 
                 bool isShadowMask = ((polygonAttr & 0x3F000030U) == 0x00000030U);
@@ -1784,18 +1795,8 @@ const std::string DepthBlendVisitBody{R"(
                     }
                 })"};
 
-const std::string DepthBlend =
-    PolygonBuffer +
-    Tilebuffers +
-    ResultBuffer +
-    BinningBuffer + R"(
-
-layout (binding = 0) uniform usampler2D ClearBitmapColor;
-layout (binding = 1) uniform usampler2D ClearBitmapDepth;
-
-layout (local_size_x = TileSize, local_size_y = TileSize) in;
-
-void PlotTranslucent(inout uint color, inout uint depth, inout uint attr, bool isShadow, uint tileColor, uint srcA, uint tileDepth, uint srcAttr, bool writeDepth)
+// a translucent pixel's blend into one layer, which SporkGL's fragment shader has too
+inline const std::string PlotTranslucentFunction{R"(void PlotTranslucent(inout uint color, inout uint depth, inout uint attr, bool isShadow, uint tileColor, uint srcA, uint tileDepth, uint srcAttr, bool writeDepth)
 {
     uint blendAttr = (srcAttr & 0xE0F0U) | ((srcAttr >> 8) & 0xFF0000U) | (1U<<22) | (attr & 0xFF001F0FU);
 
@@ -1826,7 +1827,20 @@ void PlotTranslucent(inout uint color, inout uint depth, inout uint attr, bool i
 
         color = (srcRB & 0x3F003FU) | (srcG & 0x003F00U) | max(dstA, srcA);
     }
-}
+})"};
+
+inline const std::string DepthBlend =
+    PolygonBuffer +
+    Tilebuffers +
+    ResultBuffer +
+    BinningBuffer + R"(
+
+layout (binding = 0) uniform usampler2D ClearBitmapColor;
+layout (binding = 1) uniform usampler2D ClearBitmapDepth;
+
+layout (local_size_x = TileSize, local_size_y = TileSize) in;
+
+)" + PlotTranslucentFunction + R"(
 
 void ProcessCoarseMask(int linearTile, uint coarseMask, uint coarseOffset,
     inout uvec2 color, inout uvec2 depth, inout uvec2 attr, inout uint stencil,
@@ -1930,7 +1944,7 @@ void main()
 
 )";
 
-const std::string FinalPass =
+inline const std::string FinalPass =
     ResultBuffer + R"(
 
 layout (local_size_x = 32) in;
@@ -2140,7 +2154,7 @@ void main()
 // way InterpSpans does (imageLoad on image unit 0) and with texelFetch (texture unit 7), into
 // two uvec4s each, which the CPU compares with what it uploaded (ComputeRenderer::RunCheck).
 // a whole program of its own, compiled only while the switch is on
-const char* const CheckSetupIndices = R"(#version 320 es
+inline const char* const CheckSetupIndices = R"(#version 320 es
 precision highp int;
 
 layout (local_size_x = 32) in;

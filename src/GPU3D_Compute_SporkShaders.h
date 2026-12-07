@@ -1,0 +1,275 @@
+/*
+    Copyright 2016-2025 melonDS team
+
+    This file is part of melonDS.
+
+    melonDS is free software: you can redistribute it and/or modify it under
+    the terms of the GNU General Public License as published by the Free
+    Software Foundation, either version 3 of the License, or (at your option)
+    any later version.
+
+    melonDS is distributed in the hope that it will be useful, but WITHOUT ANY
+    WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+    FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License along
+    with melonDS. If not, see http://www.gnu.org/licenses/.
+*/
+
+#ifndef GPU3D_COMPUTE_SPORKSHADERS
+#define GPU3D_COMPUTE_SPORKSHADERS
+
+#include <string>
+
+#include "GPU3D_Compute_shaders.h"
+
+namespace melonDS
+{
+
+namespace ComputeRendererShaders
+{
+
+/*
+    SporkGL (GPU::SporkGL, GPU3D_Compute_Spork.cpp): the GPU's rasteriser picks the pixels, each
+    polygon's grown hull drawn in polygon order, and a fragment shader runs Rasterise's per-pixel
+    body and DepthBlend's visit, the same text as Compute's programs, on the state framebuffer fetch
+    gives. so it does what DepthBlend's walk over the bin masks does, in the same order on the same
+    values. the state is three RG32UI targets with DepthBlend's six words and an R32UI one with the
+    stencil and prevIsShadowMask, which the final pass reads (FinalFromTexturesHead) instead of
+    ResultValue
+*/
+
+// a triangle's corner: x and y in pixels, and the polygon's index. ScreenWidth and ScreenHeight are
+// defines put before it
+inline const char* const SporkVertex = R"(
+layout (location = 0) in ivec3 SporkCorner;
+
+flat out highp uint vPolygon;
+
+void main()
+{
+    vPolygon = uint(SporkCorner.z);
+    gl_Position = vec4(vec2(SporkCorner.xy) * vec2(2.0 / float(ScreenWidth), 2.0 / float(ScreenHeight)) - 1.0, 0.0, 1.0);
+}
+)";
+
+// with Rasterise defined, so Common and XSpanSetupBuffer have the functions Rasterise's programs
+// have, and a kind's defines as Rasterise's (ComputeRenderer::CompileSporkStep). the bin test after
+// coverage, DivB and textureLod are always on
+inline const std::string SporkFragment = R"(
+#define SporkBinAfterCover
+#define SporkDivB
+#define SporkTextureLod
+)" + PolygonBuffer + XSpanSetupBuffer + TileAttrPacking + R"(
+// the layers DepthBlend keeps per pixel, .x the first and .y the second (uvec4: Adreno rejects
+// an inout uvec2), and the stencil (bits 0-1) with prevIsShadowMask (bit 2)
+layout (location = 0) inout highp uvec4 SporkColor;
+layout (location = 1) inout highp uvec4 SporkDepth;
+layout (location = 2) inout highp uvec4 SporkAttr;
+layout (location = 3) inout highp uvec4 SporkStencil;
+
+flat in highp uint vPolygon;
+
+layout (binding = 0) uniform highp usampler2DArray CurrentTexture;
+
+// no layout locations: Adreno's framebuffer fetch takes uniform locations of its own, which
+// explicit ones can collide with (looked up)
+uniform vec2 InvTextureSize;
+// ComputeRenderer::SetColorDither, not hardware behaviour
+uniform uint ColorDither;
+
+)" + DitherFunctions + R"(
+
+// the raster body's tile memory, one pixel's worth: what it stores, the visit reads
+uint SporkTileDepth;
+#define TileDepth(i) SporkTileDepth
+#ifndef OptPackAttr
+uint AttrTiles[1];
+#endif
+
+)" + BinPolygonFunction + R"(
+
+// Compute's binning (BinCombined with computebin 0 or 1): a polygon is visited in a fine tile only if
+// BinPolygon takes it for the tile's coarse tile and then for the fine tile
+bool BinnedPixel(ivec2 position, uint polygonIdx)
+{
+    Polygon polygon = Polygons[polygonIdx];
+    ivec2 coarseTopLeft = (position / ivec2(CoarseTileW, CoarseTileH)) * ivec2(CoarseTileW, CoarseTileH);
+    ivec2 coarseBotRight = coarseTopLeft + ivec2(CoarseTileW-1, CoarseTileH-1);
+    ivec2 fineTile = (position - coarseTopLeft) / ivec2(TileSize, TileSize);
+    ivec2 fineTileTopLeft = coarseTopLeft + fineTile * ivec2(TileSize, TileSize);
+    ivec2 fineTileBotRight = fineTileTopLeft + ivec2(TileSize-1, TileSize-1);
+    return BinPolygon(polygon, coarseTopLeft, coarseBotRight) && BinPolygon(polygon, fineTileTopLeft, fineTileBotRight);
+}
+
+// divide B: the quotient (x*W0 << 8) / den is at most 256, so a float estimate is within 1 of it,
+// and one 64-bit multiply-back decides the correction. a = x*W0, num = (numHi, numLo) = a << 8.
+// tools/fetchbench/divcheck.cpp checked it equal to Div64_32_32 for W0 and W1 up to 0xFFFF and spans
+// up to 4096 pixels; outside that CalcYFactorXB keeps the exact divide
+uint DivB(uint a, uint numHi, uint numLo, uint den)
+{
+    uint q = uint(float(a) * 256.0 / float(den));
+    uint pHi, pLo;
+    umulExtended(q, den, pHi, pLo);
+    uint rLo = numLo - pLo;
+    uint rHi = numHi - pHi - (numLo < pLo ? 1U : 0U);
+    if (int(rHi) < 0)
+        q -= 1U;
+    else if (rHi != 0U || rLo >= den)
+        q += 1U;
+    return q;
+}
+
+// CalcYFactorX with DivB on divcheck's range
+int CalcYFactorXB(XSpanSetup span, int x)
+{
+    x -= span.X0;
+
+    if (span.X0 != span.X1)
+    {
+        uint numLo = uint(x) * uint(span.W0);
+        uint numHi = 0U;
+        numHi |= numLo >> (32-YFactorShift);
+        numLo <<= YFactorShift;
+
+        uint den = uint(x) * uint(span.W0) + uint(span.X1 - span.X0 - x) * uint(span.W1);
+
+        if (den == 0U)
+            return 0;
+        else if (span.X1 - span.X0 <= 4096 && (uint(span.W0) | uint(span.W1)) <= 0xFFFFU)
+            return int(DivB(uint(x) * uint(span.W0), numHi, numLo, den));
+        else
+            return int(Div64_32_32(numHi, numLo, den));
+    }
+    else
+    {
+        return 0;
+    }
+}
+
+// Rasterise's work for one pixel of one polygon (RasteriseTile), its tile memory one pixel's worth.
+// returns the tile color, 0 where Rasterise leaves the pixel out
+uint RasterisePixel(ivec2 position, uint polygonIdx)
+{
+    const int tileOffset = 0;
+#ifdef OptFieldLoads
+    int polyYTop = Polygons[polygonIdx].YTop;
+    int polyYBot = Polygons[polygonIdx].YBot;
+#else
+    Polygon polygon = Polygons[polygonIdx];
+#endif
+)" + RasterisePixelBody + R"(
+
+    return color;
+}
+
+)" + PlotTranslucentFunction + R"(
+
+// DepthBlend's visit of one polygon at one pixel (ProcessCoarseMask), on the state the fetch gave.
+// every continue there comes after prevIsShadowMask is set and keeps what the visit changed before
+// it, so here it ends the loop of one and main writes the state back, not a discard
+void BlendVisit(uint polygonIdx, uint tileColor, inout uvec2 color, inout uvec2 depth, inout uvec2 attr,
+    inout uint stencil, inout bool prevIsShadowMask)
+{
+    const uint pixelindex = 0U;
+    for (int visit = 0; visit < 1; visit++)
+    {)" + DepthBlendVisitBody + R"(
+    }
+}
+
+void main()
+{
+    ivec2 position = ivec2(gl_FragCoord.xy);
+    uint tileColor = RasterisePixel(position, vPolygon);
+    // DepthBlend skips a visit whose tile color is 0, which changes nothing
+    if (tileColor == 0U)
+        discard;
+
+    uvec2 color = SporkColor.xy;
+    uvec2 depth = SporkDepth.xy;
+    uvec2 attr = SporkAttr.xy;
+    uint stencil = SporkStencil.x & 0x3U;
+    bool prevIsShadowMask = (SporkStencil.x & 0x4U) != 0U;
+    BlendVisit(vPolygon, tileColor, color, depth, attr, stencil, prevIsShadowMask);
+    SporkColor = uvec4(color, 0U, 0U);
+    SporkDepth = uvec4(depth, 0U, 0U);
+    SporkAttr = uvec4(attr, 0U, 0U);
+    SporkStencil = uvec4(stencil | (prevIsShadowMask ? 0x4U : 0U), 0U, 0U, 0U);
+}
+
+)";
+
+// in place of ResultBuffer in FinalPass, whose ResultValue reads are made texelFetches of these
+// (MakeFinalFromTextures in GPU3D_Compute_Spork.cpp)
+inline const char* const FinalFromTexturesHead = R"(
+layout (binding = 0) uniform highp usampler2D ResultColorTex;
+layout (binding = 1) uniform highp usampler2D ResultDepthTex;
+layout (binding = 2) uniform highp usampler2D ResultAttrTex;
+)";
+
+// GPU::SporkGL 2: compares SporkGL's targets with what DepthBlend stored, word by word
+inline const std::string SporkCheck =
+    ResultBuffer + R"(
+
+layout (local_size_x = 32) in;
+
+layout (binding = 0) uniform highp usampler2D SporkColorTex;
+layout (binding = 1) uniform highp usampler2D SporkDepthTex;
+layout (binding = 2) uniform highp usampler2D SporkAttrTex;
+
+// the mismatches of each word (color, depth and attr of the first layer, then of the second), the
+// lowest pixel index with any, the mismatching pixels counted, then a slot for each of the first 8
+// to get one: its pixel index, SporkGL's six words, DepthBlend's six words
+layout (std430, binding = 4) buffer SporkCheckBuffer
+{
+    uint SporkCheckOut[8 + 8 * 13];
+};
+
+// a bit for each word compared, in that order
+layout (location = 0) uniform uint SporkCheckWords;
+
+void main()
+{
+    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+    uint offset = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * uint(ScreenWidth);
+    uvec2 color = texelFetch(SporkColorTex, pos, 0).xy;
+    uvec2 depth = texelFetch(SporkDepthTex, pos, 0).xy;
+    uvec2 attr = texelFetch(SporkAttrTex, pos, 0).xy;
+    uint got[6] = uint[6](color.x, depth.x, attr.x, color.y, depth.y, attr.y);
+    uint want[6] = uint[6](ResultValue[ResultColorStart+offset], ResultValue[ResultDepthStart+offset],
+        ResultValue[ResultAttrStart+offset], ResultValue[ResultColorStart+offset+uint(FramebufferStride)],
+        ResultValue[ResultDepthStart+offset+uint(FramebufferStride)], ResultValue[ResultAttrStart+offset+uint(FramebufferStride)]);
+
+    bool mismatch = false;
+    for (int i = 0; i < 6; i++)
+    {
+        if ((SporkCheckWords & (1U << uint(i))) != 0U && got[i] != want[i])
+        {
+            atomicAdd(SporkCheckOut[i], 1U);
+            mismatch = true;
+        }
+    }
+    if (mismatch)
+    {
+        atomicMin(SporkCheckOut[6], offset);
+        uint slot = atomicAdd(SporkCheckOut[7], 1U);
+        if (slot < 8U)
+        {
+            uint base = 8U + slot * 13U;
+            SporkCheckOut[base] = offset;
+            for (int i = 0; i < 6; i++)
+            {
+                SporkCheckOut[base + 1U + uint(i)] = got[i];
+                SporkCheckOut[base + 7U + uint(i)] = want[i];
+            }
+        }
+    }
+}
+
+)";
+
+}
+
+}
+
+#endif
