@@ -3215,6 +3215,14 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
             }
         }
     }
+    else
+    {
+        // DepthBlend declares the tile buffers even when it reads none of them. before the first
+        // render with polygons nothing was bound there, which GLES leaves undefined: Mali then
+        // left DepthBlend's results unwritten
+        for (int i = 0; i < TileLayers; i++)
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2+i, TileMemory[i]);
+    }
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     SLOW_LAP(Rast);
 
