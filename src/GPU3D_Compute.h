@@ -107,6 +107,7 @@ public:
     void BeginGPUTimer(int pass) final { if (Stats) Stats->Begin(pass); }
     void EndGPUTimer() final { if (Stats) Stats->End(); }
     void QueueHash3D(GPU& gpu, u32 frame) final;
+    void QueueHash3DFull(GPU& gpu, u32 frame) final;
 #endif
     [[nodiscard]] bool NeedsCaptureRedraw() const noexcept override { return PaceStale; }
     void RedrawSkippedFrame(GPU& gpu) override;
@@ -370,6 +371,12 @@ private:
     void UpdateStats(const GPU& gpu);
     // HASH3D (GPU::Hash3DLogging), made at the first frame it's on
     std::unique_ptr<Hash3DReadback> Hash3D;
+    // HASH3DF (GPU::Hash3DFullLogging), made again when the image's size changes, and dropped by
+    // ResizeTargets while the switch is off (Hash3DFullOn, from RenderFrame). a ring whose storage
+    // couldn't be had turns it off for the renderer's life
+    std::unique_ptr<Hash3DReadback> Hash3DFull;
+    bool Hash3DFullOn = false;
+    bool Hash3DFullFailed = false;
     // COMPDEPTH (GPU::ComputeDepthStats): DepthBlend is built with its counters while DepthStatsOn,
     // set at RenderFrame from the switch (once it's off on a driver that can't, it stays off)
     bool DepthStatsOn = false;

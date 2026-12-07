@@ -1171,7 +1171,10 @@ public:
     // logs a HASH3D line per frame with a checksum of the 3D image at native resolution, numbered like
     // HASH2D (Renderer3D::QueueHash3D)
     bool Hash3DLogging = false;
-    // the frame HASH2D numbers (counted while Hash2DLogging or Hash3DLogging is on): the one running
+    // the same as a HASH3DF line, of the compute renderer's 3D image at full resolution
+    // (Renderer3D::QueueHash3DFull)
+    bool Hash3DFullLogging = false;
+    // the frame HASH2D numbers (counted while Hash2DLogging, Hash3DLogging or Hash3DFullLogging is on): the one running
     // now, from its line 0 to the end of line 262
     [[nodiscard]] u32 GetHashFrame() const noexcept { return Hash2DFrame; }
     // compute renderer (Renderer3D::FlushAfterCaptureBlit): in frames that hold capture lines,

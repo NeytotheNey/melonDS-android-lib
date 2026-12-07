@@ -528,6 +528,7 @@ ComputeRenderer::~ComputeRenderer()
     // its queries, while the context is still current
     Stats.reset();
     Hash3D.reset();
+    Hash3DFull.reset();
     DepthCounter.reset();
 #endif
     DropPaceFences();
@@ -945,6 +946,14 @@ void ComputeRenderer::SetColorDither(bool dither) noexcept
 
 void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, int targetWidth, int targetMargin)
 {
+#ifdef MELONADE_DEBUG_TOOLS
+    // HASH3DF's ring is a few full images, so it doesn't stay once the switch is off
+    if (!Hash3DFullOn && Hash3DFull)
+    {
+        Hash3DFull->DropPending("off");
+        Hash3DFull.reset();
+    }
+#endif
     CurGLCompositor.SetRenderSettings(GLCompositor::CappedScale(scale, OutputNeed, OutputAnyRatio), scale, targetWidth, targetMargin);
 
     if (ScaleFactor != -1)
@@ -1824,6 +1833,40 @@ void ComputeRenderer::QueueHash3D(GPU& gpu, u32 frame)
     Hash3D->Queue(frame);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)readFB);
 }
+
+// GPU::Hash3DFullLogging: the final pass's RGBA8 image at full resolution, the columns and rows
+// past the output (tile rounding) left out, likewise as the last render left it
+void ComputeRenderer::QueueHash3DFull(GPU& gpu, u32 frame)
+{
+    int width = TargetWidth * ScaleFactor, height = OutputHeight;
+    if (width <= 0 || height <= 0 || !Framebuffer || Hash3DFullFailed)
+        return;
+    if (!Hash3DFull || Hash3DFull->Width != width || Hash3DFull->Height != height)
+    {
+        if (Hash3DFull)
+            Hash3DFull->DropPending("resize");
+        Hash3DFull = std::make_unique<Hash3DReadback>(false, width, height);
+        if (!Hash3DFull->Allocated)
+        {
+            // off for the session: a ring that doesn't fit now wouldn't later either
+            Platform::Log(Platform::LogLevel::Warn, "HASH3DF alloc_failed size=%dx%d slots=%d, off until the renderer is made again\n",
+                width, height, Hash3DFull->Slots);
+            Hash3DFull->DropPending("allocfailed");
+            Hash3DFull.reset();
+            Hash3DFullFailed = true;
+            return;
+        }
+    }
+
+    GLint readFB = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFB);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, CaptureFrameBuffer);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, Framebuffer, 0);
+    Hash3DFull->Queue(frame);
+    // the capture readback and HASH3D read the low res image through it
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, LowResFramebuffer, 0);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)readFB);
+}
 #endif
 
 void ComputeRenderer::DropPaceFences() noexcept
@@ -2363,6 +2406,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     SlowFirsts = 0;
     if (gpu.ComputeTimers || gpu.ComputePeaks || gpu.ComputeSync || Stats)
         UpdateStats(gpu);
+    Hash3DFullOn = gpu.Hash3DFullLogging;
 #endif
     CaptureSpinUs = gpu.CaptureSpinUs;
     // the COMPWHY log tells a swap with the same scene from one with a new scene
