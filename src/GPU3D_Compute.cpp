@@ -1069,6 +1069,7 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
     // and not a hitch mid-game, as on White 2's title. they have the grow's quarter of headroom in
     // them already, so nothing is added. a room that doesn't fit now is the usual start
     GrowRetryIn = GrowRetryWait = 0;
+    AllocRetryIn = AllocRetryWait = 0;
     // eh those are pretty bad guesses
     // though real hw shouldn't be eable to render all 2048 polygons on every line either
     int maxYSpanIndices = 64*MaxPolygons * ScaleFactor;
@@ -1272,16 +1273,15 @@ void ComputeRenderer::AllocStartTileMemory()
 // and would only move the pages' commit a little earlier in this same render. ComputeWorkAlloc
 // stays clear when one of the buffers that don't grow (AllocComputeBuffers) didn't get its storage;
 // a tile memory that didn't is a room of 0, which GrowWorkBuffers tries again as after ResizeTargets.
-// either failure is a grow that failed: the next tries are left out for a while (GrowRetryIn), so
-// RenderFrame doesn't allocate tens of MB at every frame while the memory isn't there
+// when ComputeWorkAlloc stays clear, the next tries are left out for a while (AllocRetryIn), so
+// RenderFrame doesn't allocate tens of MB at every render while the memory isn't there
 void ComputeRenderer::AllocComputeWork()
 {
     ComputeWorkAlloc = AllocComputeBuffers(true);
     if (WorkTileRoom == 0)
         AllocStartTileMemory();
-    const bool failed = !ComputeWorkAlloc || WorkTileRoom == 0;
-    GrowRetryWait = failed ? std::clamp(GrowRetryWait * 2, 16, 512) : 0;
-    GrowRetryIn = GrowRetryWait;
+    AllocRetryWait = ComputeWorkAlloc ? 0 : std::clamp(AllocRetryWait * 2, 16, 512);
+    AllocRetryIn = AllocRetryWait;
 }
 
 // gives Compute's work buffers 4 bytes, which frees their storage on Adreno (see the destructor), the
@@ -3344,12 +3344,12 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     }
 #endif
     // before anything is uploaded or bound: Compute's work buffers get their storage if SporkGL
-    // left them without, unless a failed one has the tries left out for now (GrowRetryIn). the CPU
+    // left them without, unless a failed one has the tries left out for now (AllocRetryIn). the CPU
     // time is the hitch a fallback's allocation adds; the SPORK line counts it in SporkGL mode only
     if (computePasses && !ComputeWorkAlloc)
     {
-        if (GrowRetryIn > 0)
-            GrowRetryIn--;
+        if (AllocRetryIn > 0)
+            AllocRetryIn--;
         else
         {
             s64 start = SteadyNowNs();
@@ -3366,7 +3366,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
             SLOW_LAP(Grow);
         }
     }
-    // the frame isn't drawn then (below), so nothing grows for it, and the backoff counts once
+    // the frame isn't drawn then (below), so nothing grows for it
     const bool workMissing = computePasses && !ComputeWorkAlloc;
     // SporkGL's draws only use the X spans of what grows
     const u32 tileBound = computePasses ? totalTileBound : 0;

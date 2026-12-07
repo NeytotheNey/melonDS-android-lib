@@ -488,10 +488,13 @@ private:
     void AllocComputeWork();
     void FreeComputeWork() noexcept;
     // after a grow that failed, how many more grows are left out (GrowRetryIn), and how many
-    // were left out last time, which doubles with every failure in a row. a failed AllocComputeWork
-    // counts as one
+    // were left out last time, which doubles with every failure in a row
     int GrowRetryIn = 0;
     int GrowRetryWait = 0;
+    // the same for AllocComputeWork, apart from the grows': after it failed, how many more renders
+    // Compute's passes draw without trying it (AllocRetryIn), and how many it waited last time
+    int AllocRetryIn = 0;
+    int AllocRetryWait = 0;
     bool HiresCoordinates {};
     // the next frame is drawn even if it's the same: ResizeTargets made a new, empty Framebuffer,
     // the hi-res coordinates setting changed how the polygons are set up, a reset emptied the
