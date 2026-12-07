@@ -1082,12 +1082,13 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
     // does, so it isn't held through all of them
     ShrinkWorkBuffers();
 
-    // SporkGL mode: Compute's work buffers get their storage at the first render its passes draw
+    // SporkGL mode: Compute's work buffers get their storage at the first render its passes draw.
+    // Compute mode gives it as before SporkGL: unchecked, so its frames are drawn whatever it got
     const bool deferWork = DefersComputeWork();
     if (deferWork)
         FreeComputeWork();
     else
-        ComputeWorkAlloc = AllocComputeBuffers();
+        ComputeWorkAlloc = AllocComputeBuffers(false);
 
     // the other images are at the old size. nothing is kept here: a kept frame only lives from
     // the render at line 215 to the Blit right after it, and KeepFrameForBlit refuses a render
@@ -1237,17 +1238,23 @@ ComputeRenderer::ComputeWorkSizes ComputeRenderer::ComputeWorkBytes() const noex
     return sizes;
 }
 
-// the final tile memory, the bin results and the work descriptions at these targets' sizes. false
-// when one didn't get its storage
-bool ComputeRenderer::AllocComputeBuffers()
+// the final tile memory, the bin results and the work descriptions at these targets' sizes. checked,
+// false when one didn't get its storage. unchecked (Compute mode's ResizeTargets), plain glBufferData
+// calls as before SporkGL, and always true
+bool ComputeRenderer::AllocComputeBuffers(bool checked)
 {
     const ComputeWorkSizes sizes = ComputeWorkBytes();
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, FinalTileMemory);
-    bool ok = WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizes.FinalTile, "final tile memory");
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, BinResultMemory);
-    ok = WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizes.BinResult, "bin results") && ok;
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, WorkDescMemory);
-    ok = WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizes.WorkDesc, "work descriptions") && ok;
+    auto data = [checked](GLuint buffer, s64 size, const char* what)
+    {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+        if (checked)
+            return WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)size, what);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)size, nullptr, GL_DYNAMIC_DRAW);
+        return true;
+    };
+    bool ok = data(FinalTileMemory, sizes.FinalTile, "final tile memory");
+    ok = data(BinResultMemory, sizes.BinResult, "bin results") && ok;
+    ok = data(WorkDescMemory, sizes.WorkDesc, "work descriptions") && ok;
     return ok;
 }
 
@@ -1264,12 +1271,17 @@ void ComputeRenderer::AllocStartTileMemory()
 // they get it as ResizeTargets would give it, without Warm's zeros, which change nothing (see Warm)
 // and would only move the pages' commit a little earlier in this same render. ComputeWorkAlloc
 // stays clear when one of the buffers that don't grow (AllocComputeBuffers) didn't get its storage;
-// a tile memory that didn't is a room of 0, which GrowWorkBuffers tries again as after ResizeTargets
+// a tile memory that didn't is a room of 0, which GrowWorkBuffers tries again as after ResizeTargets.
+// either failure is a grow that failed: the next tries are left out for a while (GrowRetryIn), so
+// RenderFrame doesn't allocate tens of MB at every frame while the memory isn't there
 void ComputeRenderer::AllocComputeWork()
 {
-    ComputeWorkAlloc = AllocComputeBuffers();
+    ComputeWorkAlloc = AllocComputeBuffers(true);
     if (WorkTileRoom == 0)
         AllocStartTileMemory();
+    const bool failed = !ComputeWorkAlloc || WorkTileRoom == 0;
+    GrowRetryWait = failed ? std::clamp(GrowRetryWait * 2, 16, 512) : 0;
+    GrowRetryIn = GrowRetryWait;
 }
 
 // gives Compute's work buffers 4 bytes, which frees their storage on Adreno (see the destructor), the
@@ -1438,7 +1450,11 @@ void ComputeRenderer::GrowWorkBuffers(u32 workTiles, u32 spans)
     // room or 0), so the next start of this game begins there. this frame hitched already, and
     // it's the only place the file is written apart from a stale stamp at the targets' setup
     if (UseRooms && !RoomsKeyChanged)
+    {
         ComputeWorkRooms::Remember(RoomKey(), WorkTileRoom, XSpanRoom);
+        // and AllocComputeWork starts at it too, as Remember keeps the bigger room
+        RememberedWorkTiles = std::max(RememberedWorkTiles, WorkTileRoom);
+    }
 }
 
 #ifdef MELONADE_DEBUG_TOOLS
@@ -3328,22 +3344,33 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     }
 #endif
     // before anything is uploaded or bound: Compute's work buffers get their storage if SporkGL
-    // left them without. the CPU time is the hitch a fallback's allocation adds
+    // left them without, unless a failed one has the tries left out for now (GrowRetryIn). the CPU
+    // time is the hitch a fallback's allocation adds; the SPORK line counts it in SporkGL mode only
     if (computePasses && !ComputeWorkAlloc)
     {
-        s64 start = SteadyNowNs();
-        AllocComputeWork();
-        double allocMs = (SteadyNowNs() - start) / 1e6;
-        SporkLog.Allocs++;
-        SporkLog.AllocMs += allocMs;
+        if (GrowRetryIn > 0)
+            GrowRetryIn--;
+        else
+        {
+            s64 start = SteadyNowNs();
+            AllocComputeWork();
+            double allocMs = (SteadyNowNs() - start) / 1e6;
+            if (SporkWanted != 0)
+            {
+                SporkLog.Allocs++;
+                SporkLog.AllocMs += allocMs;
+            }
 #ifdef MELONADE_DEBUG_TOOLS
-        LogSporkMemory("alloc", allocMs);
+            LogSporkMemory("alloc", allocMs);
 #endif
-        SLOW_LAP(Grow);
+            SLOW_LAP(Grow);
+        }
     }
+    // the frame isn't drawn then (below), so nothing grows for it, and the backoff counts once
+    const bool workMissing = computePasses && !ComputeWorkAlloc;
     // SporkGL's draws only use the X spans of what grows
     const u32 tileBound = computePasses ? totalTileBound : 0;
-    if (numYSpans > 0)
+    if (numYSpans > 0 && !workMissing)
     {
         // the tile memory and the X spans get room for what this frame could need. with
         // GPU::ComputeGrow off they take the most at the first frame with polygons, as before
@@ -3360,7 +3387,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     // one goes back to being the image), and the next frame is drawn even if it's the same.
     // nothing was dispatched yet, and the clear bitmap and the texture cache it updated are what
     // the next render reads anyway
-    if ((computePasses && !ComputeWorkAlloc)
+    if (workMissing
         || (numYSpans > 0 && (std::min(tileBound, (u32)MaxWorkTiles) > (u32)WorkTileRoom || numSetupIndices > XSpanRoom)))
     {
         if (keep)

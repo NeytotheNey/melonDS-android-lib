@@ -464,13 +464,14 @@ private:
     void ShrinkTileMemory() noexcept;
     // Compute's work buffers, which only its passes use: the tile memory layers (WorkTileRoom), and
     // the final tile memory, the bin results and the work descriptions, which have their storage
-    // while ComputeWorkAlloc is set. in SporkGL mode (DefersComputeWork) ResizeTargets leaves them
+    // while ComputeWorkAlloc is set. in Compute mode ResizeTargets sets it whether or not they got
+    // the storage, as before SporkGL. in SporkGL mode (DefersComputeWork) ResizeTargets leaves them
     // at 4 bytes, and the first render Compute's passes draw allocates them (AllocComputeWork).
     // they stay until the next ResizeTargets, or until SporkGL is turned on again (ComputeWorkFreeAsked)
     bool ComputeWorkAlloc = false;
     bool ComputeWorkFreeAsked = false;
-    // the tile memory's room ResizeTargets found remembered for these targets, 0 for none, which
-    // AllocComputeWork starts at as ResizeTargets does
+    // the tile memory's room remembered for these targets, 0 for none, which AllocComputeWork starts
+    // at as ResizeTargets does: what ResizeTargets found, raised by the grows since (GrowWorkBuffers)
     int RememberedWorkTiles = 0;
     struct ComputeWorkSizes
     {
@@ -482,12 +483,13 @@ private:
         return (s64)(TileLayers == 1 ? 8 : 4)*TileSize*TileSize*workTiles;
     }
     [[nodiscard]] bool DefersComputeWork() const noexcept { return SporkWanted != 0 && !SporkFailed; }
-    bool AllocComputeBuffers();
+    bool AllocComputeBuffers(bool checked);
     void AllocStartTileMemory();
     void AllocComputeWork();
     void FreeComputeWork() noexcept;
     // after a grow that failed, how many more grows are left out (GrowRetryIn), and how many
-    // were left out last time, which doubles with every failure in a row
+    // were left out last time, which doubles with every failure in a row. a failed AllocComputeWork
+    // counts as one
     int GrowRetryIn = 0;
     int GrowRetryWait = 0;
     bool HiresCoordinates {};

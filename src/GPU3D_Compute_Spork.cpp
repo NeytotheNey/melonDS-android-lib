@@ -92,7 +92,8 @@ public:
 // GPU::SporkGL, at Reset (before the first batch) and every RenderFrame. turned on after a batch's
 // first step, it adds SporkGL's steps to that batch, which RenderFrame then compiles. 0 clears the
 // session fallback, so turning it on again runs those steps once more. turned on, it has RenderFrame
-// let go of Compute's work buffers (ComputeWorkFreeAsked)
+// let go of Compute's work buffers (ComputeWorkFreeAsked), unless Compute's passes draw every render
+// then (check mode, or GPU::ComputeCheck's fallback), which would allocate them again at once
 void ComputeRenderer::UpdateSporkMode(const GPU& gpu) noexcept
 {
     const bool deferred = DefersComputeWork();
@@ -102,7 +103,8 @@ void ComputeRenderer::UpdateSporkMode(const GPU& gpu) noexcept
         SporkFailed = false;
         return;
     }
-    if (!deferred && DefersComputeWork())
+    const bool everyRender = SporkWanted == 2 || gpu.ComputeCheck > 0;
+    if (!deferred && DefersComputeWork() && !everyRender)
         ComputeWorkFreeAsked = true;
     // the batch's first step decides by itself
     if (SporkFailed || ShaderStepIdx == 0)
