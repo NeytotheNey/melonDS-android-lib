@@ -91,15 +91,19 @@ public:
 
 // GPU::SporkGL, at Reset (before the first batch) and every RenderFrame. turned on after a batch's
 // first step, it adds SporkGL's steps to that batch, which RenderFrame then compiles. 0 clears the
-// session fallback, so turning it on again runs those steps once more
+// session fallback, so turning it on again runs those steps once more. turned on, it has RenderFrame
+// let go of Compute's work buffers (ComputeWorkFreeAsked)
 void ComputeRenderer::UpdateSporkMode(const GPU& gpu) noexcept
 {
+    const bool deferred = DefersComputeWork();
     SporkWanted = std::clamp(gpu.SporkGL, 0, 4);
     if (SporkWanted == 0)
     {
         SporkFailed = false;
         return;
     }
+    if (!deferred && DefersComputeWork())
+        ComputeWorkFreeAsked = true;
     // the batch's first step decides by itself
     if (SporkFailed || ShaderStepIdx == 0)
         return;
@@ -761,10 +765,13 @@ void ComputeRenderer::LogSpork() noexcept
     u32 fallback = 0;
     for (int i = SporkWhy_Draw + 1; i < SporkWhy_Count; i++)
         fallback += n[i];
+    // work: whether Compute's work buffers have their storage now; allocs and allocms: the renders
+    // that allocated them in this second and the CPU time that took
     Platform::Log(Platform::LogLevel::Info, "SPORK mode=%d renders=%u fallback=%u unavailable=%u clearbitmap=%u tiles=%u bin=%u "
-        "check=%u forced=%u draws=%llu rdraws=%.1f\n", SporkWanted, n[SporkWhy_Draw], fallback, n[SporkWhy_Unavailable],
-        n[SporkWhy_ClearBitmap], n[SporkWhy_Tiles], n[SporkWhy_Bin], n[SporkWhy_Check], n[SporkWhy_Forced],
-        (unsigned long long)SporkLog.Draws, (double)SporkLog.Draws / std::max(n[SporkWhy_Draw], 1u));
+        "check=%u forced=%u draws=%llu rdraws=%.1f work=%d allocs=%u allocms=%.1f\n", SporkWanted, n[SporkWhy_Draw], fallback,
+        n[SporkWhy_Unavailable], n[SporkWhy_ClearBitmap], n[SporkWhy_Tiles], n[SporkWhy_Bin], n[SporkWhy_Check], n[SporkWhy_Forced],
+        (unsigned long long)SporkLog.Draws, (double)SporkLog.Draws / std::max(n[SporkWhy_Draw], 1u), ComputeWorkAlloc ? 1 : 0,
+        SporkLog.Allocs, SporkLog.AllocMs);
     if (SporkWanted == 2)
     {
         const auto& c = SporkCheckLog;
@@ -775,6 +782,31 @@ void ComputeRenderer::LogSpork() noexcept
     SporkLog = {};
     SporkLog.StartNs = now;
     SporkCheckLog = {};
+}
+
+// debug only: the SPORKMEM line, to hold against dumpsys: the bytes SporkGL's targets and vertex
+// buffer hold, and those Compute's work buffers hold with their storage, the tile memory at its room
+// now or else at the one AllocStartTileMemory tries first. once at the first render in SporkGL mode
+// after ResizeTargets (why=targets, ms=-1), and at each render that allocates Compute's (why=alloc,
+// with the CPU time that took)
+void ComputeRenderer::LogSporkMemory(const char* why, double allocMs) noexcept
+{
+    // three RG32UI targets and an R32UI one
+    const u64 targets = (u64)ScreenWidth * ScreenHeight * (3 * 8 + 4);
+    const u64 vertices = sizeof(SporkVertices);
+    const ComputeWorkSizes work = ComputeWorkBytes();
+    const int startTiles = TilesPerLine * TileLines * 6;
+    int room = RememberedWorkTiles > startTiles ? std::min(RememberedWorkTiles, MaxWorkTiles) : startTiles;
+    if (WorkTileRoom > 0)
+        room = WorkTileRoom;
+    const u64 tiles = (u64)TileLayerBytes(room) * TileLayers;
+    const u64 compute = (u64)(work.FinalTile + work.BinResult + work.WorkDesc) + tiles;
+    Platform::Log(Platform::LogLevel::Info, "SPORKMEM why=%s mode=%d ms=%.1f scale=%d screen=%dx%d spork=%llu targets=%llu "
+        "vertices=%llu compute=%llu final=%llu bin=%llu workdesc=%llu tiles=%llu worktiles=%d layers=%d allocated=%d\n",
+        why, SporkWanted, allocMs, ScaleFactor, ScreenWidth, ScreenHeight, (unsigned long long)(targets + vertices),
+        (unsigned long long)targets, (unsigned long long)vertices, (unsigned long long)compute, (unsigned long long)work.FinalTile,
+        (unsigned long long)work.BinResult, (unsigned long long)work.WorkDesc, (unsigned long long)tiles, room, TileLayers,
+        ComputeWorkAlloc ? 1 : 0);
 }
 
 }

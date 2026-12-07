@@ -461,6 +461,31 @@ private:
     bool RoomsKeyChanged = false;
     ComputeWorkRooms::Key RoomKey() const noexcept;
     void ShrinkWorkBuffers() noexcept;
+    void ShrinkTileMemory() noexcept;
+    // Compute's work buffers, which only its passes use: the tile memory layers (WorkTileRoom), and
+    // the final tile memory, the bin results and the work descriptions, which have their storage
+    // while ComputeWorkAlloc is set. in SporkGL mode (DefersComputeWork) ResizeTargets leaves them
+    // at 4 bytes, and the first render Compute's passes draw allocates them (AllocComputeWork).
+    // they stay until the next ResizeTargets, or until SporkGL is turned on again (ComputeWorkFreeAsked)
+    bool ComputeWorkAlloc = false;
+    bool ComputeWorkFreeAsked = false;
+    // the tile memory's room ResizeTargets found remembered for these targets, 0 for none, which
+    // AllocComputeWork starts at as ResizeTargets does
+    int RememberedWorkTiles = 0;
+    struct ComputeWorkSizes
+    {
+        s64 FinalTile, BinResult, WorkDesc;
+    };
+    ComputeWorkSizes ComputeWorkBytes() const noexcept;
+    [[nodiscard]] s64 TileLayerBytes(int workTiles) const noexcept
+    {
+        return (s64)(TileLayers == 1 ? 8 : 4)*TileSize*TileSize*workTiles;
+    }
+    [[nodiscard]] bool DefersComputeWork() const noexcept { return SporkWanted != 0 && !SporkFailed; }
+    bool AllocComputeBuffers();
+    void AllocStartTileMemory();
+    void AllocComputeWork();
+    void FreeComputeWork() noexcept;
     // after a grow that failed, how many more grows are left out (GrowRetryIn), and how many
     // were left out last time, which doubles with every failure in a row
     int GrowRetryIn = 0;
@@ -677,13 +702,18 @@ private:
         SporkWhy_Draw, SporkWhy_Unavailable, SporkWhy_ClearBitmap, SporkWhy_Tiles, SporkWhy_Bin, SporkWhy_Check,
         SporkWhy_Forced, SporkWhy_Count
     };
-    // debug only: the SPORK line, zeroed with every line: renders by SporkWhy, draw calls
+    // debug only: the SPORK line, zeroed with every line: renders by SporkWhy, draw calls, Compute's
+    // work buffers allocated for a render and the CPU time that took
     struct
     {
         s64 StartNs = 0;
         u32 Renders[SporkWhy_Count] {};
         u64 Draws = 0;
+        u32 Allocs = 0;
+        double AllocMs = 0;
     } SporkLog;
+    // debug only: the SPORKMEM line is due, once for each ResizeTargets
+    bool SporkMemPending = false;
     // and in check mode the SPORKCHECK line: renders compared, those with a mismatch, mismatches
     // per word (color, depth, attr of the first layer, then the second) and the first mismatching pixel
     struct
@@ -714,6 +744,7 @@ private:
     void BindSporkTextures() noexcept;
     void CheckSpork(u32 dispCnt, u32 frame);
     void LogSpork() noexcept;
+    void LogSporkMemory(const char* why, double allocMs) noexcept;
 };
 
 }

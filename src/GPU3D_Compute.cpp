@@ -1073,27 +1073,21 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
     // though real hw shouldn't be eable to render all 2048 polygons on every line either
     int maxYSpanIndices = 64*MaxPolygons * ScaleFactor;
     YSpanIndices.resize(maxYSpanIndices);
-    int startTiles = TilesPerLine*TileLines*6;
     int startSpans = maxYSpanIndices / 16;
     int roomTiles = 0, roomSpans = 0;
     bool roomsFound = UseRooms && ComputeWorkRooms::Find(RoomKey(), roomTiles, roomSpans);
-    // the rooms are allocated last, as they're the only checked allocations here and the biggest:
-    // a remembered room must not take the memory the unchecked ones below need. the old rooms'
-    // storage is let go first, as the destructor does, so it isn't held through all of them
+    RememberedWorkTiles = roomsFound ? roomTiles : 0;
+    // the rooms are allocated last, as they're the biggest: a remembered room must not take the
+    // memory the other buffers below need. the old rooms' storage is let go first, as the destructor
+    // does, so it isn't held through all of them
     ShrinkWorkBuffers();
 
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, FinalTileMemory);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 4*3*2*ScreenWidth*ScreenHeight, nullptr, GL_DYNAMIC_DRAW);
-
-    int binResultSize = sizeof(BinResultHeader)
-        + TilesPerLine*TileLines*CoarseBinStride*4 // BinnedMaskCoarse
-        + TilesPerLine*TileLines*BinStride*4 // BinnedMask
-        + TilesPerLine*TileLines*BinStride*4; // WorkOffsets
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, BinResultMemory);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, binResultSize, nullptr, GL_DYNAMIC_DRAW);
-
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, WorkDescMemory);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, MaxWorkTiles*2*4*2, nullptr, GL_DYNAMIC_DRAW);
+    // SporkGL mode: Compute's work buffers get their storage at the first render its passes draw
+    const bool deferWork = DefersComputeWork();
+    if (deferWork)
+        FreeComputeWork();
+    else
+        ComputeWorkAlloc = AllocComputeBuffers();
 
     // the other images are at the old size. nothing is kept here: a kept frame only lives from
     // the render at line 215 to the Blit right after it, and KeepFrameForBlit refuses a render
@@ -1115,8 +1109,8 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
     ForceRender = true;
 
     s64 allocStart = SteadyNowNs();
-    if (!(roomsFound && roomTiles > startTiles && AllocTileMemory(std::min(roomTiles, MaxWorkTiles))))
-        AllocTileMemory(startTiles);
+    if (!deferWork)
+        AllocStartTileMemory();
     s64 tileAllocNs = SteadyNowNs() - allocStart;
 
     // the GPU's copies of the span indices start at a 16th, 33k spans at 4x, where the overworld and
@@ -1131,6 +1125,7 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
     // the programs for these targets are compiled after this, so the buffers are written at the
     // next RenderFrame (Warm)
     WarmPending = true;
+    SporkMemPending = true;
 
 #ifdef MELONADE_DEBUG_TOOLS
     char code[5] = {};
@@ -1208,6 +1203,16 @@ static bool WorkBufferData(GLenum target, GLsizeiptr size, const char* what)
 // on Adreno (see the destructor), with no room in them until AllocTileMemory and AllocXSpans
 void ComputeRenderer::ShrinkWorkBuffers() noexcept
 {
+    ShrinkTileMemory();
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, XSpanSetupMemory);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_TEXTURE_BUFFER, YSpanIndicesTextureMemory);
+    glBufferData(GL_TEXTURE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
+    XSpanRoom = 0;
+}
+
+void ComputeRenderer::ShrinkTileMemory() noexcept
+{
     for (int i = 0; i < TileLayersAlloc; i++)
     {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, TileMemory[i]);
@@ -1215,11 +1220,69 @@ void ComputeRenderer::ShrinkWorkBuffers() noexcept
     }
     TileLayersAlloc = 0;
     WorkTileRoom = 0;
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, XSpanSetupMemory);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
-    glBindBuffer(GL_TEXTURE_BUFFER, YSpanIndicesTextureMemory);
-    glBufferData(GL_TEXTURE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
-    XSpanRoom = 0;
+}
+
+ComputeRenderer::ComputeWorkSizes ComputeRenderer::ComputeWorkBytes() const noexcept
+{
+    const s64 tiles = (s64)TilesPerLine*TileLines;
+    ComputeWorkSizes sizes;
+    // DepthBlend's 6 words a pixel (ResultValue)
+    sizes.FinalTile = (s64)4*3*2*ScreenWidth*ScreenHeight;
+    sizes.BinResult = sizeof(BinResultHeader)
+        + tiles*CoarseBinStride*4 // BinnedMaskCoarse
+        + tiles*BinStride*4 // BinnedMask
+        + tiles*BinStride*4; // WorkOffsets
+    // the unsorted and the sorted ones, a uvec2 each
+    sizes.WorkDesc = (s64)MaxWorkTiles*2*4*2;
+    return sizes;
+}
+
+// the final tile memory, the bin results and the work descriptions at these targets' sizes. false
+// when one didn't get its storage
+bool ComputeRenderer::AllocComputeBuffers()
+{
+    const ComputeWorkSizes sizes = ComputeWorkBytes();
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, FinalTileMemory);
+    bool ok = WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizes.FinalTile, "final tile memory");
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, BinResultMemory);
+    ok = WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizes.BinResult, "bin results") && ok;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, WorkDescMemory);
+    ok = WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizes.WorkDesc, "work descriptions") && ok;
+    return ok;
+}
+
+// the tile memory at the room these targets start at (see ResizeTargets): the remembered one when
+// it's bigger and gets its storage, else 6 work tiles a tile
+void ComputeRenderer::AllocStartTileMemory()
+{
+    int startTiles = TilesPerLine*TileLines*6;
+    if (!(RememberedWorkTiles > startTiles && AllocTileMemory(std::min(RememberedWorkTiles, MaxWorkTiles))))
+        AllocTileMemory(startTiles);
+}
+
+// the first render Compute's passes draw after SporkGL left their work buffers without storage:
+// they get it as ResizeTargets would give it, without Warm's zeros, which change nothing (see Warm)
+// and would only move the pages' commit a little earlier in this same render. ComputeWorkAlloc
+// stays clear when one of the buffers that don't grow (AllocComputeBuffers) didn't get its storage;
+// a tile memory that didn't is a room of 0, which GrowWorkBuffers tries again as after ResizeTargets
+void ComputeRenderer::AllocComputeWork()
+{
+    ComputeWorkAlloc = AllocComputeBuffers();
+    if (WorkTileRoom == 0)
+        AllocStartTileMemory();
+}
+
+// gives Compute's work buffers 4 bytes, which frees their storage on Adreno (see the destructor), the
+// tile memory first as the biggest
+void ComputeRenderer::FreeComputeWork() noexcept
+{
+    ShrinkTileMemory();
+    for (GLuint buffer : { FinalTileMemory, BinResultMemory, WorkDescMemory })
+    {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
+    }
+    ComputeWorkAlloc = false;
 }
 
 // the tile memory layers, with room for this many work tiles. glBufferData orphans the old
@@ -1240,7 +1303,7 @@ bool ComputeRenderer::AllocTileMemory(int workTiles)
     }
     TileLayersAlloc = TileLayers;
 
-    GLsizeiptr size = (GLsizeiptr)(TileLayers == 1 ? 8 : 4)*TileSize*TileSize*workTiles;
+    GLsizeiptr size = (GLsizeiptr)TileLayerBytes(workTiles);
     for (int i = 0; i < TileLayers; i++)
     {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, TileMemory[i]);
@@ -1510,12 +1573,14 @@ void ComputeRenderer::Warm()
 {
     u64 bytes = 0;
     // a room of 0 is an allocation that failed, which may have left its buffers in any state, so
-    // they're left alone (0 is skipped), and so are the tile layers this layout doesn't use
+    // they're left alone (0 is skipped), and so are the tile layers this layout doesn't use, and
+    // Compute's work buffers while they have no storage (SporkGL mode, or a failed allocation)
     auto layer = [this](int i) { return WorkTileRoom > 0 && i < TileLayers ? TileMemory[i] : 0; };
     GLuint xspans = XSpanRoom > 0 ? XSpanSetupMemory : 0;
     GLuint setupIndices = XSpanRoom > 0 ? YSpanIndicesTextureMemory : 0;
+    auto work = [this](GLuint buffer) { return ComputeWorkAlloc ? buffer : 0; };
     [[maybe_unused]] double memoryMs = TouchBuffers({ layer(0), layer(1), layer(2), xspans, setupIndices,
-        FinalTileMemory, BinResultMemory, WorkDescMemory }, bytes);
+        work(FinalTileMemory), work(BinResultMemory), work(WorkDescMemory) }, bytes);
 
 #ifdef MELONADE_DEBUG_TOOLS
     Platform::Log(Platform::LogLevel::Info, "COMPWARM memory=%.1f bytes=%llu scale=%d width=%d tile=%d worktiles=%d xspans=%d\n",
@@ -2730,6 +2795,13 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         while (NeedsShaderCompile())
             ShaderCompileStep(current, count);
     }
+    // SporkGL was turned on: Compute's work buffers go until a render needs them
+    if (ComputeWorkFreeAsked)
+    {
+        ComputeWorkFreeAsked = false;
+        if (DefersComputeWork() && ComputeWorkAlloc)
+            FreeComputeWork();
+    }
     SLOW_LAP(Resize);
 #ifdef MELONADE_DEBUG_TOOLS
     // after the compile above, which builds DepthBlend with the counters too while they're on
@@ -3241,41 +3313,71 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     const bool spork = SporkWanted != 0 && SporkFallback(gpu, totalTileBound) == SporkWhy_Draw;
     if (spork)
         SporkFirstVertex[numPolygons] = SporkVertexCount;
+    // Compute's passes draw this render: in Compute mode all of them, in SporkGL's a fallback, or
+    // both in check mode
+    const bool computePasses = !spork || SporkWanted == 2;
 #ifdef MELONADE_DEBUG_TOOLS
     if (SporkWanted != 0)
+    {
+        if (SporkMemPending)
+        {
+            SporkMemPending = false;
+            LogSporkMemory("targets", -1);
+        }
         LogSpork();
+    }
 #endif
+    // before anything is uploaded or bound: Compute's work buffers get their storage if SporkGL
+    // left them without. the CPU time is the hitch a fallback's allocation adds
+    if (computePasses && !ComputeWorkAlloc)
+    {
+        s64 start = SteadyNowNs();
+        AllocComputeWork();
+        double allocMs = (SteadyNowNs() - start) / 1e6;
+        SporkLog.Allocs++;
+        SporkLog.AllocMs += allocMs;
+#ifdef MELONADE_DEBUG_TOOLS
+        LogSporkMemory("alloc", allocMs);
+#endif
+        SLOW_LAP(Grow);
+    }
+    // SporkGL's draws only use the X spans of what grows
+    const u32 tileBound = computePasses ? totalTileBound : 0;
     if (numYSpans > 0)
     {
-        // before anything is uploaded or bound: the tile memory and the X spans get room for what
-        // this frame could need. with GPU::ComputeGrow off they take the most at the first frame
-        // with polygons, as before
+        // the tile memory and the X spans get room for what this frame could need. with
+        // GPU::ComputeGrow off they take the most at the first frame with polygons, as before
         if (gpu.ComputeGrow)
-            GrowWorkBuffers(totalTileBound, (u32)numSetupIndices);
+            GrowWorkBuffers(tileBound, (u32)numSetupIndices);
         else
-            GrowWorkBuffers((u32)MaxWorkTiles, (u32)maxSetupIndices);
+            GrowWorkBuffers(computePasses ? (u32)MaxWorkTiles : 0, (u32)maxSetupIndices);
         SLOW_LAP(Grow);
+    }
 
-        // a grow that failed can leave less room than binning and InterpXSpans could use, and the
-        // shaders only stop at MaxWorkTiles, so the frame isn't drawn: the image stays as the last
-        // render left it (a kept one goes back to being the image), and the next frame is drawn
-        // even if it's the same. nothing was dispatched yet, and the clear bitmap and the texture
-        // cache it updated are what the next render reads anyway
-        if (std::min(totalTileBound, (u32)MaxWorkTiles) > (u32)WorkTileRoom || numSetupIndices > XSpanRoom)
+    // a grow that failed can leave less room than binning and InterpXSpans could use, and the
+    // shaders only stop at MaxWorkTiles, so the frame isn't drawn, nor is one Compute's passes
+    // would draw without their work buffers: the image stays as the last render left it (a kept
+    // one goes back to being the image), and the next frame is drawn even if it's the same.
+    // nothing was dispatched yet, and the clear bitmap and the texture cache it updated are what
+    // the next render reads anyway
+    if ((computePasses && !ComputeWorkAlloc)
+        || (numYSpans > 0 && (std::min(tileBound, (u32)MaxWorkTiles) > (u32)WorkTileRoom || numSetupIndices > XSpanRoom)))
+    {
+        if (keep)
         {
-            if (keep)
-            {
-                SpareFramebuffer = Framebuffer;
-                Framebuffer = KeptFramebuffer;
-                KeptFramebuffer = 0;
-            }
-            ForceRender = true;
-#ifdef MELONADE_DEBUG_TOOLS
-            LogSlow(numPolygons, numVariants, totalTileBound, numSetupIndices);
-#endif
-            return;
+            SpareFramebuffer = Framebuffer;
+            Framebuffer = KeptFramebuffer;
+            KeptFramebuffer = 0;
         }
+        ForceRender = true;
+#ifdef MELONADE_DEBUG_TOOLS
+        LogSlow(numPolygons, numVariants, totalTileBound, numSetupIndices);
+#endif
+        return;
+    }
 
+    if (numYSpans > 0)
+    {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, YSpanSetupMemory);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(SpanSetupY)*numYSpans, YSpanSetups);
 
@@ -3396,9 +3498,10 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         if (Stats->WantPeaks)
         {
             // what binning asked for is VariantWorkCount[0].w, which only the GPU knows. mapping
-            // it waits for the GPU. without polygons nothing was binned and the count is an old one
+            // it waits for the GPU. without polygons, or with SporkGL's draws, nothing was binned and
+            // the count is an old one
             u32 wanted = 0;
-            if (numYSpans > 0)
+            if (numYSpans > 0 && computePasses)
             {
                 glBindBuffer(GL_COPY_READ_BUFFER, BinResultMemory);
                 const u32* counts = (const u32*)glMapBufferRange(GL_COPY_READ_BUFFER,
@@ -3436,7 +3539,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
 
     // GPU::ComputeCheck: every Nth render with polygons, after all of its dispatches (and
     // after COMPSLOW's lap, which it would slow down)
-    if (gpu.ComputeCheck > 0 && numYSpans > 0)
+    if (gpu.ComputeCheck > 0 && numYSpans > 0 && computePasses)
     {
         if (CheckRenders++ % (u32)gpu.ComputeCheck == 0)
             RunCheck(numPolygons, numVariants, numSetupIndices, totalTileBound);
