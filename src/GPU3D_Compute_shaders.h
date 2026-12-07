@@ -1005,14 +1005,9 @@ void main()
 
 )";
 
-const std::string BinCombined =
-    PolygonBuffer +
-    BinningBuffer +
-    XSpanSetupBuffer +
-    WorkDescBuffer + R"(
-
-layout (local_size_x = CoarseTileArea) in;
-
+// a polygon's bin test for a tile: its rows, then the X range from its extremes or the X spans at
+// the tile's top and bottom rows. SporkGL runs the same test per pixel
+const std::string BinPolygonFunction{R"(
 bool BinPolygon(Polygon polygon, ivec2 topLeft, ivec2 botRight)
 {
     if (polygon.YTop > botRight.y || polygon.YBot <= topLeft.y)
@@ -1067,7 +1062,16 @@ bool BinPolygon(Polygon polygon, ivec2 topLeft, ivec2 botRight)
         return false;
 
     return true;
-}
+})"};
+
+const std::string BinCombined =
+    PolygonBuffer +
+    BinningBuffer +
+    XSpanSetupBuffer +
+    WorkDescBuffer + R"(
+
+layout (local_size_x = CoarseTileArea) in;
+)" + BinPolygonFunction + R"(
 
 #ifndef BinNoShared
 shared uint mergedMaskShared;
@@ -1291,53 +1295,11 @@ void main()
 
 )";
 
-const std::string Rasterise =
-    PolygonBuffer +
-    WorkDescBuffer +
-    XSpanSetupBuffer +
-    BinningBuffer +
-    Tilebuffers + R"(
-
-layout (local_size_x = TileSize, local_size_y = TileSize) in;
-
-layout (binding = 0) uniform usampler2DArray CurrentTexture;
-
-layout (location = 0) uniform uint CurVariant;
-layout (location = 1) uniform vec2 InvTextureSize;
-// ComputeRenderer::SetColorDither, not hardware behaviour
-layout (location = 2) uniform uint ColorDither;
-
-// the vertex colors are interpolated with 3 bits below the 6 the polygon gets, which the
-// hardware drops. with ColorDither they pick between the two nearest 6 bit values with a
-// 4x4 ordered pattern over the framebuffer pixels instead, so gradients don't band. a vertex's
-// own color is (c << 4) | 0xF or 0, which minus 7 has those 3 bits clear, so it lands on the
-// same 6 bit value as without (flat polygons don't get the pattern) and the result never goes
-// past 63. the table is 7 minus a 4x4 Bayer matrix halved, so (0, 0) has 7, which gives exactly
-// the hardware's c >> 3: the low-res copy (LowResFB, what capture and GetLine read) only takes
-// the hi-res pixels at multiples of the scale, all (0, 0) in the pattern at scale 4 and 8, so
-// it stays as on hardware there instead of a level darker
-const int DitherThresholds[16] = int[16](7, 3, 6, 2, 1, 5, 0, 4, 6, 2, 7, 3, 0, 4, 1, 5);
-
-int DitherColor(int c, int threshold)
-{
-    return (max(c - 7, 0) + threshold) >> 3;
-}
-
-void RasteriseTile(uint workIdx)
-{
-    uvec2 workDesc = WorkDescs[WorkDescsSortedStart + SortedWorkOffset[CurVariant] + workIdx];
-#ifdef OptFieldLoads
-    // only the words the coverage test needs are read up front, the rest once the pixel is
-    // covered. the values are the same ones
-    uint polygonIdx = bitfieldExtract(workDesc.y, 0, PolyIdxBits);
-    int polyYTop = Polygons[polygonIdx].YTop;
-    int polyYBot = Polygons[polygonIdx].YBot;
-#else
-    Polygon polygon = Polygons[bitfieldExtract(workDesc.y, 0, PolyIdxBits)];
-#endif
-    ivec2 position = ivec2(int(bitfieldExtract(workDesc.x, 0, 16)), int(bitfieldExtract(workDesc.x, 16, 16))) + ivec2(gl_LocalInvocationID.xy);
-    int tileOffset = int(bitfieldExtract(workDesc.y, PolyIdxBits, 32 - PolyIdxBits)) * TileSize * TileSize + TileSize * int(gl_LocalInvocationID.y) + int(gl_LocalInvocationID.x);
-
+// RasteriseTile's work for one pixel, from the coverage test to the tile memory stores, leaving the
+// tile color in color. before it: position, tileOffset, and the polygon loads, polygonIdx, polyYTop
+// and polyYBot with OptFieldLoads, polygon without. SporkGL's fragment shader runs the same text
+// with its own TileDepth and the Spork hooks defined (SporkBinAfterCover needs polygonIdx either way)
+const std::string RasterisePixelBody{R"(
     uint color = 0U;
 #ifdef OptFieldLoads
     if (position.y >= polyYTop && position.y < polyYBot)
@@ -1359,6 +1321,12 @@ void RasteriseTile(uint workIdx)
                 || (insideRightEdge && (spanFlags & XSpanSetup_FillRight) != 0U)
                 || (insidePolygonInside && (spanFlags & XSpanSetup_FillInside) != 0U)))
         {
+#ifdef SporkBinAfterCover
+            // SporkGL: the bin test, only for covered pixels. its wrapper returns the tile color,
+            // and 0 is a pixel left out
+            if (!BinnedPixel(position, polygonIdx))
+                return 0U;
+#endif
             // XMin to Variant aren't used here
             Polygon polygon = Polygon(polyFirstXSpan, polyYTop, polyYBot, 0, 0, 0, 0, 0,
                 Polygons[polygonIdx].Attr, Polygons[polygonIdx].TextureLayer);
@@ -1402,6 +1370,10 @@ void RasteriseTile(uint workIdx)
                 || (insideRightEdge && (xspan.Flags & XSpanSetup_FillRight) != 0U)
                 || (insidePolygonInside && (xspan.Flags & XSpanSetup_FillInside) != 0U)))
         {
+#ifdef SporkBinAfterCover
+            if (!BinnedPixel(position, polygonIdx))
+                return 0U;
+#endif
 #endif
             uint attr = 0U;
             if (position.y == polygon.YTop)
@@ -1458,9 +1430,18 @@ void RasteriseTile(uint workIdx)
                 // linear one skips the divide
                 int ifactor = 0;
                 if ((xspan.Flags & XSpanSetup_Linear) == 0U)
+#ifdef SporkDivB
+                    // SporkGL: the divide of CalcYFactorXB (DivB), equal to CalcYFactorX's on its range
+                    ifactor = CalcYFactorXB(xspan, position.x);
+#else
                     ifactor = CalcYFactorX(xspan, position.x);
+#endif
+#else
+#ifdef SporkDivB
+                int ifactor = CalcYFactorXB(xspan, position.x);
 #else
                 int ifactor = CalcYFactorX(xspan, position.x);
+#endif
 #endif
                 int idiff = xspan.X1 - xspan.X0;
                 int i = position.x - xspan.X0;
@@ -1594,7 +1575,55 @@ void RasteriseTile(uint workIdx)
             TileDepth(tileOffset) = z;
 #endif
         }
-    }
+    })"};
+
+const std::string Rasterise =
+    PolygonBuffer +
+    WorkDescBuffer +
+    XSpanSetupBuffer +
+    BinningBuffer +
+    Tilebuffers + R"(
+
+layout (local_size_x = TileSize, local_size_y = TileSize) in;
+
+layout (binding = 0) uniform usampler2DArray CurrentTexture;
+
+layout (location = 0) uniform uint CurVariant;
+layout (location = 1) uniform vec2 InvTextureSize;
+// ComputeRenderer::SetColorDither, not hardware behaviour
+layout (location = 2) uniform uint ColorDither;
+
+// the vertex colors are interpolated with 3 bits below the 6 the polygon gets, which the
+// hardware drops. with ColorDither they pick between the two nearest 6 bit values with a
+// 4x4 ordered pattern over the framebuffer pixels instead, so gradients don't band. a vertex's
+// own color is (c << 4) | 0xF or 0, which minus 7 has those 3 bits clear, so it lands on the
+// same 6 bit value as without (flat polygons don't get the pattern) and the result never goes
+// past 63. the table is 7 minus a 4x4 Bayer matrix halved, so (0, 0) has 7, which gives exactly
+// the hardware's c >> 3: the low-res copy (LowResFB, what capture and GetLine read) only takes
+// the hi-res pixels at multiples of the scale, all (0, 0) in the pattern at scale 4 and 8, so
+// it stays as on hardware there instead of a level darker
+const int DitherThresholds[16] = int[16](7, 3, 6, 2, 1, 5, 0, 4, 6, 2, 7, 3, 0, 4, 1, 5);
+
+int DitherColor(int c, int threshold)
+{
+    return (max(c - 7, 0) + threshold) >> 3;
+}
+
+void RasteriseTile(uint workIdx)
+{
+    uvec2 workDesc = WorkDescs[WorkDescsSortedStart + SortedWorkOffset[CurVariant] + workIdx];
+#ifdef OptFieldLoads
+    // only the words the coverage test needs are read up front, the rest once the pixel is
+    // covered. the values are the same ones
+    uint polygonIdx = bitfieldExtract(workDesc.y, 0, PolyIdxBits);
+    int polyYTop = Polygons[polygonIdx].YTop;
+    int polyYBot = Polygons[polygonIdx].YBot;
+#else
+    Polygon polygon = Polygons[bitfieldExtract(workDesc.y, 0, PolyIdxBits)];
+#endif
+    ivec2 position = ivec2(int(bitfieldExtract(workDesc.x, 0, 16)), int(bitfieldExtract(workDesc.x, 16, 16))) + ivec2(gl_LocalInvocationID.xy);
+    int tileOffset = int(bitfieldExtract(workDesc.y, PolyIdxBits, 32 - PolyIdxBits)) * TileSize * TileSize + TileSize * int(gl_LocalInvocationID.y) + int(gl_LocalInvocationID.x);
+)" + RasterisePixelBody + R"(
 
     TileColor(tileOffset) = color;
 }
@@ -1614,79 +1643,11 @@ void main()
 
 )";
 
-const std::string DepthBlend =
-    PolygonBuffer +
-    Tilebuffers +
-    ResultBuffer +
-    BinningBuffer + R"(
-
-layout (binding = 0) uniform usampler2D ClearBitmapColor;
-layout (binding = 1) uniform usampler2D ClearBitmapDepth;
-
-layout (local_size_x = TileSize, local_size_y = TileSize) in;
-
-void PlotTranslucent(inout uint color, inout uint depth, inout uint attr, bool isShadow, uint tileColor, uint srcA, uint tileDepth, uint srcAttr, bool writeDepth)
-{
-    uint blendAttr = (srcAttr & 0xE0F0U) | ((srcAttr >> 8) & 0xFF0000U) | (1U<<22) | (attr & 0xFF001F0FU);
-
-    if ((!isShadow || (attr & (1U<<22)) != 0U)
-        ? (attr & 0x007F0000U) != (blendAttr & 0x007F0000U)
-        : (attr & 0x3F000000U) != (srcAttr & 0x3F000000U))
-    {
-        // le blend
-        if (writeDepth)
-            depth = tileDepth;
-
-        if ((attr & (1U<<15)) == 0U)
-            blendAttr &= ~(1U<<15);
-        attr = blendAttr;
-
-        uint srcRB = tileColor & 0x3F003FU;
-        uint srcG = tileColor & 0x003F00U;
-        uint dstRB = color & 0x3F003FU;
-        uint dstG = color & 0x003F00U;
-        uint dstA = color & 0x1F000000U;
-
-        uint alpha = (srcA >> 24) + 1U;
-        if (dstA != 0U)
-        {
-            srcRB = ((srcRB * alpha) + (dstRB * (32U-alpha))) >> 5;
-            srcG = ((srcG * alpha) + (dstG * (32U-alpha))) >> 5;
-        }
-
-        color = (srcRB & 0x3F003FU) | (srcG & 0x003F00U) | max(dstA, srcA);
-    }
-}
-
-void ProcessCoarseMask(int linearTile, uint coarseMask, uint coarseOffset,
-    inout uvec2 color, inout uvec2 depth, inout uvec2 attr, inout uint stencil,
-    inout bool prevIsShadowMask)
-{
-    int tileInnerOffset = int(gl_LocalInvocationID.x) + int(gl_LocalInvocationID.y) * TileSize;
-
-    while (coarseMask != 0U)
-    {
-        uint coarseBit = uint(findLSB(coarseMask));
-        coarseMask &= ~(1U << coarseBit);
-
-        uint tileOffset = uint(linearTile) * uint(BinStride) + coarseBit + coarseOffset;
-
-        uint fineMask = BinningMaskAndOffset[BinningMaskStart + int(tileOffset)];
-        uint workIdx = BinningMaskAndOffset[BinningWorkOffsetsStart + int(tileOffset)];
-
-        while (fineMask != 0U)
-        {
-            uint fineIdx = uint(findLSB(fineMask));
-            fineMask &= ~(1U << fineIdx);
-
-            uint pixelindex = uint(tileInnerOffset) + workIdx * uint(TileSize) * uint(TileSize);
-            uint tileColor = TileColor(pixelindex);
-            workIdx++;
-
-            uint polygonIdx = fineIdx + (coarseBit + coarseOffset) * 32U;
-
-            if (tileColor != 0U)
-            {
+// DepthBlend's visit of one polygon at one pixel, on a tile color that isn't 0. before it:
+// polygonIdx, tileColor, pixelindex for TileDepth (and AttrTiles without OptPackAttr), and the
+// pixel's color, depth, attr, stencil and prevIsShadowMask. a continue ends the visit with what it
+// changed so far, so SporkGL's fragment shader runs the same text in a loop of one
+const std::string DepthBlendVisitBody{R"(
                 uint polygonAttr = Polygons[polygonIdx].Attr;
 
                 bool isShadowMask = ((polygonAttr & 0x3F000030U) == 0x00000030U);
@@ -1821,7 +1782,81 @@ void ProcessCoarseMask(int linearTile, uint coarseMask, uint coarseOffset,
                             : tileDepth < depth.y))
                             stencil |= 0x2U;
                     }
-                }
+                })"};
+
+const std::string DepthBlend =
+    PolygonBuffer +
+    Tilebuffers +
+    ResultBuffer +
+    BinningBuffer + R"(
+
+layout (binding = 0) uniform usampler2D ClearBitmapColor;
+layout (binding = 1) uniform usampler2D ClearBitmapDepth;
+
+layout (local_size_x = TileSize, local_size_y = TileSize) in;
+
+void PlotTranslucent(inout uint color, inout uint depth, inout uint attr, bool isShadow, uint tileColor, uint srcA, uint tileDepth, uint srcAttr, bool writeDepth)
+{
+    uint blendAttr = (srcAttr & 0xE0F0U) | ((srcAttr >> 8) & 0xFF0000U) | (1U<<22) | (attr & 0xFF001F0FU);
+
+    if ((!isShadow || (attr & (1U<<22)) != 0U)
+        ? (attr & 0x007F0000U) != (blendAttr & 0x007F0000U)
+        : (attr & 0x3F000000U) != (srcAttr & 0x3F000000U))
+    {
+        // le blend
+        if (writeDepth)
+            depth = tileDepth;
+
+        if ((attr & (1U<<15)) == 0U)
+            blendAttr &= ~(1U<<15);
+        attr = blendAttr;
+
+        uint srcRB = tileColor & 0x3F003FU;
+        uint srcG = tileColor & 0x003F00U;
+        uint dstRB = color & 0x3F003FU;
+        uint dstG = color & 0x003F00U;
+        uint dstA = color & 0x1F000000U;
+
+        uint alpha = (srcA >> 24) + 1U;
+        if (dstA != 0U)
+        {
+            srcRB = ((srcRB * alpha) + (dstRB * (32U-alpha))) >> 5;
+            srcG = ((srcG * alpha) + (dstG * (32U-alpha))) >> 5;
+        }
+
+        color = (srcRB & 0x3F003FU) | (srcG & 0x003F00U) | max(dstA, srcA);
+    }
+}
+
+void ProcessCoarseMask(int linearTile, uint coarseMask, uint coarseOffset,
+    inout uvec2 color, inout uvec2 depth, inout uvec2 attr, inout uint stencil,
+    inout bool prevIsShadowMask)
+{
+    int tileInnerOffset = int(gl_LocalInvocationID.x) + int(gl_LocalInvocationID.y) * TileSize;
+
+    while (coarseMask != 0U)
+    {
+        uint coarseBit = uint(findLSB(coarseMask));
+        coarseMask &= ~(1U << coarseBit);
+
+        uint tileOffset = uint(linearTile) * uint(BinStride) + coarseBit + coarseOffset;
+
+        uint fineMask = BinningMaskAndOffset[BinningMaskStart + int(tileOffset)];
+        uint workIdx = BinningMaskAndOffset[BinningWorkOffsetsStart + int(tileOffset)];
+
+        while (fineMask != 0U)
+        {
+            uint fineIdx = uint(findLSB(fineMask));
+            fineMask &= ~(1U << fineIdx);
+
+            uint pixelindex = uint(tileInnerOffset) + workIdx * uint(TileSize) * uint(TileSize);
+            uint tileColor = TileColor(pixelindex);
+            workIdx++;
+
+            uint polygonIdx = fineIdx + (coarseBit + coarseOffset) * 32U;
+
+            if (tileColor != 0U)
+            {)" + DepthBlendVisitBody + R"(
             }
         }
     }
