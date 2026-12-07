@@ -2722,6 +2722,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     RenderFrameStartNs = SteadyNowNs();
     Slow = {};
     SlowLast = RenderFrameStartNs;
+    // the SPORK line's pace wait, for a render SporkGL draws
+    s64 paceWaitNs = 0;
     SlowFirsts = 0;
     if (gpu.ComputeTimers || gpu.ComputePeaks || gpu.ComputeSync || Stats)
         UpdateStats(gpu);
@@ -2959,7 +2961,13 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         // it has to be drawn, so the queue is kept short by waiting
         if (gpu.ComputePace == 2)
             PaceLog.Kept++;
+#ifdef MELONADE_DEBUG_TOOLS
+        s64 waitedBefore = PaceLog.WaitNs;
+#endif
         WaitForPace();
+#ifdef MELONADE_DEBUG_TOOLS
+        paceWaitNs = PaceLog.WaitNs - waitedBefore;
+#endif
     }
     SLOW_LAP(Pace);
 
@@ -3056,9 +3064,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     u32 totalTileBound = 0;
 
     bool enableTextureMaps = gpu.GPU3D.RenderDispCnt & (1<<0);
-    // SporkGL's triangles, while it could draw this render
-    const bool sporkGeometry = SporkWanted != 0 && SporkReady;
-    SporkVertexCount = 0;
+    // the positions SporkGL's hulls are made from, after the loop, while it could draw this render
+    const bool sporkPositions = SporkWanted != 0 && SporkReady;
 
     for (int i = 0; i < numPolygons; i++)
     {
@@ -3309,8 +3316,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
                 totalTileBound += tiles;
             }
         }
-        if (sporkGeometry)
-            SetSporkGeometry(i, *polygon, scaledPositions, ytop, ybot);
+        if (sporkPositions)
+            memcpy(SporkPositions[i], scaledPositions, nverts * sizeof(scaledPositions[0]));
 
         //printf("polygon min max %d %d | %d %d\n", RenderPolygons[i].XMin, RenderPolygons[i].XMinY, RenderPolygons[i].XMax, RenderPolygons[i].XMaxY);
     }
@@ -3324,15 +3331,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         //assert(RenderPolygons[i].Variant < numVariants);
     }*/
 
-    SLOW_LAP(Setup);
-    // whether SporkGL draws this render, else why not (counted for the SPORK line)
-    const bool spork = SporkWanted != 0 && SporkFallback(gpu, totalTileBound) == SporkWhy_Draw;
-    if (spork)
-        SporkFirstVertex[numPolygons] = SporkVertexCount;
-    // Compute's passes draw this render: in Compute mode all of them, in SporkGL's a fallback, or
-    // both in check mode
-    const bool computePasses = !spork || SporkWanted == 2;
 #ifdef MELONADE_DEBUG_TOOLS
+    // before this render is counted, so each line has whole renders
     if (SporkWanted != 0)
     {
         if (SporkMemPending)
@@ -3343,6 +3343,30 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         LogSpork();
     }
 #endif
+    // whether SporkGL draws this render, else why not (counted for the SPORK line)
+    const bool spork = SporkWanted != 0 && SporkFallback(gpu, totalTileBound) == SporkWhy_Draw;
+    if (spork)
+    {
+        // its fans, in a loop of their own so the SPORK line times it with two clock reads
+#ifdef MELONADE_DEBUG_TOOLS
+        const s64 hullStart = SteadyNowNs();
+#endif
+        SporkVertexCount = SporkIndexCount = 0;
+        for (int i = 0; i < numPolygons; i++)
+            SetSporkGeometry(i, *gpu.GPU3D.RenderPolygonRAM[i]);
+        SporkFirstIndex[numPolygons] = SporkIndexCount;
+#ifdef MELONADE_DEBUG_TOOLS
+        SporkLog.HullNs += SteadyNowNs() - hullStart;
+        SporkLog.PaceNs += paceWaitNs;
+#endif
+    }
+#ifdef MELONADE_DEBUG_TOOLS
+    SporkLastDrawn = spork;
+#endif
+    SLOW_LAP(Setup);
+    // Compute's passes draw this render: in Compute mode all of them, in SporkGL's a fallback, or
+    // both in check mode
+    const bool computePasses = !spork || SporkWanted == 2;
     // before anything is uploaded or bound: Compute's work buffers get their storage if SporkGL
     // left them without, unless a failed one has the tries left out for now (AllocRetryIn). the CPU
     // time is the hitch a fallback's allocation adds; the SPORK line counts it in SporkGL mode only
@@ -3562,6 +3586,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
 #ifdef MELONADE_DEBUG_TOOLS
     SLOW_LAP(End);
     LogSlow(numPolygons, numVariants, totalTileBound, numSetupIndices);
+    if (spork)
+        SporkLog.RenderNs += SteadyNowNs() - RenderFrameStartNs;
 #endif
 
     // GPU::ComputeCheck: every Nth render with polygons, after all of its dispatches (and
@@ -3662,6 +3688,9 @@ u32* ComputeRenderer::GetLine(int line)
         CaptureMapCount++;
         CaptureSpinNs += mapStart - start;
         CaptureMapWaitNs += end - mapStart;
+        // the SPORK line's capture wait: the poll and the map
+        if (SporkLastDrawn)
+            SporkLog.CaptureNs += end - start;
         if (RenderFrameStartNs != 0 && end - RenderFrameStartNs < 100000000)
             CaptureSpanNs += end - RenderFrameStartNs;
 #endif

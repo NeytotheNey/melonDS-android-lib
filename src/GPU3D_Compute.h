@@ -688,18 +688,25 @@ private:
     // .y the second), stencil (bits 0-1) and prevIsShadowMask (bit 2) as R32UI
     GLuint SporkTex[4] {};
     GLuint SporkFramebuffer {};
-    GLuint SporkVertexArray {}, SporkVertexBuffer {};
+    GLuint SporkVertexArray {}, SporkVertexBuffer {}, SporkIndexBuffer {};
     // the vertex shader's reads: RenderPolygonMemory as an R32UI texture buffer, and the render's
     // InvTextureSize for each variant (SporkVariantBlock)
     GLuint SporkPolygonTex {}, SporkVariantBuffer {};
-    // each polygon's triangles, vertices of x and y in pixels and the polygon's index, filled by the
-    // setup loop: its grown hull as a fan of at most 12 triangles (14 corners: 10 vertices and the
-    // box's 4), or its box as 2. SporkFirstVertex has where each polygon's start, and after the last
-    // polygon the count
-    static constexpr int SporkMaxVertices = 36;
+    // each polygon's corners, x and y in pixels and the polygon's index, filled after the setup loop
+    // for a render SporkGL draws (SetSporkGeometry): its grown hull's (at most 14: 10 vertices and
+    // the box's 4) or its box's 4, in order around it, drawn as a GL_TRIANGLE_FAN from the first.
+    // SporkIndices has each polygon's corner numbers and then the restart index, SporkFirstIndex
+    // where each polygon's start, and after the last polygon the count
+    static constexpr int SporkMaxVertices = 14;
+    // GL_PRIMITIVE_RESTART_FIXED_INDEX's index for GL_UNSIGNED_SHORT, which no corner can have
+    static constexpr u16 SporkRestartIndex = 0xFFFF;
+    static_assert(PolygonRAMSize * SporkMaxVertices <= SporkRestartIndex, "a corner's number would be the restart index");
     s32 SporkVertices[PolygonRAMSize * SporkMaxVertices * 3];
-    u32 SporkFirstVertex[PolygonRAMSize + 1];
-    u32 SporkVertexCount = 0;
+    u16 SporkIndices[PolygonRAMSize * (SporkMaxVertices + 1)];
+    u32 SporkFirstIndex[PolygonRAMSize + 1];
+    u32 SporkVertexCount = 0, SporkIndexCount = 0;
+    // the setup loop's scaled positions of each polygon, which SetSporkGeometry reads after it
+    s32 SporkPositions[PolygonRAMSize][10][2];
     // check mode (GPU::SporkGL 2): the compare program, built at the first check after a batch, and
     // its buffer
     GLuint ShaderSporkCheck {};
@@ -714,7 +721,10 @@ private:
         SporkWhy_Forced, SporkWhy_Count
     };
     // debug only: the SPORK line, zeroed with every line: renders by SporkWhy, draw calls, Compute's
-    // work buffers allocated for a render and the CPU time that took
+    // work buffers allocated for a render and the CPU time that took. then, summed over the renders
+    // SporkGL drew: the emulator thread's time in SetSporkGeometry, in DrawSpork's uploads, in the
+    // rest of DrawSpork, in the pace wait, in GetLine's wait for the capture after it, and in all of
+    // RenderFrame; and the vertices
     struct
     {
         s64 StartNs = 0;
@@ -722,7 +732,11 @@ private:
         u64 Draws = 0;
         u32 Allocs = 0;
         double AllocMs = 0;
+        s64 HullNs = 0, UploadNs = 0, DrawNs = 0, PaceNs = 0, CaptureNs = 0, RenderNs = 0;
+        u64 Vertices = 0;
     } SporkLog;
+    // debug only: SporkGL drew the last render, so GetLine's capture wait counts for it
+    bool SporkLastDrawn = false;
     // debug only: the SPORKMEM line is due, once for each ResizeTargets
     bool SporkMemPending = false;
     // and in check mode the SPORKCHECK line: renders compared, those with a mismatch, mismatches
@@ -748,7 +762,7 @@ private:
     void FailSpork(const char* why);
     void DeleteSporkPrograms() noexcept;
     void DeleteSporkObjects() noexcept;
-    void SetSporkGeometry(int polygon, const Polygon& poly, const s32 (*positions)[2], s32 ytop, s32 ybot) noexcept;
+    void SetSporkGeometry(int polygon, const Polygon& poly) noexcept;
     int SetSporkHull(int polygon, const Polygon& poly, const s32 (*positions)[2], s32 ytop, s32 ybot, s32* vertex) noexcept;
     int SporkFallback(const GPU& gpu, u32 totalTileBound) noexcept;
     void DrawSpork(int numPolygons, const Variant* variants, bool wbuffer, const MetaUniform& meta);

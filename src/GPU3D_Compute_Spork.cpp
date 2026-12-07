@@ -159,6 +159,7 @@ void ComputeRenderer::DeleteSporkObjects() noexcept
     {
         glDeleteVertexArrays(1, &SporkVertexArray);
         glDeleteBuffers(1, &SporkVertexBuffer);
+        glDeleteBuffers(1, &SporkIndexBuffer);
     }
     if (SporkPolygonTex)
     {
@@ -167,7 +168,7 @@ void ComputeRenderer::DeleteSporkObjects() noexcept
     }
     if (SporkCheckBuffer)
         glDeleteBuffers(1, &SporkCheckBuffer);
-    SporkFramebuffer = SporkVertexArray = SporkVertexBuffer = SporkPolygonTex = SporkVariantBuffer = SporkCheckBuffer = 0;
+    SporkFramebuffer = SporkVertexArray = SporkVertexBuffer = SporkIndexBuffer = SporkPolygonTex = SporkVariantBuffer = SporkCheckBuffer = 0;
 }
 
 // FinalPass with SporkGL's targets (FinalFromTexturesHead) where it reads ResultValue, the same words
@@ -303,8 +304,9 @@ bool ComputeRenderer::CompileSporkFinal(int variant)
 }
 
 // the targets at ScreenWidth x ScreenHeight, made again for every batch, their framebuffer, the
-// triangles' vertex array and the vertex shader's polygon view and variant table, made once (the
-// view is pointed at RenderPolygonMemory for every batch). false after the session fallback
+// hulls' vertex array (its vertex and index buffers get their storage at every render, DrawSpork)
+// and the vertex shader's polygon view and variant table, made once (the view is pointed at
+// RenderPolygonMemory for every batch). false after the session fallback
 bool ComputeRenderer::MakeSporkTargets()
 {
     // the errors checked below are these allocations', not an older call's
@@ -328,11 +330,13 @@ bool ComputeRenderer::MakeSporkTargets()
         glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArrayBuffer);
         glGenVertexArrays(1, &SporkVertexArray);
         glGenBuffers(1, &SporkVertexBuffer);
+        glGenBuffers(1, &SporkIndexBuffer);
         glBindVertexArray(SporkVertexArray);
         glBindBuffer(GL_ARRAY_BUFFER, SporkVertexBuffer);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(SporkVertices), nullptr, GL_STREAM_DRAW);
         glEnableVertexAttribArray(0);
         glVertexAttribIPointer(0, 3, GL_INT, 3 * sizeof(s32), nullptr);
+        // the index buffer's binding is the vertex array's
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, SporkIndexBuffer);
         glBindVertexArray((GLuint)prevVertexArray);
         glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prevArrayBuffer);
     }
@@ -379,24 +383,35 @@ bool ComputeRenderer::MakeSporkTargets()
 }
 
 // polygon's box at vertex: x from XMin - 1 to XMax + 2 (its X spans are within XMin to XMax + 1),
-// rows YTop to YBot, as two triangles. the GPU clips it at the screen's edges
+// rows YTop to YBot, as 4 corners. the fan from the first has the two triangles the box had as a
+// triangle list, (x0, ytop) (x1, ytop) (x0, ybot) and (x1, ytop) (x1, ybot) (x0, ybot), with the
+// same diagonal. the GPU clips it at the screen's edges
 static int SetSporkBox(int polygon, s32 xmin, s32 xmax, s32 ytop, s32 ybot, s32* vertex) noexcept
 {
     s32 x0 = xmin - 1, x1 = std::max(xmax + 2, x0);
-    const s32 corners[6][2] = {{x0, ytop}, {x1, ytop}, {x0, ybot}, {x1, ytop}, {x1, ybot}, {x0, ybot}};
-    for (int v = 0; v < 6; v++)
+    const s32 corners[4][2] = {{x1, ytop}, {x1, ybot}, {x0, ybot}, {x0, ytop}};
+    for (int v = 0; v < 4; v++)
     {
         vertex[v * 3] = corners[v][0];
         vertex[v * 3 + 1] = corners[v][1];
         vertex[v * 3 + 2] = polygon;
     }
-    return 6;
+    return 4;
 }
 
-// the setup loop's polygon, after its spans: its hull where SetSporkHull can use one, else its box
-void ComputeRenderer::SetSporkGeometry(int polygon, const Polygon& poly, const s32 (*positions)[2], s32 ytop, s32 ybot) noexcept
+// a polygon of a render SporkGL draws, after the setup loop, from the positions it kept: its hull
+// where SetSporkHull can use one, else its box, then its corners' numbers and the restart index
+void ComputeRenderer::SetSporkGeometry(int polygon, const Polygon& poly) noexcept
 {
-    SporkFirstVertex[polygon] = SporkVertexCount;
+    const s32 (*positions)[2] = SporkPositions[polygon];
+    // the rows as the setup loop finds them, before a flat polygon's YBot++
+    s32 ytop = ScreenHeight, ybot = 0;
+    for (u32 k = 0; k < poly.NumVertices; k++)
+    {
+        ytop = std::min(positions[k][1], ytop);
+        ybot = std::max(positions[k][1], ybot);
+    }
+    SporkFirstIndex[polygon] = SporkIndexCount;
     s32* vertex = &SporkVertices[SporkVertexCount * 3];
     int count = SetSporkHull(polygon, poly, positions, ytop, ybot, vertex);
     if (count == 0)
@@ -404,7 +419,12 @@ void ComputeRenderer::SetSporkGeometry(int polygon, const Polygon& poly, const s
         const RenderPolygon& rp = RenderPolygons[polygon];
         count = SetSporkBox(polygon, rp.XMin, rp.XMax, rp.YTop, rp.YBot, vertex);
     }
+    u16* index = &SporkIndices[SporkIndexCount];
+    for (int k = 0; k < count; k++)
+        index[k] = (u16)(SporkVertexCount + (u32)k);
+    index[count] = SporkRestartIndex;
     SporkVertexCount += (u32)count;
+    SporkIndexCount += (u32)count + 1;
 }
 
 static s64 HullCross(const s32* o, const s32* a, const s32* b) noexcept
@@ -413,9 +433,9 @@ static s64 HullCross(const s32* o, const s32* a, const s32* b) noexcept
 }
 
 /*
-    polygon's triangles at vertex: the convex hull of its vertices grown by a box, when the hull is
-    shown to cover every pixel its X spans cover and has less area than the box (SetSporkBox).
-    returns the vertices written, 0 to use the box.
+    polygon's corners at vertex, in order around it: the convex hull of its vertices grown by a box,
+    when the hull is shown to cover every pixel its X spans cover and has less area than the box
+    (SetSporkBox). returns the corners written, 0 to use the box.
 
     why the grown hull covers the spans. InterpSpans gives row y the x of a left and a right edge
     (CalculateX), and Rasterise covers at most the pixels from the lower to the higher. the setup
@@ -538,20 +558,18 @@ int ComputeRenderer::SetSporkHull(int polygon, const Polygon& poly, const s32 (*
     if (area2 >= 2 * boxArea)
         return 0;
 
-    // a fan from the first corner: the triangles don't overlap, so each pixel is drawn once
-    int count = 0;
-    for (int k = 1; k + 1 < m; k++)
+    // drawn as a fan from the first corner, (0, k, k + 1) for each k: the triangles don't overlap
+    // and share whole edges, so each pixel is drawn once. fewer than 3 corners draw nothing, so the
+    // box then
+    if (m < 3)
+        return 0;
+    for (int k = 0; k < m; k++)
     {
-        const s32* corners[3] = {grown[0], grown[k], grown[k + 1]};
-        for (const s32* corner : corners)
-        {
-            vertex[count * 3] = corner[0];
-            vertex[count * 3 + 1] = corner[1];
-            vertex[count * 3 + 2] = polygon;
-            count++;
-        }
+        vertex[k * 3] = grown[k][0];
+        vertex[k * 3 + 1] = grown[k][1];
+        vertex[k * 3 + 2] = polygon;
     }
-    return count;
+    return m;
 }
 
 // whether SporkGL draws this render (SporkWhy_Draw), else why Compute's passes do, counted for the
@@ -579,13 +597,17 @@ int ComputeRenderer::SporkFallback(const GPU& gpu, u32 totalTileBound) noexcept
     return why;
 }
 
-// the render's draws: the targets start as DepthBlend starts a pixel, then each polygon's triangles
-// are drawn in order, a draw for each run of polygons of one variant, with the program, texture,
+// the render's draws: the targets start as DepthBlend starts a pixel, then each polygon's fan is
+// drawn in order, a draw for each run of polygons of one variant, with the program, texture,
 // sampler and InvTextureSize Rasterise's dispatch of that variant has. reads InterpSpans' X spans
 // (binding 1), the polygons through SporkPolygonTex and MetaUniform. the framebuffer, vertex array
-// and buffer and the viewport go back to what they were
+// and buffer and the viewport go back to what they were, and primitive restart is off again
 void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool wbuffer, const MetaUniform& meta)
 {
+#ifdef MELONADE_DEBUG_TOOLS
+    const s64 startNs = SporkNowNs();
+    s64 uploadNs = 0;
+#endif
     GLint prevFramebuffer = 0, prevVertexArray = 0, prevArrayBuffer = 0, prevViewport[4] = {};
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevFramebuffer);
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVertexArray);
@@ -607,11 +629,15 @@ void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool w
 
     if (numPolygons > 0)
     {
+#ifdef MELONADE_DEBUG_TOOLS
+        const s64 uploadStartNs = SporkNowNs();
+#endif
         glBindVertexArray(SporkVertexArray);
         glBindBuffer(GL_ARRAY_BUFFER, SporkVertexBuffer);
-        // new storage, so the driver needn't wait for the last render's draws to finish reading the old
-        glBufferData(GL_ARRAY_BUFFER, sizeof(SporkVertices), nullptr, GL_STREAM_DRAW);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)SporkFirstVertex[numPolygons] * 3 * sizeof(s32), SporkVertices);
+        // new storage of the size used, with the data, so the driver needn't wait for the last
+        // render's draws to finish reading the old. the index buffer is the vertex array's
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)SporkVertexCount * 3 * sizeof(s32), SporkVertices, GL_STREAM_DRAW);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)SporkIndexCount * sizeof(u16), SporkIndices, GL_STREAM_DRAW);
 
         // each variant's InvTextureSize as Rasterise's dispatch sets it (OptSmall's 1/16 in it), for
         // the vertex shader to pick by the polygon's Variant. new storage too, as for the vertices
@@ -629,6 +655,9 @@ void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool w
         glBindBufferBase(GL_UNIFORM_BUFFER, 1, SporkVariantBuffer);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_BUFFER, SporkPolygonTex);
+#ifdef MELONADE_DEBUG_TOOLS
+        uploadNs = SporkNowNs() - uploadStartNs;
+#endif
 
         // RenderFrame's shadersNoTexture and shadersUseTexture, by blend mode
         bool highlight = meta.DispCnt & (1<<1);
@@ -637,6 +666,8 @@ void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool w
         const int kindUseTexture[5] = {SporkKind_UseTextureModulate, SporkKind_UseTextureDecal,
             highlight ? SporkKind_UseTextureHighlight : SporkKind_UseTextureToon, SporkKind_UseTextureDecal, SporkKind_ShadowMask};
         glActiveTexture(GL_TEXTURE0);
+        // a polygon's fan ends at its restart index, so a run is one draw
+        glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
         const int colorDither = ColorDither ? 1 : 0;
         GLuint prevProgram = 0, prevTexture = 0, prevSampler = 0;
         for (int first = 0; first < numPolygons;)
@@ -672,10 +703,13 @@ void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool w
                 glUniform1ui(SporkColorDitherLoc[kind][wbuffer], (GLuint)colorDither);
                 SporkColorDitherSet[kind][wbuffer] = colorDither;
             }
-            glDrawArrays(GL_TRIANGLES, (GLint)SporkFirstVertex[first], (GLsizei)(SporkFirstVertex[end] - SporkFirstVertex[first]));
+            glDrawElements(GL_TRIANGLE_FAN, (GLsizei)(SporkFirstIndex[end] - SporkFirstIndex[first]), GL_UNSIGNED_SHORT,
+                (const void*)(uintptr_t)(SporkFirstIndex[first] * sizeof(u16)));
             SporkLog.Draws++;
             first = end;
         }
+        // GLRenderer's index buffers don't expect it
+        glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
         glBindSampler(0, 0);
     }
 
@@ -687,6 +721,11 @@ void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool w
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prevArrayBuffer);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prevFramebuffer);
     glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+#ifdef MELONADE_DEBUG_TOOLS
+    SporkLog.UploadNs += uploadNs;
+    SporkLog.DrawNs += SporkNowNs() - startNs - uploadNs;
+    SporkLog.Vertices += SporkVertexCount;
+#endif
 }
 
 // the color, depth and attr targets on texture units 0 to 2
@@ -807,12 +846,17 @@ void ComputeRenderer::LogSpork() noexcept
     for (int i = SporkWhy_Draw + 1; i < SporkWhy_Count; i++)
         fallback += n[i];
     // work: whether Compute's work buffers have their storage now; allocs and allocms: the renders
-    // that allocated them in this second and the CPU time that took
+    // that allocated them in this second and the CPU time that took. then per render SporkGL drew,
+    // the emulator thread's ms by part (SporkLog) and the vertices
+    const double renders = std::max(n[SporkWhy_Draw], 1u);
+    auto perRender = [renders](s64 ns) { return ns / 1e6 / renders; };
     Platform::Log(Platform::LogLevel::Info, "SPORK mode=%d renders=%u fallback=%u unavailable=%u clearbitmap=%u tiles=%u bin=%u "
-        "check=%u forced=%u draws=%llu rdraws=%.1f work=%d allocs=%u allocms=%.1f\n", SporkWanted, n[SporkWhy_Draw], fallback,
+        "check=%u forced=%u draws=%llu rdraws=%.1f work=%d allocs=%u allocms=%.1f hullms=%.3f upms=%.3f drawms=%.3f pacems=%.3f "
+        "capms=%.3f renderms=%.3f rverts=%.0f\n", SporkWanted, n[SporkWhy_Draw], fallback,
         n[SporkWhy_Unavailable], n[SporkWhy_ClearBitmap], n[SporkWhy_Tiles], n[SporkWhy_Bin], n[SporkWhy_Check], n[SporkWhy_Forced],
-        (unsigned long long)SporkLog.Draws, (double)SporkLog.Draws / std::max(n[SporkWhy_Draw], 1u), ComputeWorkAlloc ? 1 : 0,
-        SporkLog.Allocs, SporkLog.AllocMs);
+        (unsigned long long)SporkLog.Draws, SporkLog.Draws / renders, ComputeWorkAlloc ? 1 : 0, SporkLog.Allocs, SporkLog.AllocMs,
+        perRender(SporkLog.HullNs), perRender(SporkLog.UploadNs), perRender(SporkLog.DrawNs), perRender(SporkLog.PaceNs),
+        perRender(SporkLog.CaptureNs), perRender(SporkLog.RenderNs), SporkLog.Vertices / renders);
     if (SporkWanted == 2)
     {
         const auto& c = SporkCheckLog;
@@ -825,8 +869,8 @@ void ComputeRenderer::LogSpork() noexcept
     SporkCheckLog = {};
 }
 
-// debug only: the SPORKMEM line, to hold against dumpsys: the bytes SporkGL's targets and vertex
-// buffer hold, and those Compute's work buffers hold with their storage, the tile memory at its room
+// debug only: the SPORKMEM line, to hold against dumpsys: the bytes SporkGL's targets hold and the
+// most its vertex and index buffers can (they have the size a render uses), and those Compute's work buffers hold with their storage, the tile memory at its room
 // now or else at the one AllocStartTileMemory tries first. once at the first render in SporkGL mode
 // after ResizeTargets (why=targets, ms=-1), and at each render that allocates Compute's (why=alloc,
 // with the CPU time that took)
@@ -834,7 +878,7 @@ void ComputeRenderer::LogSporkMemory(const char* why, double allocMs) noexcept
 {
     // three RG32UI targets and an R32UI one
     const u64 targets = (u64)ScreenWidth * ScreenHeight * (3 * 8 + 4);
-    const u64 vertices = sizeof(SporkVertices);
+    const u64 vertices = sizeof(SporkVertices) + sizeof(SporkIndices);
     const ComputeWorkSizes work = ComputeWorkBytes();
     const int startTiles = TilesPerLine * TileLines * 6;
     int room = RememberedWorkTiles > startTiles ? std::min(RememberedWorkTiles, MaxWorkTiles) : startTiles;
