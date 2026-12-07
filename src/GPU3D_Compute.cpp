@@ -470,7 +470,7 @@ std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
     GLint maxTexBuffer = 0;
     glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &maxTexBuffer);
     result->MaxTexBufferSize = maxTexBuffer;
-    // what SporkGL needs (GPU::SporkGL): coherent framebuffer fetch, and two storage blocks in a
+    // what SporkGL needs (GPU::SporkGL): coherent framebuffer fetch, and a storage block in a
     // fragment shader
     glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &result->MaxFragmentSSBOs);
     {

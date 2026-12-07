@@ -221,6 +221,7 @@ private:
 
         float TextureLayer;
     };
+    static_assert(sizeof(RenderPolygon) == 10 * 4, "SporkVertex reads a polygon as 10 words");
 
     int TileSize {};
     // GPU::ComputeTileSize as of the last RenderFrame (0, 8, 16 or 32), the most threads a work
@@ -663,12 +664,12 @@ private:
     // the session fallback happened (and was logged), cleared when the switch goes to 0
     bool SporkFailed = false;
     // GL_EXT_shader_framebuffer_fetch, and how many storage blocks a fragment shader can read
-    // (SporkGL reads the polygons and the X spans), from New
+    // (SporkGL reads the X spans), from New
     bool HasFramebufferFetch = false;
     GLint MaxFragmentSSBOs = 0;
-    // a program for each Rasterise program, by kind and Z or W buffer, with their InvTextureSize
-    // and ColorDither locations, looked up: Adreno's fetch takes uniform locations of its own,
-    // which explicit ones can collide with
+    // a program for each Rasterise program, by kind and Z or W buffer, with its ColorDither
+    // location, looked up: Adreno's fetch takes uniform locations of its own, which explicit ones
+    // can collide with
     enum
     {
         SporkKind_NoTexture, SporkKind_NoTextureToon, SporkKind_NoTextureHighlight, SporkKind_UseTextureDecal,
@@ -679,13 +680,18 @@ private:
     // the targets. the last also makes the targets
     static constexpr int SporkSteps = SporkKind_Count * 2 + 8;
     GLuint ShaderSpork[SporkKind_Count][2] {};
-    GLint SporkTextureSizeLoc[SporkKind_Count][2] {}, SporkColorDitherLoc[SporkKind_Count][2] {};
+    GLint SporkColorDitherLoc[SporkKind_Count][2] {};
+    // the ColorDither each program has (a program keeps its uniforms), -1 after it was built
+    int SporkColorDitherSet[SporkKind_Count][2] {};
     GLuint ShaderSporkFinal[8] {};
     // the targets, ScreenWidth x ScreenHeight: color, depth and attr as RG32UI (.x the first layer,
     // .y the second), stencil (bits 0-1) and prevIsShadowMask (bit 2) as R32UI
     GLuint SporkTex[4] {};
     GLuint SporkFramebuffer {};
     GLuint SporkVertexArray {}, SporkVertexBuffer {};
+    // the vertex shader's reads: RenderPolygonMemory as an R32UI texture buffer, and the render's
+    // InvTextureSize for each variant (SporkVariantBlock)
+    GLuint SporkPolygonTex {}, SporkVariantBuffer {};
     // each polygon's triangles, vertices of x and y in pixels and the polygon's index, filled by the
     // setup loop: its grown hull as a fan of at most 12 triangles (14 corners: 10 vertices and the
     // box's 4), or its box as 2. SporkFirstVertex has where each polygon's start, and after the last

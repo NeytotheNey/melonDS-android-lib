@@ -160,9 +160,14 @@ void ComputeRenderer::DeleteSporkObjects() noexcept
         glDeleteVertexArrays(1, &SporkVertexArray);
         glDeleteBuffers(1, &SporkVertexBuffer);
     }
+    if (SporkPolygonTex)
+    {
+        glDeleteTextures(1, &SporkPolygonTex);
+        glDeleteBuffers(1, &SporkVariantBuffer);
+    }
     if (SporkCheckBuffer)
         glDeleteBuffers(1, &SporkCheckBuffer);
-    SporkFramebuffer = SporkVertexArray = SporkVertexBuffer = SporkCheckBuffer = 0;
+    SporkFramebuffer = SporkVertexArray = SporkVertexBuffer = SporkPolygonTex = SporkVariantBuffer = SporkCheckBuffer = 0;
 }
 
 // FinalPass with SporkGL's targets (FinalFromTexturesHead) where it reads ResultValue, the same words
@@ -217,10 +222,10 @@ void ComputeRenderer::CompileSporkStep(int step)
             FailSpork("no GL_EXT_shader_framebuffer_fetch");
             return;
         }
-        if (MaxFragmentSSBOs < 2)
+        if (MaxFragmentSSBOs < 1)
         {
             char why[96];
-            snprintf(why, sizeof(why), "GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS is %d, it needs 2", MaxFragmentSSBOs);
+            snprintf(why, sizeof(why), "GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS is %d, it needs 1", MaxFragmentSSBOs);
             FailSpork(why);
             return;
         }
@@ -246,16 +251,16 @@ void ComputeRenderer::CompileSporkStep(int step)
         if (SporkWanted == 4 && step == 0)
             fragment += "\n#error sporkgl=4 makes this program fail on purpose\n";
         std::string vertex = "#version 320 es\nprecision highp float;\nprecision highp int;\n#define ScreenWidth "
-            + std::to_string(ScreenWidth) + "\n#define ScreenHeight " + std::to_string(ScreenHeight) + "\n"
-            + ComputeRendererShaders::SporkVertex;
+            + std::to_string(ScreenWidth) + "\n#define ScreenHeight " + std::to_string(ScreenHeight) + "\n#define MaxVariants "
+            + std::to_string(MaxVariants) + "\n" + ComputeRendererShaders::SporkVertex;
         if (!OpenGL::CompileVertexFragmentProgram(ShaderSpork[kind][w], vertex, fragment, name, {}, {}, cache))
         {
             FailSpork("a program didn't build (the error before this has its log)");
             return;
         }
         // -1 in a program without the uniform, which glUniform leaves alone
-        SporkTextureSizeLoc[kind][w] = glGetUniformLocation(ShaderSpork[kind][w], "InvTextureSize");
         SporkColorDitherLoc[kind][w] = glGetUniformLocation(ShaderSpork[kind][w], "ColorDither");
+        SporkColorDitherSet[kind][w] = -1;
     }
     else if (!CompileSporkFinal(step - SporkKind_Count * 2))
         return;
@@ -297,8 +302,9 @@ bool ComputeRenderer::CompileSporkFinal(int variant)
     return true;
 }
 
-// the targets at ScreenWidth x ScreenHeight, made again for every batch, their framebuffer, and the
-// triangles' vertex array, made once. false after the session fallback
+// the targets at ScreenWidth x ScreenHeight, made again for every batch, their framebuffer, the
+// triangles' vertex array and the vertex shader's polygon view and variant table, made once (the
+// view is pointed at RenderPolygonMemory for every batch). false after the session fallback
 bool ComputeRenderer::MakeSporkTargets()
 {
     // the errors checked below are these allocations', not an older call's
@@ -330,9 +336,23 @@ bool ComputeRenderer::MakeSporkTargets()
         glBindVertexArray((GLuint)prevVertexArray);
         glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prevArrayBuffer);
     }
+    // what the vertex shader reads (SporkVertex). at most 4096 polygons of 10 texels, within the
+    // 65536 texels every GLES 3.2 texture buffer allows, and a table of 4 KiB, within the 16 KiB
+    // of every uniform block
+    if (!SporkPolygonTex)
+    {
+        glGenTextures(1, &SporkPolygonTex);
+        glGenBuffers(1, &SporkVariantBuffer);
+        glBindBuffer(GL_UNIFORM_BUFFER, SporkVariantBuffer);
+        glBufferData(GL_UNIFORM_BUFFER, MaxVariants * 4 * sizeof(float), nullptr, GL_STREAM_DRAW);
+    }
+    // for every batch, as ResizeTargets can give RenderPolygonMemory new storage before one
+    glBindTexture(GL_TEXTURE_BUFFER, SporkPolygonTex);
+    glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, RenderPolygonMemory);
+    glBindTexture(GL_TEXTURE_BUFFER, 0);
     if (glGetError() != GL_NO_ERROR)
     {
-        FailSpork("its targets or vertex buffer couldn't be allocated");
+        FailSpork("its targets or vertex buffers couldn't be allocated");
         return false;
     }
 
@@ -561,9 +581,9 @@ int ComputeRenderer::SporkFallback(const GPU& gpu, u32 totalTileBound) noexcept
 
 // the render's draws: the targets start as DepthBlend starts a pixel, then each polygon's triangles
 // are drawn in order, a draw for each run of polygons of one variant, with the program, texture,
-// sampler and uniforms Rasterise's dispatch of that variant has. reads InterpSpans' X spans and the
-// polygons (bindings 1 and 0) and MetaUniform. the framebuffer, vertex array and buffer and the
-// viewport go back to what they were
+// sampler and InvTextureSize Rasterise's dispatch of that variant has. reads InterpSpans' X spans
+// (binding 1), the polygons through SporkPolygonTex and MetaUniform. the framebuffer, vertex array
+// and buffer and the viewport go back to what they were
 void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool wbuffer, const MetaUniform& meta)
 {
     GLint prevFramebuffer = 0, prevVertexArray = 0, prevArrayBuffer = 0, prevViewport[4] = {};
@@ -593,15 +613,31 @@ void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool w
         glBufferData(GL_ARRAY_BUFFER, sizeof(SporkVertices), nullptr, GL_STREAM_DRAW);
         glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)SporkFirstVertex[numPolygons] * 3 * sizeof(s32), SporkVertices);
 
+        // each variant's InvTextureSize as Rasterise's dispatch sets it (OptSmall's 1/16 in it), for
+        // the vertex shader to pick by the polygon's Variant. new storage too, as for the vertices
+        float texcoordScale = (OptMask & ComputeOpt_Small) ? 1.f / 16.f : 1.f;
+        float invTextureSize[MaxVariants][4];
+        for (u32 v = 0; v < meta.NumVariants; v++)
+        {
+            invTextureSize[v][0] = texcoordScale / variants[v].Width;
+            invTextureSize[v][1] = texcoordScale / variants[v].Height;
+            invTextureSize[v][2] = invTextureSize[v][3] = 0.f;
+        }
+        glBindBuffer(GL_UNIFORM_BUFFER, SporkVariantBuffer);
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(invTextureSize), nullptr, GL_STREAM_DRAW);
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)meta.NumVariants * sizeof(invTextureSize[0]), invTextureSize);
+        glBindBufferBase(GL_UNIFORM_BUFFER, 1, SporkVariantBuffer);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_BUFFER, SporkPolygonTex);
+
         // RenderFrame's shadersNoTexture and shadersUseTexture, by blend mode
         bool highlight = meta.DispCnt & (1<<1);
         const int kindNoTexture[5] = {SporkKind_NoTexture, SporkKind_NoTexture,
             highlight ? SporkKind_NoTextureHighlight : SporkKind_NoTextureToon, SporkKind_NoTexture, SporkKind_ShadowMask};
         const int kindUseTexture[5] = {SporkKind_UseTextureModulate, SporkKind_UseTextureDecal,
             highlight ? SporkKind_UseTextureHighlight : SporkKind_UseTextureToon, SporkKind_UseTextureDecal, SporkKind_ShadowMask};
-        // OptSmall: as in Rasterise's dispatch
-        float texcoordScale = (OptMask & ComputeOpt_Small) ? 1.f / 16.f : 1.f;
         glActiveTexture(GL_TEXTURE0);
+        const int colorDither = ColorDither ? 1 : 0;
         GLuint prevProgram = 0, prevTexture = 0, prevSampler = 0;
         for (int first = 0; first < numPolygons;)
         {
@@ -631,8 +667,11 @@ void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool w
                 UseProgram(program);
                 prevProgram = program;
             }
-            glUniform1ui(SporkColorDitherLoc[kind][wbuffer], ColorDither ? 1 : 0);
-            glUniform2f(SporkTextureSizeLoc[kind][wbuffer], texcoordScale / variant.Width, texcoordScale / variant.Height);
+            if (SporkColorDitherSet[kind][wbuffer] != colorDither)
+            {
+                glUniform1ui(SporkColorDitherLoc[kind][wbuffer], (GLuint)colorDither);
+                SporkColorDitherSet[kind][wbuffer] = colorDither;
+            }
             glDrawArrays(GL_TRIANGLES, (GLint)SporkFirstVertex[first], (GLsizei)(SporkFirstVertex[end] - SporkFirstVertex[first]));
             SporkLog.Draws++;
             first = end;

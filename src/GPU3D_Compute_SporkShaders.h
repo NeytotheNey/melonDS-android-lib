@@ -39,16 +39,43 @@ namespace ComputeRendererShaders
     ResultValue
 */
 
-// a triangle's corner: x and y in pixels, and the polygon's index. ScreenWidth and ScreenHeight are
-// defines put before it
+// a triangle's corner: x and y in pixels, and the polygon's index. ScreenWidth, ScreenHeight and
+// MaxVariants are defines put before it. it reads the polygon's words and hands the fragment shader
+// the fields it uses as flat varyings, so the fragment shader reads no polygon buffer (and a vertex
+// shader no storage block, which Mali doesn't allow)
 inline const char* const SporkVertex = R"(
 layout (location = 0) in ivec3 SporkCorner;
 
-flat out highp uint vPolygon;
+// RenderPolygonMemory as R32UI texels: a polygon's 10 words, Polygon's fields in order, from its
+// index times 10 (ComputeRenderer::DrawSpork)
+layout (binding = 1) uniform highp usamplerBuffer SporkPolygonWords;
+// Rasterise's InvTextureSize uniform for each of the render's variants, in .xy
+layout (std140, binding = 1) uniform SporkVariantBlock
+{
+    vec4 SporkInvTextureSize[MaxVariants];
+};
+
+// the fields the fragment shader uses: all but Variant, which picks InvTextureSize here
+flat out highp ivec4 vPolygonA; // FirstXSpan, YTop, YBot, XMin
+flat out highp ivec3 vPolygonB; // XMax, XMinY, XMaxY
+flat out highp uint vPolygonAttr;
+flat out highp float vPolygonLayer;
+flat out highp vec2 InvTextureSize;
+
+uint PolygonWord(int first, int field)
+{
+    return texelFetch(SporkPolygonWords, first + field).x;
+}
 
 void main()
 {
-    vPolygon = uint(SporkCorner.z);
+    int first = SporkCorner.z * 10;
+    // the int fields' bits as they are, as an int read from the buffer has them
+    vPolygonA = ivec4(PolygonWord(first, 0), PolygonWord(first, 1), PolygonWord(first, 2), PolygonWord(first, 3));
+    vPolygonB = ivec3(PolygonWord(first, 4), PolygonWord(first, 5), PolygonWord(first, 6));
+    InvTextureSize = SporkInvTextureSize[int(PolygonWord(first, 7))].xy;
+    vPolygonAttr = PolygonWord(first, 8);
+    vPolygonLayer = uintBitsToFloat(PolygonWord(first, 9));
     gl_Position = vec4(vec2(SporkCorner.xy) * vec2(2.0 / float(ScreenWidth), 2.0 / float(ScreenHeight)) - 1.0, 0.0, 1.0);
 }
 )";
@@ -60,7 +87,7 @@ inline const std::string SporkFragment = R"(
 #define SporkBinAfterCover
 #define SporkDivB
 #define SporkTextureLod
-)" + PolygonBuffer + XSpanSetupBuffer + TileAttrPacking + R"(
+)" + PolygonStruct + XSpanSetupBuffer + TileAttrPacking + R"(
 // the layers DepthBlend keeps per pixel, .x the first and .y the second (uvec4: Adreno rejects
 // an inout uvec2), and the stencil (bits 0-1) with prevIsShadowMask (bit 2)
 layout (location = 0) inout highp uvec4 SporkColor;
@@ -68,14 +95,21 @@ layout (location = 1) inout highp uvec4 SporkDepth;
 layout (location = 2) inout highp uvec4 SporkAttr;
 layout (location = 3) inout highp uvec4 SporkStencil;
 
-flat in highp uint vPolygon;
+// the polygon's fields from the vertex shader (SporkVertex), and its variant's InvTextureSize
+flat in highp ivec4 vPolygonA;
+flat in highp ivec3 vPolygonB;
+flat in highp uint vPolygonAttr;
+flat in highp float vPolygonLayer;
+flat in highp vec2 InvTextureSize;
+
+// the polygon as main makes it from those, so the shared lines' Polygons[polygonIdx] reads them,
+// with polygonIdx 0
+Polygon Polygons[1];
 
 layout (binding = 0) uniform highp usampler2DArray CurrentTexture;
 
-// no layout locations: Adreno's framebuffer fetch takes uniform locations of its own, which
-// explicit ones can collide with (looked up)
-uniform vec2 InvTextureSize;
-// ComputeRenderer::SetColorDither, not hardware behaviour
+// ComputeRenderer::SetColorDither, not hardware behaviour. no layout location: Adreno's framebuffer
+// fetch takes uniform locations of its own, which explicit ones can collide with (looked up)
 uniform uint ColorDither;
 
 )" + DitherFunctions + R"(
@@ -147,10 +181,11 @@ int CalcYFactorXB(XSpanSetup span, int x)
     }
 }
 
-// Rasterise's work for one pixel of one polygon (RasteriseTile), its tile memory one pixel's worth.
+// Rasterise's work for one pixel of the polygon (RasteriseTile), its tile memory one pixel's worth.
 // returns the tile color, 0 where Rasterise leaves the pixel out
-uint RasterisePixel(ivec2 position, uint polygonIdx)
+uint RasterisePixel(ivec2 position)
 {
+    const uint polygonIdx = 0U;
     const int tileOffset = 0;
 #ifdef OptFieldLoads
     int polyYTop = Polygons[polygonIdx].YTop;
@@ -165,12 +200,13 @@ uint RasterisePixel(ivec2 position, uint polygonIdx)
 
 )" + PlotTranslucentFunction + R"(
 
-// DepthBlend's visit of one polygon at one pixel (ProcessCoarseMask), on the state the fetch gave.
+// DepthBlend's visit of the polygon at one pixel (ProcessCoarseMask), on the state the fetch gave.
 // every continue there comes after prevIsShadowMask is set and keeps what the visit changed before
 // it, so here it ends the loop of one and main writes the state back, not a discard
-void BlendVisit(uint polygonIdx, uint tileColor, inout uvec2 color, inout uvec2 depth, inout uvec2 attr,
-    inout uint stencil, inout bool prevIsShadowMask)
+void BlendVisit(uint tileColor, inout uvec2 color, inout uvec2 depth, inout uvec2 attr, inout uint stencil,
+    inout bool prevIsShadowMask)
 {
+    const uint polygonIdx = 0U;
     const uint pixelindex = 0U;
     for (int visit = 0; visit < 1; visit++)
     {)" + DepthBlendVisitBody + R"(
@@ -179,8 +215,11 @@ void BlendVisit(uint polygonIdx, uint tileColor, inout uvec2 color, inout uvec2 
 
 void main()
 {
+    // Variant is only read in the vertex shader
+    Polygons[0] = Polygon(vPolygonA.x, vPolygonA.y, vPolygonA.z, vPolygonA.w, vPolygonB.x, vPolygonB.y, vPolygonB.z, 0,
+        vPolygonAttr, vPolygonLayer);
     ivec2 position = ivec2(gl_FragCoord.xy);
-    uint tileColor = RasterisePixel(position, vPolygon);
+    uint tileColor = RasterisePixel(position);
     // DepthBlend skips a visit whose tile color is 0, which changes nothing
     if (tileColor == 0U)
         discard;
@@ -190,7 +229,7 @@ void main()
     uvec2 attr = SporkAttr.xy;
     uint stencil = SporkStencil.x & 0x3U;
     bool prevIsShadowMask = (SporkStencil.x & 0x4U) != 0U;
-    BlendVisit(vPolygon, tileColor, color, depth, attr, stencil, prevIsShadowMask);
+    BlendVisit(tileColor, color, depth, attr, stencil, prevIsShadowMask);
     SporkColor = uvec4(color, 0U, 0U);
     SporkDepth = uvec4(depth, 0U, 0U);
     SporkAttr = uvec4(attr, 0U, 0U);

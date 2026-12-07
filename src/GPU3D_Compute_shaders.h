@@ -245,7 +245,8 @@ layout (std430, binding = 2) buffer YSpanSetupsBuffer
 
 )"};
 
-inline const std::string PolygonBuffer{R"(
+// the polygon's fields, alone for SporkGL's fragment shader, which gets them as flat varyings
+inline const std::string PolygonStruct{R"(
 struct Polygon
 {
     int FirstXSpan;
@@ -260,12 +261,14 @@ struct Polygon
 
     float TextureLayer;
 };
+)"};
 
+inline const std::string PolygonBuffer = PolygonStruct + R"(
 layout (std430, binding = 0) readonly buffer PolygonBuffer
 {
     Polygon Polygons[];
 };
-)"};
+)";
 
 inline const std::string BinningBuffer{R"(
 
