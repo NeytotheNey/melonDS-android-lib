@@ -2572,6 +2572,14 @@ bool ComputeRenderer::DrawCompute(GPU& gpu, int numPolygons, u32 numVariants, in
             }
         }
     }
+    else
+    {
+        // DepthBlend declares the tile buffers even when it reads none of them. before the first
+        // render with polygons nothing was bound there, which GLES leaves undefined: Mali then
+        // left DepthBlend's results unwritten
+        for (int i = 0; i < TileLayers; i++)
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2+i, TileMemory[i]);
+    }
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     SLOW_LAP(Rast);
 
@@ -3364,8 +3372,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
 #endif
 
     // SporkGL (GPU::SporkGL) draws the render with Greg, else Compute's passes do. in check mode
-    // (2) SporkGL draws it after them, which the final pass shows, and its targets are compared
-    // with what DepthBlend stored
+    // (2) SporkGL draws it after them and its targets are compared with what DepthBlend stored;
+    // the final pass shows Compute's image
     if (spork && SporkWanted != 2)
         Greg::RunFrame(*this, gpu, numPolygons, numSetupIndices, numYSpans, variants, meta);
     else

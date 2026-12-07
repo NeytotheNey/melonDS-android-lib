@@ -104,8 +104,8 @@ bool BinnedPixel(ivec2 position, uint polygonIdx)
 
 // divide B: the quotient (x*W0 << 8) / den is at most 256, so a float estimate is within 1 of it,
 // and one 64-bit multiply-back decides the correction. a = x*W0, num = (numHi, numLo) = a << 8.
-// tools/fetchbench/divcheck.cpp checked it equal to Div64_32_32 for W0 and W1 up to 0xFFFF and spans
-// up to 4096 pixels; outside that CalcYFactorXB keeps the exact divide
+// the app repo's tools/divcheck/divcheck.cpp checked it equal to Div64_32_32 for W0 and W1 up to
+// 0xFFFF and spans up to 4096 pixels; outside that CalcYFactorXB keeps the exact divide
 uint DivB(uint a, uint numHi, uint numLo, uint den)
 {
     uint q = uint(float(a) * 256.0 / float(den));

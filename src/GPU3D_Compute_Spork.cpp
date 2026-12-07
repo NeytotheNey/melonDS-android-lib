@@ -61,6 +61,9 @@ void ComputeRenderer::Greg::RunFrame(ComputeRenderer& r, GPU& gpu, int numPolygo
     // a render without polygons is the clear and the final pass, without Compute's work buffers
     r.BeginGPUTimer(ComputePass::Rast);
     r.DrawSpork(numPolygons, variants, wbuffer, meta);
+#ifdef MELONADE_DEBUG_TOOLS
+    r.SlowLap(r.Slow.Rast);
+#endif
     // the final pass reads the targets with texelFetch, which sees what the draws wrote without a
     // barrier (glMemoryBarrier is for image and storage writes)
     r.RunFinalPass(gpu, true);
