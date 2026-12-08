@@ -657,10 +657,6 @@ private:
     */
     // GPU::SporkGL as Reset and RenderFrame last saw it, 0 to 4
     int SporkWanted = 0;
-    // temporary, debug switch sporkdraw (GPU::SporkDraw), 0 to 3: how the hulls are drawn and
-    // uploaded (SetSporkGeometry, DrawSpork). 0 indexed fans with primitive restart, 1 indexed
-    // triangles, 2 a triangle list in a buffer made again at full size, 3 a triangle list
-    int SporkDrawMode = 0;
     // the batch in progress has SporkGL's programs after Compute's 33, decided at its first step
     bool SporkBatch = false;
     // its programs and targets are made for the targets as they are
@@ -698,21 +694,15 @@ private:
     GLuint SporkPolygonTex {}, SporkVariantBuffer {};
     // each polygon's corners, x and y in pixels and the polygon's index, filled after the setup loop
     // for a render SporkGL draws (SetSporkGeometry): its grown hull's (at most 14: 10 vertices and
-    // the box's 4) or its box's 4, in order around it, drawn as a GL_TRIANGLE_FAN from the first.
-    // SporkIndices has each polygon's corner numbers and then the restart index, SporkFirstIndex
-    // where each polygon's start, and after the last polygon the count. with sporkdraw 1,
-    // SporkIndices has the fan's triangles instead, 3 corner numbers each; with 2 and 3,
-    // SporkVertices has them as a triangle list of 3 vertices each, no indices, and SporkFirstIndex
-    // counts vertices
+    // the box's 4) or its box's 4, in order around it. SporkIndices has each polygon's triangles,
+    // (0, k, k + 1) for each k as corner numbers, drawn as indexed GL_TRIANGLES; SporkFirstIndex
+    // where each polygon's start, and after the last polygon the count
     static constexpr int SporkMaxVertices = 14;
-    // a polygon's most triangle list vertices (sporkdraw 2 and 3) or indices (1): its fan's
-    // triangles, 3 each
-    static constexpr int SporkMaxListVertices = 3 * (SporkMaxVertices - 2);
-    // GL_PRIMITIVE_RESTART_FIXED_INDEX's index for GL_UNSIGNED_SHORT, which no corner can have
-    static constexpr u16 SporkRestartIndex = 0xFFFF;
-    static_assert(PolygonRAMSize * SporkMaxVertices <= SporkRestartIndex, "a corner's number would be the restart index");
-    s32 SporkVertices[PolygonRAMSize * SporkMaxListVertices * 3];
-    u16 SporkIndices[PolygonRAMSize * SporkMaxListVertices];
+    // a polygon's most indices: 3 for each of its at most 12 triangles
+    static constexpr int SporkMaxIndices = 3 * (SporkMaxVertices - 2);
+    static_assert(PolygonRAMSize * SporkMaxVertices <= 65536, "a corner's number wouldn't fit in a u16 index");
+    s32 SporkVertices[PolygonRAMSize * SporkMaxVertices * 3];
+    u16 SporkIndices[PolygonRAMSize * SporkMaxIndices];
     u32 SporkFirstIndex[PolygonRAMSize + 1];
     u32 SporkVertexCount = 0, SporkIndexCount = 0;
     // the setup loop's scaled positions of each polygon, which SetSporkGeometry reads after it

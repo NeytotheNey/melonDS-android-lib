@@ -3354,7 +3354,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
 #endif
     if (spork)
     {
-        // its fans, in a loop of their own so the SPORK line times it with two clock reads
+        // its hulls, in a loop of their own so the SPORK line times it with two clock reads
 #ifdef MELONADE_DEBUG_TOOLS
         const s64 hullStart = SteadyNowNs();
         setupNs = hullStart - RenderFrameStartNs - paceWaitNs;
@@ -3362,8 +3362,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         SporkVertexCount = SporkIndexCount = 0;
         for (int i = 0; i < numPolygons; i++)
             SetSporkGeometry(i, *gpu.GPU3D.RenderPolygonRAM[i]);
-        // sporkdraw 2 and 3 draw a triangle list without indices
-        SporkFirstIndex[numPolygons] = SporkDrawMode >= 2 ? SporkVertexCount : SporkIndexCount;
+        SporkFirstIndex[numPolygons] = SporkIndexCount;
 #ifdef MELONADE_DEBUG_TOOLS
         hullNs = SteadyNowNs() - hullStart;
 #endif
