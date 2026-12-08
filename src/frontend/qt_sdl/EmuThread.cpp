@@ -898,6 +898,7 @@ void EmuThread::updateRenderer()
             break;
         case renderer3D_OpenGLCompute:
             static_cast<ComputeRenderer&>(emuInstance->nds->GPU.GetRenderer3D()).SetRenderSettings(
+                    emuInstance->nds->GPU,
                     cfg.GetInt("3D.GL.ScaleFactor"),
                     cfg.GetBool("3D.GL.HiresCoordinates"));
             break;

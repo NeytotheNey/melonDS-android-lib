@@ -56,11 +56,13 @@ struct AttributeTarget
 };
 
 
+// with a cache, as CompileComputeProgram
 bool CompileVertexFragmentProgram(GLuint& result,
     const std::string& vs, const std::string& fs,
     const std::string& name,
     const std::initializer_list<AttributeTarget>& vertexInAttrs,
-    const std::initializer_list<AttributeTarget>& fragmentOutAttrs);
+    const std::initializer_list<AttributeTarget>& fragmentOutAttrs,
+    ShaderCacheStats* cache = nullptr);
 
 // with a cache, a program compiled before from the same source on the same driver is loaded from
 // its binary instead, and a new one is kept for next time (counted in it)

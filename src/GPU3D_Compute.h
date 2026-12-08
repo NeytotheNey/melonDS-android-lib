@@ -52,7 +52,8 @@ public:
 
     void Reset(GPU& gpu) override;
 
-    void SetRenderSettings(int scale, bool highResolutionCoordinates);
+    // gpu: its SporkGL, which new targets and their first batch go by
+    void SetRenderSettings(const GPU& gpu, int scale, bool highResolutionCoordinates);
     // the scale in use, which can be below the one asked for when that doesn't fit the GPU's
     // limits (see FitScale). the frontend sizes its textures by this
     [[nodiscard]] int GetScaleFactor() const noexcept { return ScaleFactor; }
@@ -107,11 +108,12 @@ public:
     void BeginGPUTimer(int pass) final { if (Stats) Stats->Begin(pass); }
     void EndGPUTimer() final { if (Stats) Stats->End(); }
     void QueueHash3D(GPU& gpu, u32 frame) final;
+    void QueueHash3DFull(GPU& gpu, u32 frame) final;
 #endif
     [[nodiscard]] bool NeedsCaptureRedraw() const noexcept override { return PaceStale; }
     void RedrawSkippedFrame(GPU& gpu) override;
 
-    bool NeedsShaderCompile() override { return ShaderStepIdx != 33; }
+    bool NeedsShaderCompile() override { return ShaderStepIdx < ShaderStepCount(); }
     void ShaderCompileStep(int& current, int& count) override;
 private:
     ComputeRenderer(GLCompositor&& compositor);
@@ -220,6 +222,7 @@ private:
 
         float TextureLayer;
     };
+    static_assert(sizeof(RenderPolygon) == 10 * 4, "SporkVertex reads a polygon as 10 words");
 
     int TileSize {};
     // GPU::ComputeTileSize as of the last RenderFrame (0, 8, 16 or 32), the most threads a work
@@ -308,6 +311,20 @@ private:
 
     TexcacheOpenGL Texcache;
 
+    // a render's texture and blend mode combination, which a Rasterise dispatch (or a SporkGL draw
+    // run) is made for
+    struct Variant
+    {
+        GLuint Texture, Sampler;
+        u16 Width, Height;
+        u8 BlendMode;
+
+        bool operator==(const Variant& other)
+        {
+            return Texture == other.Texture && Sampler == other.Sampler && BlendMode == other.BlendMode;
+        }
+    };
+
     struct MetaUniform
     {
         u32 NumPolygons;
@@ -370,6 +387,12 @@ private:
     void UpdateStats(const GPU& gpu);
     // HASH3D (GPU::Hash3DLogging), made at the first frame it's on
     std::unique_ptr<Hash3DReadback> Hash3D;
+    // HASH3DF (GPU::Hash3DFullLogging), made again when the image's size changes, and dropped by
+    // ResizeTargets while the switch is off (Hash3DFullOn, from RenderFrame). a ring whose storage
+    // couldn't be had turns it off for the renderer's life
+    std::unique_ptr<Hash3DReadback> Hash3DFull;
+    bool Hash3DFullOn = false;
+    bool Hash3DFullFailed = false;
     // COMPDEPTH (GPU::ComputeDepthStats): DepthBlend is built with its counters while DepthStatsOn,
     // set at RenderFrame from the switch (once it's off on a driver that can't, it stays off)
     bool DepthStatsOn = false;
@@ -440,10 +463,40 @@ private:
     bool RoomsKeyChanged = false;
     ComputeWorkRooms::Key RoomKey() const noexcept;
     void ShrinkWorkBuffers() noexcept;
+    void ShrinkTileMemory() noexcept;
+    // Compute's work buffers, which only its passes use: the tile memory layers (WorkTileRoom), and
+    // the final tile memory, the bin results and the work descriptions, which have their storage
+    // while ComputeWorkAlloc is set. in Compute mode ResizeTargets sets it whether or not they got
+    // the storage, as before SporkGL. in SporkGL mode (DefersComputeWork) ResizeTargets leaves them
+    // at 4 bytes, and the first render Compute's passes draw allocates them (AllocComputeWork).
+    // they stay until the next ResizeTargets, or until SporkGL is turned on again (ComputeWorkFreeAsked)
+    bool ComputeWorkAlloc = false;
+    bool ComputeWorkFreeAsked = false;
+    // the tile memory's room remembered for these targets, 0 for none, which AllocComputeWork starts
+    // at as ResizeTargets does: what ResizeTargets found, raised by the grows since (GrowWorkBuffers)
+    int RememberedWorkTiles = 0;
+    struct ComputeWorkSizes
+    {
+        s64 FinalTile, BinResult, WorkDesc;
+    };
+    ComputeWorkSizes ComputeWorkBytes() const noexcept;
+    [[nodiscard]] s64 TileLayerBytes(int workTiles) const noexcept
+    {
+        return (s64)(TileLayers == 1 ? 8 : 4)*TileSize*TileSize*workTiles;
+    }
+    [[nodiscard]] bool DefersComputeWork() const noexcept { return SporkWanted != 0 && !SporkFailed; }
+    bool AllocComputeBuffers(bool checked);
+    void AllocStartTileMemory();
+    void AllocComputeWork();
+    void FreeComputeWork() noexcept;
     // after a grow that failed, how many more grows are left out (GrowRetryIn), and how many
     // were left out last time, which doubles with every failure in a row
     int GrowRetryIn = 0;
     int GrowRetryWait = 0;
+    // the same for AllocComputeWork, apart from the grows': after it failed, how many more renders
+    // Compute's passes draw without trying it (AllocRetryIn), and how many it waited last time
+    int AllocRetryIn = 0;
+    int AllocRetryWait = 0;
     bool HiresCoordinates {};
     // the next frame is drawn even if it's the same: ResizeTargets made a new, empty Framebuffer,
     // the hi-res coordinates setting changed how the polygons are set up, a reset emptied the
@@ -585,6 +638,140 @@ private:
     void SetupYSpanDummy(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int vertex, int side, s32 positions[10][2]);
 
     bool CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines);
+    std::string ShaderPrelude(const std::string& source, const char* const* defines, size_t numDefines, bool fetch,
+        bool interpolatesZ, std::string& fileName, std::string& name) const;
+    // the passes from the clears to DepthBlend, and the final pass of either renderer (SporkGL reads
+    // its targets instead of ResultValue). DrawCompute returns whether the render is W-buffered
+    bool DrawCompute(GPU& gpu, int numPolygons, u32 numVariants, int numSetupIndices, int numYSpans,
+        const Variant* variants, const u32* variantTileBound, u32 totalTileBound);
+    void RunFinalPass(const GPU& gpu, bool spork);
+
+    /*
+        SporkGL (GPU::SporkGL, docs/plan-sporkgl.md, GPU3D_Compute_Spork.cpp): a mode of this
+        renderer. the polygon setup and InterpSpans are Compute's; then the GPU's rasteriser draws
+        each polygon's grown hull in polygon order into four integer targets, and a fragment shader
+        runs Rasterise's per-pixel body and DepthBlend's visit on the state framebuffer fetch gives,
+        so the six words DepthBlend would store are in the targets, which the final pass reads.
+        a render it can't draw the same is drawn with Compute's passes (SporkFallback). a session
+        it can't run in at all (no fetch, a program that doesn't build, no targets) is drawn with
+        Compute's after one Warn line, until GPU::SporkGL goes to 0
+    */
+    // GPU::SporkGL as Reset and RenderFrame last saw it, 0 to 4
+    int SporkWanted = 0;
+    // the batch in progress has SporkGL's programs after Compute's 33, decided at its first step
+    bool SporkBatch = false;
+    // its programs and targets are made for the targets as they are
+    bool SporkReady = false;
+    // the session fallback happened (and was logged), cleared when GPU::SporkGL goes to 0
+    bool SporkFailed = false;
+    // GL_EXT_shader_framebuffer_fetch, and how many storage blocks a fragment shader can read
+    // (SporkGL reads the X spans), from New
+    bool HasFramebufferFetch = false;
+    GLint MaxFragmentSSBOs = 0;
+    // a program for each Rasterise program, by kind and Z or W buffer, with its ColorDither
+    // location, looked up: Adreno's fetch takes uniform locations of its own, which explicit ones
+    // can collide with
+    enum
+    {
+        SporkKind_NoTexture, SporkKind_NoTextureToon, SporkKind_NoTextureHighlight, SporkKind_UseTextureDecal,
+        SporkKind_UseTextureModulate, SporkKind_UseTextureToon, SporkKind_UseTextureHighlight, SporkKind_ShadowMask,
+        SporkKind_Count
+    };
+    // its batch steps: a program of each kind for Z and W, then the final pass variants that read
+    // the targets. the last also makes the targets
+    static constexpr int SporkSteps = SporkKind_Count * 2 + 8;
+    GLuint ShaderSpork[SporkKind_Count][2] {};
+    GLint SporkColorDitherLoc[SporkKind_Count][2] {};
+    // the ColorDither each program has (a program keeps its uniforms), -1 after it was built
+    int SporkColorDitherSet[SporkKind_Count][2] {};
+    GLuint ShaderSporkFinal[8] {};
+    // the targets, ScreenWidth x ScreenHeight: color, depth and attr as RG32UI (.x the first layer,
+    // .y the second), stencil (bits 0-1) and prevIsShadowMask (bit 2) as R32UI
+    GLuint SporkTex[4] {};
+    GLuint SporkFramebuffer {};
+    GLuint SporkVertexArray {}, SporkVertexBuffer {}, SporkIndexBuffer {};
+    // the vertex shader's reads: RenderPolygonMemory as an R32UI texture buffer, and the render's
+    // InvTextureSize for each variant (SporkVariantBlock)
+    GLuint SporkPolygonTex {}, SporkVariantBuffer {};
+    // each polygon's corners, x and y in pixels and the polygon's index, filled after the setup loop
+    // for a render SporkGL draws (SetSporkGeometry): its grown hull's (at most 14: 10 vertices and
+    // the box's 4) or its box's 4, in order around it. SporkIndices has each polygon's triangles,
+    // (0, k, k + 1) for each k as corner numbers, drawn as indexed GL_TRIANGLES; SporkFirstIndex
+    // where each polygon's start, and after the last polygon the count
+    static constexpr int SporkMaxVertices = 14;
+    // a polygon's most indices: 3 for each of its at most 12 triangles
+    static constexpr int SporkMaxIndices = 3 * (SporkMaxVertices - 2);
+    static_assert(PolygonRAMSize * SporkMaxVertices <= 65536, "a corner's number wouldn't fit in a u16 index");
+    s32 SporkVertices[PolygonRAMSize * SporkMaxVertices * 3];
+    u16 SporkIndices[PolygonRAMSize * SporkMaxIndices];
+    u32 SporkFirstIndex[PolygonRAMSize + 1];
+    u32 SporkVertexCount = 0, SporkIndexCount = 0;
+    // the setup loop's scaled positions of each polygon, which SetSporkGeometry reads after it
+    s32 SporkPositions[PolygonRAMSize][10][2];
+    // check mode (GPU::SporkGL 2): the compare program, built at the first check after a batch, and
+    // its buffer
+    GLuint ShaderSporkCheck {};
+    bool SporkCheckFailed = false;
+    GLuint SporkCheckBuffer {};
+    // renders SporkGL could draw, for GPU::SporkGL 3's every other one
+    u32 SporkRenders = 0;
+    // why a render was drawn with Compute's passes instead (SporkFallback)
+    enum
+    {
+        SporkWhy_Draw, SporkWhy_Unavailable, SporkWhy_ClearBitmap, SporkWhy_Tiles, SporkWhy_Bin, SporkWhy_Check,
+        SporkWhy_Forced, SporkWhy_Count
+    };
+    // debug only: the SPORK line, zeroed with every line: renders by SporkWhy, draw calls, Compute's
+    // work buffers allocated for a render and the CPU time that took. then, summed over the renders
+    // SporkGL drew: the emulator thread's time in RenderFrame before the hulls (but the pace wait),
+    // in SetSporkGeometry, in DrawSpork's uploads, in the rest of DrawSpork, in the pace wait, in
+    // GetLine's wait for the capture after it, and in all of RenderFrame; and the vertices
+    struct
+    {
+        s64 StartNs = 0;
+        u32 Renders[SporkWhy_Count] {};
+        u64 Draws = 0;
+        u32 Allocs = 0;
+        double AllocMs = 0;
+        s64 SetupNs = 0, HullNs = 0, UploadNs = 0, DrawNs = 0, PaceNs = 0, CaptureNs = 0, RenderNs = 0;
+        u64 Vertices = 0;
+    } SporkLog;
+    // debug only: SporkGL drew the last render, so GetLine's capture wait counts for it
+    bool SporkLastDrawn = false;
+    // debug only: the SPORKMEM line is due, once for each ResizeTargets and each time SporkGL's
+    // targets are made
+    bool SporkMemPending = false;
+    // and in check mode the SPORKCHECK line: renders compared, those with a mismatch, mismatches
+    // per word (color, depth, attr of the first layer, then the second) and the first mismatching pixel
+    struct
+    {
+        u32 Renders = 0, Mismatched = 0, ReadFailed = 0;
+        u32 Words[6] {};
+        s32 FirstX = -1, FirstY = -1;
+    } SporkCheckLog;
+
+    // Greg: SporkGL's per-frame sequencer (GPU3D_Compute_Spork.cpp)
+    struct Greg
+    {
+        static void RunFrame(ComputeRenderer& r, GPU& gpu, int numPolygons, int numSetupIndices, int numYSpans,
+            const Variant* variants, const MetaUniform& meta);
+    };
+    [[nodiscard]] int ShaderStepCount() const noexcept { return 33 + (SporkBatch ? SporkSteps : 0); }
+    void UpdateSporkMode(const GPU& gpu) noexcept;
+    void CompileSporkStep(int step);
+    bool CompileSporkFinal(int variant);
+    bool MakeSporkTargets();
+    void FailSpork(const char* why);
+    void DeleteSporkPrograms() noexcept;
+    void DeleteSporkObjects() noexcept;
+    void SetSporkGeometry(int polygon, const Polygon& poly) noexcept;
+    int SetSporkHull(int polygon, const Polygon& poly, const s32 (*positions)[2], s32 ytop, s32 ybot, s32* vertex) noexcept;
+    int SporkFallback(const GPU& gpu, u32 totalTileBound) noexcept;
+    void DrawSpork(int numPolygons, const Variant* variants, bool wbuffer, const MetaUniform& meta);
+    void BindSporkTextures() noexcept;
+    void CheckSpork(u32 dispCnt, u32 frame);
+    void LogSpork() noexcept;
+    void LogSporkMemory(const char* why, double allocMs) noexcept;
 };
 
 }

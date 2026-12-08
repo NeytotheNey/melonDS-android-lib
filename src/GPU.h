@@ -1140,6 +1140,14 @@ public:
     bool ComputeSSBO = false;
     int ComputeCalc = 0;
     int ComputeFlat = 1;
+    // compute renderer, SporkGL (docs/plan-sporkgl.md): 0 draws with Compute's passes. 1 SporkGL:
+    // the GPU's rasteriser picks the pixels and a fragment shader runs Rasterise's and DepthBlend's
+    // code on framebuffer fetch. 2 check mode: both, compared (SPORKCHECK). 3 SporkGL with every
+    // other render falling back to Compute. 4 SporkGL whose programs fail on purpose, so the
+    // session falls back. the frontend sets 0 or 1 from its renderer setting, and a debug switch can
+    // set any of them. read at every render, so a change between frames keeps the renderer. the
+    // emulator thread's: set and read there
+    int SporkGL = 0;
     // debug only, GPU discovery (docs/plan-gpu-discovery.md, all set before the game runs):
     // OpenGL renderer: 1 logs a GLTIME line once a second with each pass's GPU time from GL timer
     // queries, 2 the same passes timed on the CPU between glFinish calls (much slower, shares only)
@@ -1171,7 +1179,10 @@ public:
     // logs a HASH3D line per frame with a checksum of the 3D image at native resolution, numbered like
     // HASH2D (Renderer3D::QueueHash3D)
     bool Hash3DLogging = false;
-    // the frame HASH2D numbers (counted while Hash2DLogging or Hash3DLogging is on): the one running
+    // the same as a HASH3DF line, of the compute renderer's 3D image at full resolution
+    // (Renderer3D::QueueHash3DFull)
+    bool Hash3DFullLogging = false;
+    // the frame HASH2D numbers (counted while Hash2DLogging, Hash3DLogging or Hash3DFullLogging is on): the one running
     // now, from its line 0 to the end of line 262
     [[nodiscard]] u32 GetHashFrame() const noexcept { return Hash2DFrame; }
     // compute renderer (Renderer3D::FlushAfterCaptureBlit): in frames that hold capture lines,

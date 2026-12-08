@@ -289,7 +289,7 @@ void StoreProgram(GLuint program, const ShaderCacheKey& key, const std::string& 
         }
     }
     ClearGLErrors();
-    LogShaderCacheProblem("OpenGL: no binary of compute program %s (%d bytes) to cache", name.c_str(), length);
+    LogShaderCacheProblem("OpenGL: no binary of program %s (%d bytes) to cache", name.c_str(), length);
 }
 
 }
@@ -480,10 +480,14 @@ error:
     return linkingSucess;
 }
 
-bool CompileComputeProgram(GLuint& result, const std::string& source, const std::string& name, ShaderCacheStats* cache)
+// the cache's lookup and store around build(retrievable), which compiles and links the program whose
+// full source is keySource into result
+template <typename Build>
+static bool CompileCachedProgram(GLuint& result, const std::string& keySource, const std::string& name, ShaderCacheStats* cache,
+    Build build)
 {
     if (!cache)
-        return BuildComputeProgram(result, source, name, false);
+        return build(false);
 
     // held through the GL calls too: only one renderer compiles at a time, and the entry being
     // loaded from can't go away under glProgramBinary
@@ -492,10 +496,10 @@ bool CompileComputeProgram(GLuint& result, const std::string& source, const std:
     if (!ShaderCacheReady(*cache))
     {
         cache->Uncached++;
-        return BuildComputeProgram(result, source, name, false);
+        return build(false);
     }
 
-    ShaderCacheKey key = ShaderCacheKeyFor(source);
+    ShaderCacheKey key = ShaderCacheKeyFor(keySource);
     auto it = ShaderCache.find(key);
     if (it == ShaderCache.end())
         cache->Misses++;
@@ -526,20 +530,23 @@ bool CompileComputeProgram(GLuint& result, const std::string& source, const std:
         ShaderCache.erase(it);
         ShaderCacheDirty = true;
         cache->Rejected++;
-        LogShaderCacheProblem("OpenGL: the driver turned the cached compute program %s down, compiling it", name.c_str());
+        LogShaderCacheProblem("OpenGL: the driver turned the cached program %s down, compiling it", name.c_str());
     }
 
-    if (!BuildComputeProgram(result, source, name, true))
+    if (!build(true))
         return false;
     StoreProgram(result, key, name);
     return true;
 }
 
-bool CompileVertexFragmentProgram(GLuint& result,
-    const std::string& vs, const std::string& fs,
-    const std::string& name,
-    const std::initializer_list<AttributeTarget>& vertexInAttrs,
-    const std::initializer_list<AttributeTarget>& fragmentOutAttrs)
+bool CompileComputeProgram(GLuint& result, const std::string& source, const std::string& name, ShaderCacheStats* cache)
+{
+    return CompileCachedProgram(result, source, name, cache,
+        [&](bool retrievable) { return BuildComputeProgram(result, source, name, retrievable); });
+}
+
+static bool BuildVertexFragmentProgram(GLuint& result, const std::string& vs, const std::string& fs, const std::string& name,
+    const std::initializer_list<AttributeTarget>& vertexInAttrs, bool retrievable)
 {
     GLuint shaders[2] =
     {
@@ -547,6 +554,8 @@ bool CompileVertexFragmentProgram(GLuint& result,
         glCreateShader(GL_FRAGMENT_SHADER)
     };
     result = glCreateProgram();
+    if (retrievable)
+        glProgramParameteri(result, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
 
     bool linkingSucess = false;
 
@@ -588,6 +597,24 @@ error:
     }
 
     return linkingSucess;
+}
+
+bool CompileVertexFragmentProgram(GLuint& result,
+    const std::string& vs, const std::string& fs,
+    const std::string& name,
+    const std::initializer_list<AttributeTarget>& vertexInAttrs,
+    const std::initializer_list<AttributeTarget>& fragmentOutAttrs,
+    ShaderCacheStats* cache)
+{
+    auto build = [&](bool retrievable) { return BuildVertexFragmentProgram(result, vs, fs, name, vertexInAttrs, retrievable); };
+    if (!cache)
+        return build(false);
+    // the key's source: both stages, split by a NUL that no compute source has, and the attribute
+    // bindings, which a binary keeps
+    std::string keySource = vs + '\0' + fs;
+    for (const AttributeTarget& target : vertexInAttrs)
+        keySource += std::string(1, '\0') + target.Name + '=' + std::to_string(target.Location);
+    return CompileCachedProgram(result, keySource, name, cache, build);
 }
 
 }
