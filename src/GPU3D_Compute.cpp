@@ -919,7 +919,7 @@ void ComputeRenderer::SetViewMargin(int margin) noexcept
         ViewMargin = ResolveViewMargin(RequestedViewMargin, ViewWidth, ScaleFactor);
 }
 
-void ComputeRenderer::SetRenderSettings(int scale, bool highResolutionCoordinates)
+void ComputeRenderer::SetRenderSettings(const GPU& gpu, int scale, bool highResolutionCoordinates)
 {
     scale = FitScale(scale);
     ViewWidth = ResolveViewWidth(RequestedViewWidth, scale);
@@ -946,6 +946,10 @@ void ComputeRenderer::SetRenderSettings(int scale, bool highResolutionCoordinate
         return;
     }
 
+    // a change of GPU::SporkGL with this one: ResizeTargets and the batch's first step go by it.
+    // only here, as without new targets SporkGL's steps are compiled in RenderFrame, after it lets
+    // go of Compute's work buffers
+    UpdateSporkMode(gpu);
     ResizeTargets(scale, highResolutionCoordinates, targetWidth, targetMargin);
 }
 
@@ -2795,6 +2799,18 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     // the polygon list's size goes by the target and the latched scene's wide list (MaxPolygonsFor),
     // not GPU::WidePolys itself, which only reaches a scene at its swap
     WideList = gpu.GPU3D.RenderWideList;
+    // GPU::SporkGL first: the resize below and the batch's first step go by it. turned on after
+    // the batch, it adds its steps to it
+    UpdateSporkMode(gpu);
+    // SporkGL was turned on: Compute's work buffers go until a render needs them, before SporkGL's
+    // targets are made, so the two aren't held at once. a session fallback in the compile then has
+    // Compute's next render give them their storage again (AllocComputeWork)
+    if (ComputeWorkFreeAsked)
+    {
+        ComputeWorkFreeAsked = false;
+        if (DefersComputeWork() && ComputeWorkAlloc)
+            FreeComputeWork();
+    }
     int targetWidth = FrameTargetWidth(gpu);
     int targetMargin = FrameTargetMargin(gpu, targetWidth);
     if (targetWidth != TargetWidth || targetMargin != TargetMargin
@@ -2807,20 +2823,11 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         while (NeedsShaderCompile())
             ShaderCompileStep(current, count);
     }
-    // GPU::SporkGL turned on after the batch adds its steps to it
-    UpdateSporkMode(gpu);
     if (NeedsShaderCompile())
     {
         int current, count;
         while (NeedsShaderCompile())
             ShaderCompileStep(current, count);
-    }
-    // SporkGL was turned on: Compute's work buffers go until a render needs them
-    if (ComputeWorkFreeAsked)
-    {
-        ComputeWorkFreeAsked = false;
-        if (DefersComputeWork() && ComputeWorkAlloc)
-            FreeComputeWork();
     }
     SLOW_LAP(Resize);
 #ifdef MELONADE_DEBUG_TOOLS

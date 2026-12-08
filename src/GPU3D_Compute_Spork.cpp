@@ -89,8 +89,9 @@ public:
     };
 };
 
-// GPU::SporkGL, at Reset (before the first batch) and every RenderFrame. turned on after a batch's
-// first step, it adds SporkGL's steps to that batch, which RenderFrame then compiles. turned off, its
+// GPU::SporkGL, at Reset (before the first batch), before SetRenderSettings' new targets and at every
+// RenderFrame. turned on after a batch's first step, it adds SporkGL's steps to that batch, which
+// RenderFrame then compiles. turned off, its
 // programs and targets go, so Compute keeps only its own memory, and the session fallback is cleared:
 // turning it on again runs those steps once more. turned on, it has RenderFrame let go of Compute's
 // work buffers (ComputeWorkFreeAsked), unless Compute's passes draw every render then (check mode,
@@ -104,10 +105,17 @@ void ComputeRenderer::UpdateSporkMode(const GPU& gpu) noexcept
     if (SporkWanted == 0)
     {
         if (wasOn)
+        {
             DeleteSporkObjects();
+            // a failed allocation in SporkGL mode doesn't leave Compute without its work buffers
+            AllocRetryIn = AllocRetryWait = 0;
+        }
         SporkFailed = false;
         return;
     }
+    // the first SPORK line after it's turned on again counts only its own renders
+    if (!wasOn)
+        SporkLog = {};
     const bool everyRender = SporkWanted == 2 || gpu.ComputeCheck > 0;
     if (!deferred && DefersComputeWork() && !everyRender)
         ComputeWorkFreeAsked = true;
@@ -118,6 +126,14 @@ void ComputeRenderer::UpdateSporkMode(const GPU& gpu) noexcept
         SporkBatch = true;
     else if (!SporkReady && ShaderStepIdx >= ShaderStepCount())
         ShaderStepIdx = 33;
+    else
+        return;
+    // a finished batch resumes at SporkGL's first step, whose COMPSHADER line counts only them
+    if (ShaderStepIdx == 33)
+    {
+        ShaderBatch = {};
+        ShaderBatchNs = 0;
+    }
 }
 
 // the session fallback: one Warn line (release builds too), and the renders go to Compute's passes
@@ -150,6 +166,10 @@ void ComputeRenderer::DeleteSporkPrograms() noexcept
     DeleteProgram(ShaderSporkCheck);
     SporkCheckFailed = false;
     SporkReady = false;
+#ifdef MELONADE_DEBUG_TOOLS
+    // a new program can get a deleted one's name, and its first dispatch counts again (COMPSLOW)
+    DispatchedPrograms.clear();
+#endif
 }
 
 void ComputeRenderer::DeleteSporkObjects() noexcept
@@ -274,7 +294,11 @@ void ComputeRenderer::CompileSporkStep(int step)
     if (step == SporkSteps - 1)
     {
         if (MakeSporkTargets())
+        {
             SporkReady = true;
+            // the SPORKMEM line for the new targets
+            SporkMemPending = true;
+        }
     }
 }
 
@@ -877,7 +901,7 @@ void ComputeRenderer::LogSpork() noexcept
 // debug only: the SPORKMEM line, to hold against dumpsys: the bytes SporkGL's targets hold and the
 // most its vertex and index buffers can (they have the size a render uses), and those Compute's work buffers hold with their storage, the tile memory at its room
 // now or else at the one AllocStartTileMemory tries first. once at the first render in SporkGL mode
-// after ResizeTargets (why=targets, ms=-1), and at each render that allocates Compute's (why=alloc,
+// after ResizeTargets or new SporkGL targets (why=targets, ms=-1), and at each render that allocates Compute's (why=alloc,
 // with the CPU time that took)
 void ComputeRenderer::LogSporkMemory(const char* why, double allocMs) noexcept
 {

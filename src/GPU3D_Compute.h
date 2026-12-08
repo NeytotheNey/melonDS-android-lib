@@ -52,7 +52,8 @@ public:
 
     void Reset(GPU& gpu) override;
 
-    void SetRenderSettings(int scale, bool highResolutionCoordinates);
+    // gpu: its SporkGL, which new targets and their first batch go by
+    void SetRenderSettings(const GPU& gpu, int scale, bool highResolutionCoordinates);
     // the scale in use, which can be below the one asked for when that doesn't fit the GPU's
     // limits (see FitScale). the frontend sizes its textures by this
     [[nodiscard]] int GetScaleFactor() const noexcept { return ScaleFactor; }
@@ -737,7 +738,8 @@ private:
     } SporkLog;
     // debug only: SporkGL drew the last render, so GetLine's capture wait counts for it
     bool SporkLastDrawn = false;
-    // debug only: the SPORKMEM line is due, once for each ResizeTargets
+    // debug only: the SPORKMEM line is due, once for each ResizeTargets and each time SporkGL's
+    // targets are made
     bool SporkMemPending = false;
     // and in check mode the SPORKCHECK line: renders compared, those with a mismatch, mismatches
     // per word (color, depth, attr of the first layer, then the second) and the first mismatching pixel
