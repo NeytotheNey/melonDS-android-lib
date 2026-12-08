@@ -653,7 +653,7 @@ private:
         so the six words DepthBlend would store are in the targets, which the final pass reads.
         a render it can't draw the same is drawn with Compute's passes (SporkFallback). a session
         it can't run in at all (no fetch, a program that doesn't build, no targets) is drawn with
-        Compute's after one Warn line, until the switch goes to 0
+        Compute's after one Warn line, until GPU::SporkGL goes to 0
     */
     // GPU::SporkGL as Reset and RenderFrame last saw it, 0 to 4
     int SporkWanted = 0;
@@ -661,7 +661,7 @@ private:
     bool SporkBatch = false;
     // its programs and targets are made for the targets as they are
     bool SporkReady = false;
-    // the session fallback happened (and was logged), cleared when the switch goes to 0
+    // the session fallback happened (and was logged), cleared when GPU::SporkGL goes to 0
     bool SporkFailed = false;
     // GL_EXT_shader_framebuffer_fetch, and how many storage blocks a fragment shader can read
     // (SporkGL reads the X spans), from New

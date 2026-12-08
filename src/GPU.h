@@ -1144,7 +1144,8 @@ public:
     // the GPU's rasteriser picks the pixels and a fragment shader runs Rasterise's and DepthBlend's
     // code on framebuffer fetch. 2 check mode: both, compared (SPORKCHECK). 3 SporkGL with every
     // other render falling back to Compute. 4 SporkGL whose programs fail on purpose, so the
-    // session falls back. only the debug switch sets it for now
+    // session falls back. the frontend sets 0 or 1 from its renderer setting, and a debug switch can
+    // set any of them. read at every render, so a change between frames keeps the renderer
     int SporkGL = 0;
     // debug only, GPU discovery (docs/plan-gpu-discovery.md, all set before the game runs):
     // OpenGL renderer: 1 logs a GLTIME line once a second with each pass's GPU time from GL timer

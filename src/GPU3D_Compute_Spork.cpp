@@ -90,16 +90,21 @@ public:
 };
 
 // GPU::SporkGL, at Reset (before the first batch) and every RenderFrame. turned on after a batch's
-// first step, it adds SporkGL's steps to that batch, which RenderFrame then compiles. 0 clears the
-// session fallback, so turning it on again runs those steps once more. turned on, it has RenderFrame
-// let go of Compute's work buffers (ComputeWorkFreeAsked), unless Compute's passes draw every render
-// then (check mode, or GPU::ComputeCheck's fallback), which would allocate them again at once
+// first step, it adds SporkGL's steps to that batch, which RenderFrame then compiles. turned off, its
+// programs and targets go, so Compute keeps only its own memory, and the session fallback is cleared:
+// turning it on again runs those steps once more. turned on, it has RenderFrame let go of Compute's
+// work buffers (ComputeWorkFreeAsked), unless Compute's passes draw every render then (check mode,
+// or GPU::ComputeCheck's fallback), which would allocate them again at once. Compute's next render
+// gives them their storage again (AllocComputeWork)
 void ComputeRenderer::UpdateSporkMode(const GPU& gpu) noexcept
 {
     const bool deferred = DefersComputeWork();
+    const bool wasOn = SporkWanted != 0;
     SporkWanted = std::clamp(gpu.SporkGL, 0, 4);
     if (SporkWanted == 0)
     {
+        if (wasOn)
+            DeleteSporkObjects();
         SporkFailed = false;
         return;
     }
@@ -116,7 +121,7 @@ void ComputeRenderer::UpdateSporkMode(const GPU& gpu) noexcept
 }
 
 // the session fallback: one Warn line (release builds too), and the renders go to Compute's passes
-// until the switch goes to 0
+// until GPU::SporkGL goes to 0 (the setting goes to Compute)
 void ComputeRenderer::FailSpork(const char* why)
 {
     Platform::Log(Platform::LogLevel::Warn, "SporkGL unavailable: %s. Drawing with Compute\n", why);
