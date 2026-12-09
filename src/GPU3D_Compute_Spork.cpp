@@ -236,7 +236,8 @@ static bool MakeFinalFromTextures(std::string& out)
 
 // one of SporkGL's batch steps (ShaderCompileStep, after Compute's 33): a program for each
 // Rasterise program, by kind and Z or W buffer, then the 8 final pass variants. the last step makes
-// the targets. a failure is the session fallback, and the steps left do nothing
+// the targets. a failure is the session fallback, and the steps left do nothing (a batched program's
+// can first fall back to per-variant programs, UnbatchSporkPrograms)
 void ComputeRenderer::CompileSporkStep(int step)
 {
     if (SporkFailed)
@@ -255,38 +256,26 @@ void ComputeRenderer::CompileSporkStep(int step)
             FailSpork(why);
             return;
         }
+        // GPU::SporkBatchDraws: set, it decides; -1 batches on Adreno only
+        if (SporkBatchDrawsWanted >= 0)
+        {
+            SporkBatched = SporkBatchDrawsWanted == 1;
+            SporkBatchWhy = SporkBatched ? "1:switch" : "0:switch";
+        }
+        else
+        {
+            SporkBatched = IsAdreno;
+            SporkBatchWhy = IsAdreno ? "1:gpu" : "0:gpu";
+        }
     }
 
-    OpenGL::ShaderCacheStats* cache = UseShaderCache ? &ShaderBatch : nullptr;
     if (step < SporkKind_Count * 2)
     {
-        // the Rasterise programs' defines (CompileShaderStep 5 to 20), in SporkKind order
-        static const char* const kinds[SporkKind_Count][2] =
-        {
-            {"NoTexture", nullptr}, {"NoTexture", "Toon"}, {"NoTexture", "Highlight"},
-            {"UseTexture", "Decal"}, {"UseTexture", "Modulate"}, {"UseTexture", "Toon"}, {"UseTexture", "Highlight"},
-            {"ShadowMask", nullptr},
-        };
-        int kind = step / 2, w = step % 2;
-        const char* defines[5] = {"SporkGL", "Rasterise", w ? "WBuffer" : "ZBuffer", kinds[kind][0], kinds[kind][1]};
-        size_t numDefines = kinds[kind][1] ? 5 : 4;
-        std::string fileName = "shader_", name;
-        std::string fragment = ShaderPrelude(ComputeRendererShaders::SporkFragment, defines, numDefines, true, true, fileName, name)
-            + ComputeRendererShaders::SporkFragment;
-        // GPU::SporkGL 4: the first program fails to build, which tests the session fallback
-        if (SporkWanted == 4 && step == 0)
-            fragment += "\n#error sporkgl=4 makes this program fail on purpose\n";
-        std::string vertex = "#version 320 es\nprecision highp float;\nprecision highp int;\n#define ScreenWidth "
-            + std::to_string(ScreenWidth) + "\n#define ScreenHeight " + std::to_string(ScreenHeight) + "\n#define MaxVariants "
-            + std::to_string(MaxVariants) + "\n" + ComputeRendererShaders::SporkVertex;
-        if (!OpenGL::CompileVertexFragmentProgram(ShaderSpork[kind][w], vertex, fragment, name, {}, {}, cache))
+        if (!CompileSporkProgram(step) && !UnbatchSporkPrograms(step))
         {
             FailSpork("a program didn't build (the error before this has its log)");
             return;
         }
-        // -1 in a program without the uniform, which glUniform leaves alone
-        SporkColorDitherLoc[kind][w] = glGetUniformLocation(ShaderSpork[kind][w], "ColorDither");
-        SporkColorDitherSet[kind][w] = -1;
     }
     else if (!CompileSporkFinal(step - SporkKind_Count * 2))
         return;
@@ -300,6 +289,62 @@ void ComputeRenderer::CompileSporkStep(int step)
             SporkMemPending = true;
         }
     }
+}
+
+// the program of step (CompileSporkStep), batched or not by SporkBatched. false if it didn't build
+bool ComputeRenderer::CompileSporkProgram(int step)
+{
+    // the Rasterise programs' defines (CompileShaderStep 5 to 20), in SporkKind order
+    static const char* const kinds[SporkKind_Count][2] =
+    {
+        {"NoTexture", nullptr}, {"NoTexture", "Toon"}, {"NoTexture", "Highlight"},
+        {"UseTexture", "Decal"}, {"UseTexture", "Modulate"}, {"UseTexture", "Toon"}, {"UseTexture", "Highlight"},
+        {"ShadowMask", nullptr},
+    };
+    int kind = step / 2, w = step % 2;
+    const char* defines[6] = {"SporkGL", "Rasterise", w ? "WBuffer" : "ZBuffer", kinds[kind][0], kinds[kind][1]};
+    size_t numDefines = kinds[kind][1] ? 5 : 4;
+    // batched draws: the programs have their own source, so the shader cache keeps them apart
+    if (SporkBatched)
+        defines[numDefines++] = "SporkBatchDraws";
+    std::string fileName = "shader_", name;
+    std::string fragment = ShaderPrelude(ComputeRendererShaders::SporkFragment, defines, numDefines, true, true, fileName, name)
+        + ComputeRendererShaders::SporkFragment;
+    // GPU::SporkGL 4: the first program fails to build, which tests the session fallback
+    if (SporkWanted == 4 && step == 0)
+        fragment += "\n#error sporkgl=4 makes this program fail on purpose\n";
+    std::string vertex = "#version 320 es\nprecision highp float;\nprecision highp int;\n#define ScreenWidth "
+        + std::to_string(ScreenWidth) + "\n#define ScreenHeight " + std::to_string(ScreenHeight) + "\n#define MaxVariants "
+        + std::to_string(MaxVariants) + "\n" + (SporkBatched ? "#define SporkBatchDraws\n" : "")
+        + ComputeRendererShaders::SporkVertex;
+    OpenGL::ShaderCacheStats* cache = UseShaderCache ? &ShaderBatch : nullptr;
+    if (!OpenGL::CompileVertexFragmentProgram(ShaderSpork[kind][w], vertex, fragment, name, {}, {}, cache))
+        return false;
+    // -1 in a program without the uniform, which glUniform leaves alone
+    SporkColorDitherLoc[kind][w] = glGetUniformLocation(ShaderSpork[kind][w], "ColorDither");
+    SporkColorDitherSet[kind][w] = -1;
+    return true;
+}
+
+// a batched program of step didn't build: with batching picked by the GPU (GPU::SporkBatchDraws -1),
+// one Warn line (release builds too), and the programs of steps 0 to step are built per variant
+// again, so SporkGL still draws. false when the switch forced batching (an A/B then doesn't measure
+// the other path) or a per-variant program didn't build either
+bool ComputeRenderer::UnbatchSporkPrograms(int step)
+{
+    if (!SporkBatched || SporkBatchDrawsWanted >= 0)
+        return false;
+    Platform::Log(Platform::LogLevel::Warn,
+        "SporkGL batched draws unavailable: a batched program didn't build (the error before this has its log). SporkGL draws per variant\n");
+    DeleteSporkPrograms();
+    SporkBatched = false;
+    SporkBatchWhy = "0:fallback";
+    for (int s = 0; s <= step; s++)
+    {
+        if (!CompileSporkProgram(s))
+            return false;
+    }
+    return true;
 }
 
 // the final pass variant (ShaderFinalPass's order: bit 2 anti-aliasing, bit 1 fog, bit 0 edge
@@ -442,6 +487,7 @@ void ComputeRenderer::SetSporkGeometry(int polygon, const Polygon& poly) noexcep
         ybot = std::max(positions[k][1], ybot);
     }
     SporkFirstIndex[polygon] = SporkIndexCount;
+    SporkFirstVertex[polygon] = SporkVertexCount;
     s32* vertex = &SporkVertices[SporkVertexCount * 3];
     int count = SetSporkHull(polygon, poly, positions, ytop, ybot, vertex);
     if (count == 0)
@@ -630,11 +676,29 @@ int ComputeRenderer::SporkFallback(const GPU& gpu, u32 totalTileBound) noexcept
     return why;
 }
 
+// the program kind of a variant: RenderFrame's shadersNoTexture and shadersUseTexture, by blend
+// mode, with highlight shading (DISP3DCNT bit 1) for toon's
+int ComputeRenderer::SporkKindOf(u32 texture, u8 blendMode, bool highlight) noexcept
+{
+    const int toon = highlight ? SporkKind_NoTextureHighlight : SporkKind_NoTextureToon;
+    const int textureToon = highlight ? SporkKind_UseTextureHighlight : SporkKind_UseTextureToon;
+    const int kindNoTexture[5] = {SporkKind_NoTexture, SporkKind_NoTexture, toon, SporkKind_NoTexture, SporkKind_ShadowMask};
+    const int kindUseTexture[5] = {SporkKind_UseTextureModulate, SporkKind_UseTextureDecal, textureToon, SporkKind_UseTextureDecal,
+        SporkKind_ShadowMask};
+    return texture == 0 ? kindNoTexture[blendMode] : kindUseTexture[blendMode];
+}
+
+// the kinds whose program samples the texture (UseTexture)
+bool ComputeRenderer::SporkKindTextured(int kind) noexcept
+{
+    return kind >= SporkKind_UseTextureDecal && kind <= SporkKind_UseTextureHighlight;
+}
+
 // the render's draws: the targets start as DepthBlend starts a pixel, then each polygon's triangles
-// are drawn in order, a draw for each run of polygons of one variant, with the program, texture,
-// sampler and InvTextureSize Rasterise's dispatch of that variant has. reads InterpSpans' X spans
-// (binding 1), the polygons through SporkPolygonTex and MetaUniform. the framebuffer, vertex array
-// and buffer and the viewport go back to what they were
+// are drawn in order, a draw for each run of polygons of one variant (batched: PlanSporkBatches),
+// with the program, texture, sampler and InvTextureSize Rasterise's dispatch of that variant has.
+// reads InterpSpans' X spans (binding 1), the polygons through SporkPolygonTex and MetaUniform. the
+// framebuffer, vertex array and buffer and the viewport go back to what they were
 void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool wbuffer, const MetaUniform& meta)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -662,6 +726,9 @@ void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool w
 
     if (numPolygons > 0)
     {
+        const bool highlight = meta.DispCnt & (1<<1);
+        // batched draws: the units go in the corners before they're uploaded
+        const int numDraws = SporkBatched ? PlanSporkBatches(numPolygons, variants, highlight) : 0;
 #ifdef MELONADE_DEBUG_TOOLS
         const s64 uploadStartNs = SporkNowNs();
 #endif
@@ -692,54 +759,53 @@ void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool w
         uploadNs = SporkNowNs() - uploadStartNs;
 #endif
 
-        // RenderFrame's shadersNoTexture and shadersUseTexture, by blend mode
-        bool highlight = meta.DispCnt & (1<<1);
-        const int kindNoTexture[5] = {SporkKind_NoTexture, SporkKind_NoTexture,
-            highlight ? SporkKind_NoTextureHighlight : SporkKind_NoTextureToon, SporkKind_NoTexture, SporkKind_ShadowMask};
-        const int kindUseTexture[5] = {SporkKind_UseTextureModulate, SporkKind_UseTextureDecal,
-            highlight ? SporkKind_UseTextureHighlight : SporkKind_UseTextureToon, SporkKind_UseTextureDecal, SporkKind_ShadowMask};
         glActiveTexture(GL_TEXTURE0);
-        const int colorDither = ColorDither ? 1 : 0;
-        GLuint prevProgram = 0, prevTexture = 0, prevSampler = 0;
-        for (int first = 0; first < numPolygons;)
+        if (SporkBatched)
+            DrawSporkBatches(numDraws, variants, wbuffer, highlight);
+        else
         {
-            u32 v = RenderPolygons[first].Variant;
-            int end = first + 1;
-            while (end < numPolygons && RenderPolygons[end].Variant == v)
-                end++;
+            const int colorDither = ColorDither ? 1 : 0;
+            GLuint prevProgram = 0, prevTexture = 0, prevSampler = 0;
+            for (int first = 0; first < numPolygons;)
+            {
+                u32 v = RenderPolygons[first].Variant;
+                int end = first + 1;
+                while (end < numPolygons && RenderPolygons[end].Variant == v)
+                    end++;
 
-            const Variant& variant = variants[v];
-            int kind = variant.Texture == 0 ? kindNoTexture[variant.BlendMode] : kindUseTexture[variant.BlendMode];
-            GLuint program = ShaderSpork[kind][wbuffer];
-            if (variant.Texture != 0)
-            {
-                if (variant.Texture != prevTexture)
+                const Variant& variant = variants[v];
+                int kind = SporkKindOf(variant.Texture, variant.BlendMode, highlight);
+                GLuint program = ShaderSpork[kind][wbuffer];
+                if (variant.Texture != 0)
                 {
-                    glBindTexture(GL_TEXTURE_2D_ARRAY, variant.Texture);
-                    prevTexture = variant.Texture;
+                    if (variant.Texture != prevTexture)
+                    {
+                        glBindTexture(GL_TEXTURE_2D_ARRAY, variant.Texture);
+                        prevTexture = variant.Texture;
+                    }
+                    if (variant.Sampler != prevSampler)
+                    {
+                        glBindSampler(0, variant.Sampler);
+                        prevSampler = variant.Sampler;
+                    }
                 }
-                if (variant.Sampler != prevSampler)
+                if (program != prevProgram)
                 {
-                    glBindSampler(0, variant.Sampler);
-                    prevSampler = variant.Sampler;
+                    UseProgram(program);
+                    prevProgram = program;
                 }
+                if (SporkColorDitherSet[kind][wbuffer] != colorDither)
+                {
+                    glUniform1ui(SporkColorDitherLoc[kind][wbuffer], (GLuint)colorDither);
+                    SporkColorDitherSet[kind][wbuffer] = colorDither;
+                }
+                glDrawElements(GL_TRIANGLES, (GLsizei)(SporkFirstIndex[end] - SporkFirstIndex[first]), GL_UNSIGNED_SHORT,
+                    (const void*)(uintptr_t)(SporkFirstIndex[first] * sizeof(u16)));
+                SporkLog.Draws++;
+                first = end;
             }
-            if (program != prevProgram)
-            {
-                UseProgram(program);
-                prevProgram = program;
-            }
-            if (SporkColorDitherSet[kind][wbuffer] != colorDither)
-            {
-                glUniform1ui(SporkColorDitherLoc[kind][wbuffer], (GLuint)colorDither);
-                SporkColorDitherSet[kind][wbuffer] = colorDither;
-            }
-            glDrawElements(GL_TRIANGLES, (GLsizei)(SporkFirstIndex[end] - SporkFirstIndex[first]), GL_UNSIGNED_SHORT,
-                (const void*)(uintptr_t)(SporkFirstIndex[first] * sizeof(u16)));
-            SporkLog.Draws++;
-            first = end;
+            glBindSampler(0, 0);
         }
-        glBindSampler(0, 0);
     }
 
     // the stencil and prevIsShadowMask aren't read after the render
@@ -755,6 +821,109 @@ void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool w
     SporkLog.DrawNs += SporkNowNs() - startNs - uploadNs;
     SporkLog.Vertices += SporkVertexCount;
 #endif
+}
+
+// a corner's z: the polygon's index in bits 0 to 15, its texture unit in a batched draw above them
+static_assert(PolygonRAMSize <= 0x10000, "a polygon's index wouldn't fit in a corner's bits 0 to 15");
+
+// batched draws (GPU::SporkBatchDraws): a draw for each run of polygons of one program kind, ended
+// early when a textured polygon's (texture, sampler) pair would need a unit past SporkMaxBatchUnits.
+// each such pair of a draw gets the next unit, and each textured polygon's unit goes in its corners'
+// z. the polygons and their triangles stay in order. returns the draws, their first polygons in
+// SporkDrawFirst
+int ComputeRenderer::PlanSporkBatches(int numPolygons, const Variant* variants, bool highlight) noexcept
+{
+    static_assert(SporkMaxBatchUnits == 8, "SporkTexel (GPU3D_Compute_SporkShaders.h) has a case for each of 8 units");
+    int numDraws = 0, drawKind = -1, used = 0;
+    GLuint pairs[SporkMaxBatchUnits][2] {};
+    for (int p = 0; p < numPolygons; p++)
+    {
+        const Variant& variant = variants[RenderPolygons[p].Variant];
+        const int kind = SporkKindOf(variant.Texture, variant.BlendMode, highlight);
+        if (kind != drawKind)
+        {
+            SporkDrawFirst[numDraws++] = (u16)p;
+            drawKind = kind;
+            used = 0;
+        }
+        int unit = 0;
+        if (SporkKindTextured(kind))
+        {
+            while (unit < used && (pairs[unit][0] != variant.Texture || pairs[unit][1] != variant.Sampler))
+                unit++;
+            if (unit == used)
+            {
+                if (used == SporkMaxBatchUnits)
+                {
+                    SporkDrawFirst[numDraws++] = (u16)p;
+                    unit = used = 0;
+                }
+                pairs[unit][0] = variant.Texture;
+                pairs[unit][1] = variant.Sampler;
+                used++;
+            }
+        }
+        SporkUnit[p] = (u8)unit;
+        // unit 0's z is the polygon's index already: SetSporkGeometry writes it at every render
+        if (unit != 0)
+        {
+            for (u32 k = SporkFirstVertex[p]; k < SporkFirstVertex[p + 1]; k++)
+                SporkVertices[k * 3 + 2] = p | (unit << 16);
+        }
+    }
+    SporkDrawFirst[numDraws] = (u16)numPolygons;
+    return numDraws;
+}
+
+// PlanSporkBatches' draws: each with its kind's program, and its pairs on units SporkFirstBatchUnit on
+// (the sampler objects per unit). the texture unit is GL_TEXTURE0 again after them
+void ComputeRenderer::DrawSporkBatches(int numDraws, const Variant* variants, bool wbuffer, bool highlight)
+{
+    const int colorDither = ColorDither ? 1 : 0;
+    GLuint prevProgram = 0;
+    // the texture and sampler this render put on each unit, 0 for none yet
+    GLuint bound[SporkMaxBatchUnits][2] {};
+    int unitsUsed = 0;
+    for (int d = 0; d < numDraws; d++)
+    {
+        const int first = SporkDrawFirst[d], end = SporkDrawFirst[d + 1];
+        const Variant& firstVariant = variants[RenderPolygons[first].Variant];
+        const int kind = SporkKindOf(firstVariant.Texture, firstVariant.BlendMode, highlight);
+        for (int p = first; p < end && SporkKindTextured(kind); p++)
+        {
+            const Variant& variant = variants[RenderPolygons[p].Variant];
+            const int unit = SporkUnit[p];
+            if (bound[unit][0] != variant.Texture)
+            {
+                glActiveTexture(GL_TEXTURE0 + SporkFirstBatchUnit + unit);
+                glBindTexture(GL_TEXTURE_2D_ARRAY, variant.Texture);
+                bound[unit][0] = variant.Texture;
+            }
+            if (bound[unit][1] != variant.Sampler)
+            {
+                glBindSampler(SporkFirstBatchUnit + unit, variant.Sampler);
+                bound[unit][1] = variant.Sampler;
+            }
+            unitsUsed = std::max(unitsUsed, unit + 1);
+        }
+        const GLuint program = ShaderSpork[kind][wbuffer];
+        if (program != prevProgram)
+        {
+            UseProgram(program);
+            prevProgram = program;
+        }
+        if (SporkColorDitherSet[kind][wbuffer] != colorDither)
+        {
+            glUniform1ui(SporkColorDitherLoc[kind][wbuffer], (GLuint)colorDither);
+            SporkColorDitherSet[kind][wbuffer] = colorDither;
+        }
+        glDrawElements(GL_TRIANGLES, (GLsizei)(SporkFirstIndex[end] - SporkFirstIndex[first]), GL_UNSIGNED_SHORT,
+            (const void*)(uintptr_t)(SporkFirstIndex[first] * sizeof(u16)));
+        SporkLog.Draws++;
+    }
+    for (int unit = 0; unit < unitsUsed; unit++)
+        glBindSampler(SporkFirstBatchUnit + unit, 0);
+    glActiveTexture(GL_TEXTURE0);
 }
 
 // the color, depth and attr targets on texture units 0 to 2
@@ -874,18 +1043,20 @@ void ComputeRenderer::LogSpork() noexcept
     u32 fallback = 0;
     for (int i = SporkWhy_Draw + 1; i < SporkWhy_Count; i++)
         fallback += n[i];
-    // work: whether Compute's work buffers have their storage now; allocs and allocms: the renders
-    // that allocated them in this second and the CPU time that took. then per render SporkGL drew,
-    // the emulator thread's ms by part (SporkLog) and the vertices
+    // batch: whether the draws are batched, and why (SporkBatchWhy). work: whether Compute's work
+    // buffers have their storage now; allocs and allocms: the renders that allocated them in this
+    // second and the CPU time that took. then per render SporkGL drew, the emulator thread's ms by
+    // part (SporkLog) and the vertices
     const double renders = std::max(n[SporkWhy_Draw], 1u);
     auto perRender = [renders](s64 ns) { return ns / 1e6 / renders; };
     Platform::Log(Platform::LogLevel::Info, "SPORK mode=%d renders=%u fallback=%u unavailable=%u clearbitmap=%u tiles=%u bin=%u "
-        "check=%u forced=%u draws=%llu rdraws=%.1f work=%d allocs=%u allocms=%.1f setupms=%.3f hullms=%.3f upms=%.3f drawms=%.3f "
-        "pacems=%.3f capms=%.3f renderms=%.3f rverts=%.0f\n", SporkWanted, n[SporkWhy_Draw], fallback,
+        "check=%u forced=%u draws=%llu rdraws=%.1f batch=%s work=%d allocs=%u allocms=%.1f setupms=%.3f hullms=%.3f upms=%.3f "
+        "drawms=%.3f pacems=%.3f capms=%.3f renderms=%.3f rverts=%.0f\n", SporkWanted, n[SporkWhy_Draw], fallback,
         n[SporkWhy_Unavailable], n[SporkWhy_ClearBitmap], n[SporkWhy_Tiles], n[SporkWhy_Bin], n[SporkWhy_Check], n[SporkWhy_Forced],
-        (unsigned long long)SporkLog.Draws, SporkLog.Draws / renders, ComputeWorkAlloc ? 1 : 0, SporkLog.Allocs, SporkLog.AllocMs,
-        perRender(SporkLog.SetupNs), perRender(SporkLog.HullNs), perRender(SporkLog.UploadNs), perRender(SporkLog.DrawNs),
-        perRender(SporkLog.PaceNs), perRender(SporkLog.CaptureNs), perRender(SporkLog.RenderNs), SporkLog.Vertices / renders);
+        (unsigned long long)SporkLog.Draws, SporkLog.Draws / renders, SporkBatchWhy, ComputeWorkAlloc ? 1 : 0, SporkLog.Allocs,
+        SporkLog.AllocMs, perRender(SporkLog.SetupNs), perRender(SporkLog.HullNs), perRender(SporkLog.UploadNs),
+        perRender(SporkLog.DrawNs), perRender(SporkLog.PaceNs), perRender(SporkLog.CaptureNs), perRender(SporkLog.RenderNs),
+        SporkLog.Vertices / renders);
     if (SporkWanted == 2)
     {
         const auto& c = SporkCheckLog;

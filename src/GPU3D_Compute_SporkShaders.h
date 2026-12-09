@@ -39,8 +39,9 @@ namespace ComputeRendererShaders
     ResultValue
 */
 
-// a triangle's corner: x and y in pixels, and the polygon's index. ScreenWidth, ScreenHeight and
-// MaxVariants are defines put before it. it reads the polygon's words and hands the fragment shader
+// a triangle's corner: x and y in pixels, and in z the polygon's index (bits 0 to 15), in batched
+// programs with its texture unit above bit 15. ScreenWidth, ScreenHeight and MaxVariants are
+// defines put before it. it reads the polygon's words and hands the fragment shader
 // the fields it uses as flat varyings, so the fragment shader reads no polygon buffer (and a vertex
 // shader no storage block, which Mali doesn't allow)
 inline const char* const SporkVertex = R"(
@@ -61,6 +62,10 @@ flat out highp ivec3 vPolygonB; // XMax, XMinY, XMaxY
 flat out highp uint vPolygonAttr;
 flat out highp float vPolygonLayer;
 flat out highp vec2 InvTextureSize;
+#ifdef SporkBatchDraws
+// the polygon's texture unit in its draw, counted from SporkTextures' first (ComputeRenderer::PlanSporkBatches)
+flat out highp uint vUnit;
+#endif
 
 uint PolygonWord(int first, int field)
 {
@@ -69,7 +74,13 @@ uint PolygonWord(int first, int field)
 
 void main()
 {
+#ifdef SporkBatchDraws
+    // the polygon's index in bits 0 to 15, its unit above them
+    int first = (SporkCorner.z & 0xFFFF) * 10;
+    vUnit = uint(SporkCorner.z) >> 16;
+#else
     int first = SporkCorner.z * 10;
+#endif
     // the int fields' bits as they are, as an int read from the buffer has them
     vPolygonA = ivec4(PolygonWord(first, 0), PolygonWord(first, 1), PolygonWord(first, 2), PolygonWord(first, 3));
     vPolygonB = ivec3(PolygonWord(first, 4), PolygonWord(first, 5), PolygonWord(first, 6));
@@ -107,6 +118,32 @@ flat in highp vec2 InvTextureSize;
 Polygon Polygons[1];
 
 layout (binding = 0) uniform highp usampler2DArray CurrentTexture;
+
+#if defined(SporkBatchDraws) && defined(UseTexture)
+// batched draws: the draw's textures on units 3 to 10 (ComputeRenderer::SporkMaxBatchUnits), each
+// with its sampler, and the polygon's unit. GLSL ES indexes a sampler array only with a value that
+// is the same for the whole draw, so a switch with constant indices picks it. the same texture and
+// sampler on another unit give the same texel
+flat in highp uint vUnit;
+layout (binding = 3) uniform highp usampler2DArray SporkTextures[8];
+
+uvec4 SporkTexel(vec3 coord)
+{
+    uvec4 texel;
+    switch (vUnit)
+    {
+    case 7U: texel = textureLod(SporkTextures[7], coord, 0.0); break;
+    case 6U: texel = textureLod(SporkTextures[6], coord, 0.0); break;
+    case 5U: texel = textureLod(SporkTextures[5], coord, 0.0); break;
+    case 4U: texel = textureLod(SporkTextures[4], coord, 0.0); break;
+    case 3U: texel = textureLod(SporkTextures[3], coord, 0.0); break;
+    case 2U: texel = textureLod(SporkTextures[2], coord, 0.0); break;
+    case 1U: texel = textureLod(SporkTextures[1], coord, 0.0); break;
+    default: texel = textureLod(SporkTextures[0], coord, 0.0); break;
+    }
+    return texel;
+}
+#endif
 
 // ComputeRenderer::SetColorDither, not hardware behaviour. no layout location: Adreno's framebuffer
 // fetch takes uniform locations of its own, which explicit ones can collide with (looked up)

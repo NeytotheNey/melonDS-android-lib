@@ -1148,6 +1148,12 @@ public:
     // set any of them. read at every render, so a change between frames keeps the renderer. the
     // emulator thread's: set and read there
     int SporkGL = 0;
+    // SporkGL: 1 draws a run of polygons of one program kind in one draw, each distinct texture and
+    // sampler of the run on a texture unit of its own (GPU3D_Compute_Spork.cpp, PlanSporkBatches).
+    // 0 draws each run of one variant. -1 picks by GPU: 1 on Adreno, where fewer draws cut GPU
+    // cycles, 0 elsewhere (Mali gains nothing). the same image either way. set before the game runs,
+    // read at the renderer's Reset and taken by its next SporkGL programs
+    int SporkBatchDraws = -1;
     // debug only, GPU discovery (docs/plan-gpu-discovery.md, all set before the game runs):
     // OpenGL renderer: 1 logs a GLTIME line once a second with each pass's GPU time from GL timer
     // queries, 2 the same passes timed on the CPU between glFinish calls (much slower, shares only)
