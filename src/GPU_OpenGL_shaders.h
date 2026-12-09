@@ -3575,6 +3575,49 @@ void main()
 )";
 
 
+// the field edge carry: GLCompositor::RunWideField's draw over the wings, scissored to one of them.
+// a flagged row's wing pixel takes one of the last two columns on its side, alternating so a
+// dithered band keeps its pattern (the shadow's RepeatColumn picks the same), at the same
+// sub-pixel, from the copy of the output's edges (DS columns 0, 1, 254, 255, each uScale texels wide)
+const char* kWideFieldFS = R"(#version 320 es
+
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+uniform sampler2D uEdges;
+uniform int uScale;
+uniform int uWingLeft;      // native columns left of DS column 0
+uniform int uTop;           // the native row of the top half's line 0, and of the bottom half's
+uniform int uSecond;
+uniform uint uRows[24];
+
+out vec4 oColor;
+
+void main()
+{
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    int row = p.y / uScale;
+    int line;
+    if (row >= uTop && row < uTop + 192)
+        line = row - uTop;
+    else if (row >= uSecond && row < uSecond + 192)
+        line = 192 + row - uSecond;
+    else
+        discard;
+
+    int nx = p.x / uScale - uWingLeft;
+    int side = nx < 0 ? 0 : 1;
+    if (((uRows[side * 12 + (line >> 5)] >> uint(line & 31)) & 1u) == 0u)
+        discard;
+
+    // DS column 0 or 1 on the left, 254 or 255 on the right
+    int column = side * 2 + (nx & 1);
+    int sub = p.x - (p.x / uScale) * uScale;
+    oColor = texelFetch(uEdges, ivec2(column * uScale + sub, p.y), 0);
+}
+)";
+
 }
 
 #endif // GPU_OPENGL_SHADERS_H

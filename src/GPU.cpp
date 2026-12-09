@@ -1406,6 +1406,17 @@ void GPU::Start2DJob(GPU2D::LineJob& job) noexcept
     job.Accelerated = GPU3D.UsesAccelLines();
     job.RenderXPos = GPU3D.GetRenderXPos();
     job.WideView = job.Accelerated && (GPU3D.GetCurrentRenderer().GetOutputWidth() != 256 || GPU3D.WideCheck > 256);
+    // the field edge carry, as set for this frame. the rule only reads unit A on the top screen
+    // (POWCNT1 bit 15, latched at the frame start)
+    job.WideField = 0;
+    if (job.WideView)
+    {
+        int mode = WideField & 3;
+        if (mode == 2)
+            job.WideField = 2;
+        else if (ScreenSwap && (mode == 1 || (mode == 0 && WideFieldEdges)))
+            job.WideField = 1;
+    }
     job.Framebuffer[0] = GPU2D_Renderer->GetFramebuffer(0);
     job.Framebuffer[1] = GPU2D_Renderer->GetFramebuffer(1);
     job.VRAMMap_LCDC = VRAMMap_LCDC;

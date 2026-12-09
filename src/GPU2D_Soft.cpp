@@ -351,6 +351,12 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
                     DrawWingPlanes(dst, &CurJob->Framebuffer[0][AccelWingPlanesStart + CurJob->Line * WingPlanesWords]);
                 }
             }
+
+            // the field edge carry: bits 19 and 20, the sides whose wing repeats the line's edge columns
+            if (CurJob->WideField == 2)
+                dst[256*3] |= 3u << 19;
+            else if (CurJob->WideField == 1)
+                dst[256*3] |= WideFieldBits(line);
         }
 
         if (!CurJob->ScreensEnabled)
@@ -442,6 +448,102 @@ void SoftRenderer::DrawWingPlanes(const u32* line, u32* wing) const
             planes[2] = WingRaw3D | (effect << 24) | (CurUnit->EVY << 8);
         }
     }
+}
+
+// text BG [bgnum]'s own color at screen column [x] of the line, as DrawBG_Text reads it, with bit 15
+// set, or 0 where the BG is transparent. only that BG's pixel, whatever is drawn over it
+u16 SoftRenderer::TextBGPixel(u32 line, u32 bgnum, u32 x) const
+{
+    u16 bgcnt = CurUnit->BGCnt[bgnum];
+    u32 xpos = CurUnit->BGXPos[bgnum] + x;
+    if ((bgcnt & 0x0040) && CurUnit->BGMosaicSize[0] > 0)
+        xpos -= MosaicTable[CurUnit->BGMosaicSize[0]][x];
+    u32 yoff = CurUnit->BGYPos[bgnum] + ((bgcnt & 0x0040) ? CurUnit->BGMosaicLine : line);
+
+    u8* bgvram;
+    u32 bgvrammask;
+    GetBGVRAM(bgvram, bgvrammask);
+    u32 tilesetaddr = ((bgcnt & 0x003C) << 12);
+    u32 tilemapaddr = ((bgcnt & 0x1F00) << 3);
+    const u16* pal = (const u16*)&CurPalette[CurUnit->Num ? 0x400 : 0];
+    if (!CurUnit->Num)
+    {
+        tilesetaddr += (CurUnit->DispCnt & 0x07000000) >> 8;
+        tilemapaddr += (CurUnit->DispCnt & 0x38000000) >> 11;
+    }
+    if (bgcnt & 0x8000)
+    {
+        tilemapaddr += (yoff & 0x1F8) << 3;
+        if (bgcnt & 0x4000)
+            tilemapaddr += (yoff & 0x100) << 3;
+    }
+    else
+        tilemapaddr += (yoff & 0xF8) << 3;
+
+    u32 widexmask = (bgcnt & 0x4000) ? 0x100 : 0;
+    u16 tile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
+    u32 tx = (tile & 0x0400) ? (7 - (xpos & 7)) : (xpos & 7);
+    u32 ty = (tile & 0x0800) ? (7 - (yoff & 7)) : (yoff & 7);
+
+    u16 color;
+    if (bgcnt & 0x0080)
+    {
+        u8 index = bgvram[(tilesetaddr + ((tile & 0x03FF) << 6) + (ty << 3) + tx) & bgvrammask];
+        if (!index)
+            return 0;
+        if (CurUnit->DispCnt & 0x40000000)
+        {
+            u32 slot = ((bgnum < 2) && (bgcnt & 0x2000)) ? (2 + bgnum) : bgnum;
+            color = GetBGExtPal(slot, tile >> 12)[index];
+        }
+        else
+            color = pal[index];
+    }
+    else
+    {
+        u8 pair = bgvram[(tilesetaddr + ((tile & 0x03FF) << 5) + (ty << 2) + (tx >> 1)) & bgvrammask];
+        u8 index = (tx & 1) ? (pair >> 4) : (pair & 0x0F);
+        if (!index)
+            return 0;
+        color = pal[((tile & 0xF000) >> 8) + index];
+    }
+    return 0x8000 | (color & 0x7FFF);
+}
+
+// the field edge carry's bits for this line (19 left, 20 right), PokeDaisy's field carry rule
+// (https://gitlab.com/pokedaisy/pokedaisy, GPL-3.0, pk_nds_wide.cpp's blackL / blackR) from the
+// line's own registers, window mask and palettes: a text BG over BG0 (a lower priority number),
+// shown, and not a 1st target of an alpha blend with BG0 as the 2nd (a fog layer, which isn't
+// repeated), carries a side where its own edge pixel shows through the windows and is black, or
+// where it shows at both edges of the line (a bar across the screen; a text box stops short of the
+// edges). transition blocks and bars over the field then go on past the screen instead of the 3D
+// showing there. unlike PokeDaisy, which reads the registers once a frame, every line reads its own
+u32 SoftRenderer::WideFieldBits(u32 line) const
+{
+    if (CurUnit->Num != 0 || !CurUnit->Enabled || CurUnit->ForcedBlank || ((CurUnit->DispCnt >> 16) & 0x3) != 1)
+        return 0;
+
+    u32 mode = CurUnit->DispCnt & 0x7;
+    u32 basePrio = CurUnit->BGCnt[0] & 0x3;
+    bool fog = ((CurUnit->BlendCnt >> 6) & 0x3) == 1 && (CurUnit->BlendCnt & 0x100);
+    u32 bits = 0;
+    for (u32 bg = 1; bg <= 3; bg++)
+    {
+        // the text BGs of each mode, as DrawScanlineBGMode draws them
+        bool text = bg == 1 ? mode != 6 : bg == 2 ? (mode == 0 || mode == 1 || mode == 3) : mode == 0;
+        if (!text || !(CurUnit->LayerEnable & (1 << bg)) || (CurUnit->BGCnt[bg] & 0x3) >= basePrio)
+            continue;
+        if (fog && (CurUnit->BlendCnt & (1 << bg)))
+            continue;
+        u16 left = (WindowMask[0] & (1 << bg)) ? TextBGPixel(line, bg, 0) : 0;
+        u16 right = (WindowMask[255] & (1 << bg)) ? TextBGPixel(line, bg, 255) : 0;
+        bool across = left && right;
+        if (left && (across || !(left & 0x7FFF)))
+            bits |= 1u << 19;
+        if (right && (across || !(right & 0x7FFF)))
+            bits |= 1u << 20;
+    }
+    return bits;
 }
 
 // POWCNT1 bit 0 clear: the screens show black, whatever the units output. display capture

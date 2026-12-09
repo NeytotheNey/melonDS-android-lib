@@ -181,6 +181,7 @@ struct LineJob
     bool Accelerated;       // OpenGL/Compute 3D: the accelerated line format
     u16 RenderXPos;         // 3D layer X position, for the accelerated format's control word
     bool WideView;          // the 3D output is wider than 256, so the control word carries the wings info
+    u8 WideField;           // WideView only: 1 the field edge carry's rule sets bits 19-20, 2 every line sets both (GPU::WideField)
     u32* Framebuffer[2];    // per Unit, as assigned when the job was built (POWCNT can swap them)
     u32* Line3D;            // unit A's 3D line, or null when this line didn't fetch it (the renderer keeps the last one)
     bool Fetch3DLine;       // held for display capture: Line3D is fetched when the job is drawn (GPU::Flush2DDeferred)
