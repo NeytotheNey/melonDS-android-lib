@@ -692,6 +692,7 @@ void ComputeRenderer::Reset(GPU& gpu)
     UseShaderCache = gpu.ShaderCache;
     PreciseZWanted = gpu.PreciseDepth;
     SporkBatchDrawsWanted = gpu.SporkBatchDraws;
+    SporkRowBinWanted = gpu.SporkRowBin;
     UpdateSporkMode(gpu);
     // and before the targets' first setup (SetRenderSettings), which starts the rooms. without
     // ComputeGrow the rooms are the most at the first frame, so there's nothing to remember.
@@ -1216,6 +1217,12 @@ void ComputeRenderer::ShrinkWorkBuffers() noexcept
     glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_TEXTURE_BUFFER, YSpanIndicesTextureMemory);
     glBufferData(GL_TEXTURE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
+    // SporkGL's row ranges (GPU::SporkRowBin) go with the X spans
+    if (SporkRowBinBuffer)
+    {
+        glBindBuffer(GL_TEXTURE_BUFFER, SporkRowBinBuffer);
+        glBufferData(GL_TEXTURE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
+    }
     XSpanRoom = 0;
 }
 
@@ -1347,6 +1354,15 @@ bool ComputeRenderer::AllocXSpans(int spans)
     {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, XSpanSetupMemory);
         ok = WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizeof(SpanSetupX)*spans, "x spans");
+    }
+    // SporkGL's row ranges (GPU::SporkRowBin), a word per span, once its targets made them (only
+    // with the path on, PickSporkRowBin)
+    if (ok && SporkRowBinBuffer)
+    {
+        glBindBuffer(GL_TEXTURE_BUFFER, SporkRowBinBuffer);
+        ok = WorkBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)spans*4, "row bins");
+        glBindTexture(GL_TEXTURE_BUFFER, SporkRowBinTex);
+        glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, SporkRowBinBuffer);
     }
 
     glBindTexture(GL_TEXTURE_BUFFER, YSpanIndicesTexture);
@@ -3562,6 +3578,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
             totalTileBound);
         if (spork)
         {
+            if (numYSpans > 0)
+                RunSporkRowBin(numSetupIndices);
             DrawSpork(numPolygons, variants, wbuffer, meta);
             // numbered like HASH3DF (GPU3D::VCount215)
             CheckSpork(meta.DispCnt, gpu.GetHashFrame() + 1);
