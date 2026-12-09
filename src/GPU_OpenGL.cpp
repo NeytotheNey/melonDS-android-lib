@@ -1174,6 +1174,8 @@ void GLCompositor::RunWideField(const GPU& gpu, int backbuf) noexcept
     glBindTexture(GL_TEXTURE_2D, wf.EdgesTex);
     glViewport(0, 0, ScreenW, ScreenH);
     const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLint box[4];
+    glGetIntegerv(GL_SCISSOR_BOX, box);
     glEnable(GL_SCISSOR_TEST);
     if (left)
     {
@@ -1185,6 +1187,7 @@ void GLCompositor::RunWideField(const GPU& gpu, int backbuf) noexcept
         glScissor(x1, 0, ScreenW - x1, ScreenH);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
+    glScissor(box[0], box[1], box[2], box[3]);
     if (!scissor)
         glDisable(GL_SCISSOR_TEST);
     glActiveTexture(GL_TEXTURE1);

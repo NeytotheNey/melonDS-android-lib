@@ -3554,8 +3554,12 @@ void main()
     ivec2 depth = ivec2(NO_DEPTH, FLAG_2D);
     if (fTexcoord.x < 0.0 || fTexcoord.x >= 256.0 || fTexcoord.y < 0.0 || fTexcoord.y >= 192.0)
     {
-        // a wing or margin pixel: only the 3D goes there, on the lines that show it (WingPixel)
-        if ((mbright.b & 0x20) == 0 && (mbright.b & 0x4) != 0)
+        // a wing or margin pixel: only the 3D goes there, on the lines that show it (WingPixel). a
+        // wing whose row carries the screen's edge (bit 19 left, bit 20 right, GLCompositor::RunWideField)
+        // shows that 2D instead; the margin rows keep the 3D
+        bool carried = fTexcoord.y >= 0.0 && fTexcoord.y < 192.0
+                       && (mbright.b & (fTexcoord.x < 0.0 ? 0x08 : 0x10)) != 0;
+        if (!carried && (mbright.b & 0x20) == 0 && (mbright.b & 0x4) != 0)
             depth = Depth3D(fTexcoord.x + _3dxpos, row3D);
     }
     else if (uHiresCap != 0 && (mbright.r & 0x80) != 0)
