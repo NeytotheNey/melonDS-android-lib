@@ -1154,6 +1154,12 @@ public:
     // cycles, 0 elsewhere (Mali gains nothing). the same image either way. set before the game runs,
     // read at the renderer's Reset and taken by its next SporkGL programs
     int SporkBatchDraws = -1;
+    // SporkGL: 1 runs a pass after InterpSpans that writes each X span row's x range passing the
+    // bin test, which the fragment shader reads instead of running the test. 0 runs the test per
+    // fragment. -1, the default, is 1 on every GPU (it cut GPU cycles on Adreno and Mali). the
+    // same image either way. set before the game runs, read at the renderer's Reset and taken by
+    // its next SporkGL programs
+    int SporkRowBin = -1;
     // debug only, GPU discovery (docs/plan-gpu-discovery.md, all set before the game runs):
     // OpenGL renderer: 1 logs a GLTIME line once a second with each pass's GPU time from GL timer
     // queries, 2 the same passes timed on the CPU between glFinish calls (much slower, shares only)

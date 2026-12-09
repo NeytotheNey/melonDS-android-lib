@@ -678,6 +678,20 @@ private:
     // the draws always match the programs
     bool SporkBatched = false;
     const char* SporkBatchWhy = "-";
+    // GPU::SporkRowBin as Reset last saw it, and whether the programs were built for it and why,
+    // for the SPORK line: "1:default" (the switch unset), "1:switch" or "0:switch", "0:limit"
+    // (the ranges could pass GL_MAX_TEXTURE_BUFFER_SIZE), "0:fallback" (its pass didn't build),
+    // "-" before the first build. set at the programs' first step, like SporkBatched
+    int SporkRowBinWanted = -1;
+    bool SporkRowBinned = false;
+    const char* SporkRowBinWhy = "-";
+    // its pass, and the ranges it writes, one word per X span: a texture buffer the pass writes on
+    // image unit 2 and the draws read on texture unit 2, sized with the X spans (AllocXSpans). all
+    // three exist only while SporkRowBinned, but SporkRowBinned can stay true without them (after
+    // SporkGL goes off, after FailSpork, and from the programs' first step to MakeSporkTargets), so
+    // every use goes by SporkReady as well
+    GLuint ShaderSporkRowBin {};
+    GLuint SporkRowBinTex {}, SporkRowBinBuffer {};
     // units 0 to 2 keep what the other draws and passes bind there, so a batched draw's textures
     // start at 3. 13 units (3 to 15) don't link on the Adreno 722 ("Sampler location or component
     // exceeds max allowed"); 8 do
@@ -789,6 +803,9 @@ private:
     void SetSporkGeometry(int polygon, const Polygon& poly) noexcept;
     int SetSporkHull(int polygon, const Polygon& poly, const s32 (*positions)[2], s32 ytop, s32 ybot, s32* vertex) noexcept;
     int SporkFallback(const GPU& gpu, u32 totalTileBound) noexcept;
+    void PickSporkRowBin();
+    void DeleteSporkRowBin() noexcept;
+    void RunSporkRowBin(int numSetupIndices) noexcept;
     void DrawSpork(int numPolygons, const Variant* variants, bool wbuffer, const MetaUniform& meta);
     static int SporkKindOf(u32 texture, u8 blendMode, bool highlight) noexcept;
     static bool SporkKindTextured(int kind) noexcept;

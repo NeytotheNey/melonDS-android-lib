@@ -158,6 +158,18 @@ uint SporkTileDepth;
 uint AttrTiles[1];
 #endif
 
+#ifdef SporkRowBin
+// GPU::SporkRowBin: the x range of the row that passes both of the tests below, from the
+// SporkRowBin pass, lo | hi << 16
+layout (binding = 2) uniform highp usamplerBuffer SporkRowBins;
+
+bool BinnedPixel(ivec2 position, uint polygonIdx)
+{
+    uint range = texelFetch(SporkRowBins, Polygons[polygonIdx].FirstXSpan + position.y - Polygons[polygonIdx].YTop).x;
+    uint x = uint(position.x);
+    return x >= (range & 0xFFFFU) && x <= (range >> 16);
+}
+#else
 )" + BinPolygonFunction + R"(
 
 // Compute's binning (BinCombined with computebin 0 or 1): a polygon is visited in a fine tile only if
@@ -172,6 +184,7 @@ bool BinnedPixel(ivec2 position, uint polygonIdx)
     ivec2 fineTileBotRight = fineTileTopLeft + ivec2(TileSize-1, TileSize-1);
     return BinPolygon(polygon, coarseTopLeft, coarseBotRight) && BinPolygon(polygon, fineTileTopLeft, fineTileBotRight);
 }
+#endif
 
 // divide B: the quotient (x*W0 << 8) / den is at most 256, so a float estimate is within 1 of it,
 // and one 64-bit multiply-back decides the correction. a = x*W0, num = (numHi, numLo) = a << 8.
@@ -273,6 +286,68 @@ void main()
     SporkStencil = uvec4(stencil | (prevIsShadowMask ? 0x4U : 0U), 0U, 0U, 0U);
 }
 
+)";
+
+// GPU::SporkRowBin: for each X span, after InterpSpans, the x range of its row where BinnedPixel's
+// two BinPolygon tests pass, lo | hi << 16 (lo > hi for none). a test's y part goes by the tile's
+// rows, so it is the same along the row, and its x part passes from the tile holding minXL to the
+// tile holding maxXR. tile widths are powers of two, so the first x of the one and the last of the
+// other are minXL & -size and maxXR | (size - 1), exact for any int. the app repo's
+// tools/rowbincheck checks this against BinPolygon
+inline const std::string SporkRowBin = PolygonBuffer + XSpanSetupBuffer + R"(
+layout (local_size_x = 32) in;
+
+layout (binding = 0, rgba16ui) uniform readonly highp uimageBuffer SetupIndices;
+layout (binding = 2, r32ui) uniform writeonly highp uimageBuffer SporkRowBins;
+// the render's setup indices: the threads past them, from the dispatch's round up, do nothing
+layout (location = 0) uniform int SporkRowBinCount;
+
+// BinPolygon for the tiles size wide over rows top to bot: the first and last x where it passes.
+// a copy of BinPolygonFunction's y part, so Compute's source stays the same: change both
+ivec2 RowBinRange(Polygon polygon, int top, int bot, int size)
+{
+    if (polygon.YTop > bot || polygon.YBot <= top)
+        return ivec2(1, 0);
+
+    int polygonHeight = polygon.YBot - polygon.YTop;
+    int spanTop = polygon.FirstXSpan + clamp(top - polygon.YTop, 0, max(polygonHeight-1, 0));
+    int spanBot = polygon.FirstXSpan + clamp(bot - polygon.YTop, 0, max(polygonHeight-1, 0));
+
+    int minXL;
+    if (polygon.XMinY >= top && polygon.XMinY <= bot)
+        minXL = polygon.XMin;
+    else
+        minXL = min(XSpanSetups[spanTop].X0, XSpanSetups[spanBot].X0);
+
+    int maxXR;
+    if (polygon.XMaxY >= top && polygon.XMaxY <= bot)
+        maxXR = polygon.XMax;
+    else
+        maxXR = max(XSpanSetups[spanTop].X1, XSpanSetups[spanBot].X1) - 1;
+
+    return ivec2(minXL & -size, maxXR | (size - 1));
+}
+
+void main()
+{
+    int idx = int(gl_GlobalInvocationID.x);
+    if (idx >= SporkRowBinCount)
+        return;
+    Polygon polygon = Polygons[imageLoad(SetupIndices, idx).x];
+    // the row the fragment shader reads this span for
+    int y = polygon.YTop + idx - polygon.FirstXSpan;
+    int coarseTop = (y / CoarseTileH) * CoarseTileH;
+    int fineTop = coarseTop + ((y - coarseTop) / TileSize) * TileSize;
+    ivec2 coarse = RowBinRange(polygon, coarseTop, coarseTop + CoarseTileH - 1, CoarseTileW);
+    ivec2 fine = RowBinRange(polygon, fineTop, fineTop + TileSize - 1, TileSize);
+    int lo = max(coarse.x, fine.x);
+    int hi = min(coarse.y, fine.y);
+    // clamped to the x a pixel can have, 0 to 0xFFFF, or 1 (lo 1, hi 0) when none passes
+    uint range = 1U;
+    if (lo <= hi && hi >= 0 && lo <= 0xFFFF)
+        range = uint(max(lo, 0)) | (uint(min(hi, 0xFFFF)) << 16);
+    imageStore(SporkRowBins, idx, uvec4(range));
+}
 )";
 
 // in place of ResultBuffer in FinalPass, whose ResultValue reads are made texelFetches of these

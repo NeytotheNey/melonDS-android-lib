@@ -56,6 +56,10 @@ void ComputeRenderer::Greg::RunFrame(ComputeRenderer& r, GPU& gpu, int numPolygo
         glDispatchCompute((numSetupIndices + 31) / 32, 1, 1);
         // the fragment shader reads the X spans as storage
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        // computesync and computetimers count it as bin, the pass it stands in for
+        if (r.SporkRowBinned)
+            r.BeginGPUTimer(ComputePass::Bin);
+        r.RunSporkRowBin(numSetupIndices);
     }
 
     // a render without polygons is the clear and the final pass, without Compute's work buffers
@@ -193,7 +197,21 @@ void ComputeRenderer::DeleteSporkObjects() noexcept
     }
     if (SporkCheckBuffer)
         glDeleteBuffers(1, &SporkCheckBuffer);
+    DeleteSporkRowBin();
     SporkFramebuffer = SporkVertexArray = SporkVertexBuffer = SporkIndexBuffer = SporkPolygonTex = SporkVariantBuffer = SporkCheckBuffer = 0;
+}
+
+// GPU::SporkRowBin's pass and ranges. not part of DeleteSporkPrograms, which UnbatchSporkPrograms
+// calls after the pass was built. nothing exists with the path off, so that calls no GL
+void ComputeRenderer::DeleteSporkRowBin() noexcept
+{
+    DeleteProgram(ShaderSporkRowBin);
+    if (SporkRowBinTex)
+    {
+        glDeleteTextures(1, &SporkRowBinTex);
+        glDeleteBuffers(1, &SporkRowBinBuffer);
+    }
+    SporkRowBinTex = SporkRowBinBuffer = 0;
 }
 
 // FinalPass with SporkGL's targets (FinalFromTexturesHead) where it reads ResultValue, the same words
@@ -267,6 +285,9 @@ void ComputeRenderer::CompileSporkStep(int step)
             SporkBatched = IsAdreno;
             SporkBatchWhy = IsAdreno ? "1:gpu" : "0:gpu";
         }
+        PickSporkRowBin();
+        if (SporkFailed)
+            return;
     }
 
     if (step < SporkKind_Count * 2)
@@ -291,6 +312,44 @@ void ComputeRenderer::CompileSporkStep(int step)
     }
 }
 
+// GPU::SporkRowBin at the programs' first step, before any program reads the ranges: whether they
+// do, why (SporkRowBinWhy), and its pass. a texel per X span, at most YSpanIndices.size() (the cap
+// GrowWorkBuffers grows the X spans to), must fit the texture buffer limit, else the per-fragment
+// test stays. a pass that doesn't build keeps that test too, with one Warn line, with the switch
+// unset; with sporkrowbin=1 it is the session fallback
+void ComputeRenderer::PickSporkRowBin()
+{
+    const bool byDefault = SporkRowBinWanted < 0;
+    SporkRowBinned = byDefault || SporkRowBinWanted == 1;
+    SporkRowBinWhy = byDefault ? "1:default" : SporkRowBinned ? "1:switch" : "0:switch";
+    if (SporkRowBinned && (s64)YSpanIndices.size() > (s64)MaxTexBufferSize)
+    {
+        Platform::Log(Platform::LogLevel::Warn, "SporkGL row bins unavailable: %d X spans can pass GL_MAX_TEXTURE_BUFFER_SIZE %d. "
+            "SporkGL bins per fragment\n", (int)YSpanIndices.size(), (int)MaxTexBufferSize);
+        SporkRowBinned = false;
+        SporkRowBinWhy = "0:limit";
+    }
+    // a new batch builds the pass again, and with the path off nothing of it is kept
+    DeleteSporkRowBin();
+    if (!SporkRowBinned)
+        return;
+    const char* defines[] = {"SporkRowBin"};
+    std::string fileName = "shader_", name;
+    std::string source = ShaderPrelude(ComputeRendererShaders::SporkRowBin, defines, 1, false, false, fileName, name)
+        + ComputeRendererShaders::SporkRowBin;
+    if (OpenGL::CompileComputeProgram(ShaderSporkRowBin, source, name, UseShaderCache ? &ShaderBatch : nullptr))
+        return;
+    if (!byDefault)
+    {
+        FailSpork("the row bin program didn't build (the error before this has its log)");
+        return;
+    }
+    Platform::Log(Platform::LogLevel::Warn,
+        "SporkGL row bins unavailable: its pass didn't build (the error before this has its log). SporkGL bins per fragment\n");
+    SporkRowBinned = false;
+    SporkRowBinWhy = "0:fallback";
+}
+
 // the program of step (CompileSporkStep), batched or not by SporkBatched. false if it didn't build
 bool ComputeRenderer::CompileSporkProgram(int step)
 {
@@ -302,11 +361,13 @@ bool ComputeRenderer::CompileSporkProgram(int step)
         {"ShadowMask", nullptr},
     };
     int kind = step / 2, w = step % 2;
-    const char* defines[6] = {"SporkGL", "Rasterise", w ? "WBuffer" : "ZBuffer", kinds[kind][0], kinds[kind][1]};
+    const char* defines[7] = {"SporkGL", "Rasterise", w ? "WBuffer" : "ZBuffer", kinds[kind][0], kinds[kind][1]};
     size_t numDefines = kinds[kind][1] ? 5 : 4;
     // batched draws: the programs have their own source, so the shader cache keeps them apart
     if (SporkBatched)
         defines[numDefines++] = "SporkBatchDraws";
+    if (SporkRowBinned)
+        defines[numDefines++] = "SporkRowBin";
     std::string fileName = "shader_", name;
     std::string fragment = ShaderPrelude(ComputeRendererShaders::SporkFragment, defines, numDefines, true, true, fileName, name)
         + ComputeRendererShaders::SporkFragment;
@@ -427,6 +488,19 @@ bool ComputeRenderer::MakeSporkTargets()
     // for every batch, as ResizeTargets can give RenderPolygonMemory new storage before one
     glBindTexture(GL_TEXTURE_BUFFER, SporkPolygonTex);
     glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, RenderPolygonMemory);
+    // GPU::SporkRowBin's ranges, at the X spans' room; AllocXSpans keeps them at it after this
+    if (SporkRowBinned)
+    {
+        if (!SporkRowBinTex)
+        {
+            glGenTextures(1, &SporkRowBinTex);
+            glGenBuffers(1, &SporkRowBinBuffer);
+        }
+        glBindBuffer(GL_TEXTURE_BUFFER, SporkRowBinBuffer);
+        glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)std::max(XSpanRoom, 1) * 4, nullptr, GL_DYNAMIC_DRAW);
+        glBindTexture(GL_TEXTURE_BUFFER, SporkRowBinTex);
+        glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, SporkRowBinBuffer);
+    }
     glBindTexture(GL_TEXTURE_BUFFER, 0);
     if (glGetError() != GL_NO_ERROR)
     {
@@ -694,6 +768,20 @@ bool ComputeRenderer::SporkKindTextured(int kind) noexcept
     return kind >= SporkKind_UseTextureDecal && kind <= SporkKind_UseTextureHighlight;
 }
 
+// GPU::SporkRowBin: after InterpSpans and its barrier, each X span's range (the SporkRowBin pass),
+// for the draws' texelFetch
+void ComputeRenderer::RunSporkRowBin(int numSetupIndices) noexcept
+{
+    if (!SporkRowBinned)
+        return;
+    glBindImageTexture(0, YSpanIndicesTexture, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16UI);
+    glBindImageTexture(2, SporkRowBinTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32UI);
+    UseProgram(ShaderSporkRowBin);
+    glUniform1i(0, numSetupIndices);
+    glDispatchCompute((numSetupIndices + 31) / 32, 1, 1);
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+}
+
 // the render's draws: the targets start as DepthBlend starts a pixel, then each polygon's triangles
 // are drawn in order, a draw for each run of polygons of one variant (batched: PlanSporkBatches),
 // with the program, texture, sampler and InvTextureSize Rasterise's dispatch of that variant has.
@@ -755,6 +843,11 @@ void ComputeRenderer::DrawSpork(int numPolygons, const Variant* variants, bool w
         glBindBufferBase(GL_UNIFORM_BUFFER, 1, SporkVariantBuffer);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_BUFFER, SporkPolygonTex);
+        if (SporkRowBinned)
+        {
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_BUFFER, SporkRowBinTex);
+        }
 #ifdef MELONADE_DEBUG_TOOLS
         uploadNs = SporkNowNs() - uploadStartNs;
 #endif
@@ -1050,10 +1143,10 @@ void ComputeRenderer::LogSpork() noexcept
     const double renders = std::max(n[SporkWhy_Draw], 1u);
     auto perRender = [renders](s64 ns) { return ns / 1e6 / renders; };
     Platform::Log(Platform::LogLevel::Info, "SPORK mode=%d renders=%u fallback=%u unavailable=%u clearbitmap=%u tiles=%u bin=%u "
-        "check=%u forced=%u draws=%llu rdraws=%.1f batch=%s work=%d allocs=%u allocms=%.1f setupms=%.3f hullms=%.3f upms=%.3f "
+        "check=%u forced=%u draws=%llu rdraws=%.1f batch=%s rowbin=%s work=%d allocs=%u allocms=%.1f setupms=%.3f hullms=%.3f upms=%.3f "
         "drawms=%.3f pacems=%.3f capms=%.3f renderms=%.3f rverts=%.0f\n", SporkWanted, n[SporkWhy_Draw], fallback,
         n[SporkWhy_Unavailable], n[SporkWhy_ClearBitmap], n[SporkWhy_Tiles], n[SporkWhy_Bin], n[SporkWhy_Check], n[SporkWhy_Forced],
-        (unsigned long long)SporkLog.Draws, SporkLog.Draws / renders, SporkBatchWhy, ComputeWorkAlloc ? 1 : 0, SporkLog.Allocs,
+        (unsigned long long)SporkLog.Draws, SporkLog.Draws / renders, SporkBatchWhy, SporkRowBinWhy, ComputeWorkAlloc ? 1 : 0, SporkLog.Allocs,
         SporkLog.AllocMs, perRender(SporkLog.SetupNs), perRender(SporkLog.HullNs), perRender(SporkLog.UploadNs),
         perRender(SporkLog.DrawNs), perRender(SporkLog.PaceNs), perRender(SporkLog.CaptureNs), perRender(SporkLog.RenderNs),
         SporkLog.Vertices / renders);
@@ -1079,6 +1172,8 @@ void ComputeRenderer::LogSporkMemory(const char* why, double allocMs) noexcept
     // three RG32UI targets and an R32UI one
     const u64 targets = (u64)ScreenWidth * ScreenHeight * (3 * 8 + 4);
     const u64 vertices = sizeof(SporkVertices) + sizeof(SporkIndices);
+    // GPU::SporkRowBin's ranges, a word for each span of the X spans' room (4 bytes without one)
+    const u64 rowBins = SporkRowBinBuffer ? (u64)std::max(XSpanRoom, 1) * 4 : 0;
     const ComputeWorkSizes work = ComputeWorkBytes();
     const int startTiles = TilesPerLine * TileLines * 6;
     int room = RememberedWorkTiles > startTiles ? std::min(RememberedWorkTiles, MaxWorkTiles) : startTiles;
@@ -1087,9 +1182,9 @@ void ComputeRenderer::LogSporkMemory(const char* why, double allocMs) noexcept
     const u64 tiles = (u64)TileLayerBytes(room) * TileLayers;
     const u64 compute = (u64)(work.FinalTile + work.BinResult + work.WorkDesc) + tiles;
     Platform::Log(Platform::LogLevel::Info, "SPORKMEM why=%s mode=%d ms=%.1f scale=%d screen=%dx%d spork=%llu targets=%llu "
-        "vertices=%llu compute=%llu final=%llu bin=%llu workdesc=%llu tiles=%llu worktiles=%d layers=%d allocated=%d\n",
-        why, SporkWanted, allocMs, ScaleFactor, ScreenWidth, ScreenHeight, (unsigned long long)(targets + vertices),
-        (unsigned long long)targets, (unsigned long long)vertices, (unsigned long long)compute, (unsigned long long)work.FinalTile,
+        "vertices=%llu rowbins=%llu compute=%llu final=%llu bin=%llu workdesc=%llu tiles=%llu worktiles=%d layers=%d allocated=%d\n",
+        why, SporkWanted, allocMs, ScaleFactor, ScreenWidth, ScreenHeight, (unsigned long long)(targets + vertices + rowBins),
+        (unsigned long long)targets, (unsigned long long)vertices, (unsigned long long)rowBins, (unsigned long long)compute, (unsigned long long)work.FinalTile,
         (unsigned long long)work.BinResult, (unsigned long long)work.WorkDesc, (unsigned long long)tiles, room, TileLayers,
         ComputeWorkAlloc ? 1 : 0);
 }
