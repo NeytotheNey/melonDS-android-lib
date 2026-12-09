@@ -668,6 +668,19 @@ private:
     // (SporkGL reads the X spans), from New
     bool HasFramebufferFetch = false;
     GLint MaxFragmentSSBOs = 0;
+    // GL_RENDERER names an Adreno GPU, from New: GPU::SporkBatchDraws -1 batches the draws there
+    bool IsAdreno = false;
+    // GPU::SporkBatchDraws as Reset last saw it
+    int SporkBatchDrawsWanted = -1;
+    // whether the programs were built for batched draws, and why, for the SPORK line: "1:gpu" or
+    // "0:gpu" (by IsAdreno), "1:switch" or "0:switch". set at the programs' first step, so the draws
+    // always match the programs
+    bool SporkBatched = false;
+    const char* SporkBatchWhy = "0:gpu";
+    // units 0 to 2 keep what the other draws and passes bind there, so a batched draw's textures
+    // start at 3. 13 units (3 to 15) fail to link on the Adreno 722 ("Sampler location or
+    // component exceeds max allowed"), likely as its framebuffer fetch takes 4 of its 16; 8 link there
+    static constexpr int SporkFirstBatchUnit = 3, SporkMaxBatchUnits = 8;
     // a program for each Rasterise program, by kind and Z or W buffer, with its ColorDither
     // location, looked up: Adreno's fetch takes uniform locations of its own, which explicit ones
     // can collide with
@@ -705,6 +718,12 @@ private:
     s32 SporkVertices[PolygonRAMSize * SporkMaxVertices * 3];
     u16 SporkIndices[PolygonRAMSize * SporkMaxIndices];
     u32 SporkFirstIndex[PolygonRAMSize + 1];
+    // where each polygon's corners start in SporkVertices, and after the last polygon the count
+    u32 SporkFirstVertex[PolygonRAMSize + 1];
+    // batched draws: each draw's first polygon, and after the last draw the polygon count, and each
+    // polygon's texture unit in its draw (PlanSporkBatches)
+    u16 SporkDrawFirst[PolygonRAMSize + 1];
+    u8 SporkUnit[PolygonRAMSize];
     u32 SporkVertexCount = 0, SporkIndexCount = 0;
     // the setup loop's scaled positions of each polygon, which SetSporkGeometry reads after it
     s32 SporkPositions[PolygonRAMSize][10][2];
@@ -768,6 +787,10 @@ private:
     int SetSporkHull(int polygon, const Polygon& poly, const s32 (*positions)[2], s32 ytop, s32 ybot, s32* vertex) noexcept;
     int SporkFallback(const GPU& gpu, u32 totalTileBound) noexcept;
     void DrawSpork(int numPolygons, const Variant* variants, bool wbuffer, const MetaUniform& meta);
+    static int SporkKindOf(u32 texture, u8 blendMode, bool highlight) noexcept;
+    static bool SporkKindTextured(int kind) noexcept;
+    int PlanSporkBatches(int numPolygons, const Variant* variants, bool highlight) noexcept;
+    void DrawSporkBatches(int numDraws, const Variant* variants, bool wbuffer, bool highlight);
     void BindSporkTextures() noexcept;
     void CheckSpork(u32 dispCnt, u32 frame);
     void LogSpork() noexcept;

@@ -1529,7 +1529,11 @@ inline const std::string RasterisePixelBody{R"(
 
 #ifdef SporkTextureLod
             // SporkGL: a fragment shader has no derivatives here. one level and NEAREST: the same texel
+#ifdef SporkBatchDraws
+            uvec4 texcolor = SporkTexel(vec3(uvf, polygon.TextureLayer));
+#else
             uvec4 texcolor = textureLod(CurrentTexture, vec3(uvf, polygon.TextureLayer), 0.0);
+#endif
 #else
             uvec4 texcolor = texture(CurrentTexture, vec3(uvf, polygon.TextureLayer));
 #endif

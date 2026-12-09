@@ -490,6 +490,7 @@ std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
         Platform::Log(Platform::LogLevel::Info, "COMPGL vendor=\"%s\" renderer=\"%s\" version=\"%s\" glsl=\"%s\" maxtexbuffer=%d "
             "fetch=%d maxfragssbo=%d\n", vendor ? vendor : "?", renderer ? renderer : "?", version ? version : "?", glsl ? glsl : "?",
             maxTexBuffer, result->HasFramebufferFetch ? 1 : 0, result->MaxFragmentSSBOs);
+        result->IsAdreno = renderer && strstr(renderer, "Adreno");
     }
 
     //glDebugMessageCallback(blah, NULL);
@@ -690,6 +691,7 @@ void ComputeRenderer::Reset(GPU& gpu)
     // set before the first compile, which comes before the first RenderFrame
     UseShaderCache = gpu.ShaderCache;
     PreciseZWanted = gpu.PreciseDepth;
+    SporkBatchDrawsWanted = gpu.SporkBatchDraws;
     UpdateSporkMode(gpu);
     // and before the targets' first setup (SetRenderSettings), which starts the rooms. without
     // ComputeGrow the rooms are the most at the first frame, so there's nothing to remember.
@@ -3370,6 +3372,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         for (int i = 0; i < numPolygons; i++)
             SetSporkGeometry(i, *gpu.GPU3D.RenderPolygonRAM[i]);
         SporkFirstIndex[numPolygons] = SporkIndexCount;
+        SporkFirstVertex[numPolygons] = SporkVertexCount;
 #ifdef MELONADE_DEBUG_TOOLS
         hullNs = SteadyNowNs() - hullStart;
 #endif
