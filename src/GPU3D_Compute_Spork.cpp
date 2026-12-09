@@ -315,13 +315,13 @@ void ComputeRenderer::CompileSporkStep(int step)
 // GPU::SporkRowBin at the programs' first step, before any program reads the ranges: whether they
 // do, why (SporkRowBinWhy), and its pass. a texel per X span, at most YSpanIndices.size() (the cap
 // GrowWorkBuffers grows the X spans to), must fit the texture buffer limit, else the per-fragment
-// test stays. a pass that doesn't build keeps that test too, with one Warn line, when the GPU picked
-// the path; with sporkrowbin=1 it is the session fallback
+// test stays. a pass that doesn't build keeps that test too, with one Warn line, with the switch
+// unset; with sporkrowbin=1 it is the session fallback
 void ComputeRenderer::PickSporkRowBin()
 {
-    const bool byGpu = SporkRowBinWanted < 0;
-    SporkRowBinned = byGpu ? IsAdreno : SporkRowBinWanted == 1;
-    SporkRowBinWhy = SporkRowBinned ? (byGpu ? "1:gpu" : "1:switch") : (byGpu ? "0:gpu" : "0:switch");
+    const bool byDefault = SporkRowBinWanted < 0;
+    SporkRowBinned = byDefault || SporkRowBinWanted == 1;
+    SporkRowBinWhy = byDefault ? "1:default" : SporkRowBinned ? "1:switch" : "0:switch";
     if (SporkRowBinned && (s64)YSpanIndices.size() > (s64)MaxTexBufferSize)
     {
         Platform::Log(Platform::LogLevel::Warn, "SporkGL row bins unavailable: %d X spans can pass GL_MAX_TEXTURE_BUFFER_SIZE %d. "
@@ -339,7 +339,7 @@ void ComputeRenderer::PickSporkRowBin()
         + ComputeRendererShaders::SporkRowBin;
     if (OpenGL::CompileComputeProgram(ShaderSporkRowBin, source, name, UseShaderCache ? &ShaderBatch : nullptr))
         return;
-    if (!byGpu)
+    if (!byDefault)
     {
         FailSpork("the row bin program didn't build (the error before this has its log)");
         return;

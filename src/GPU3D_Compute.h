@@ -679,7 +679,7 @@ private:
     bool SporkBatched = false;
     const char* SporkBatchWhy = "-";
     // GPU::SporkRowBin as Reset last saw it, and whether the programs were built for it and why,
-    // for the SPORK line: "1:gpu" or "0:gpu" (by IsAdreno), "1:switch" or "0:switch", "0:limit"
+    // for the SPORK line: "1:default" (the switch unset), "1:switch" or "0:switch", "0:limit"
     // (the ranges could pass GL_MAX_TEXTURE_BUFFER_SIZE), "0:fallback" (its pass didn't build),
     // "-" before the first build. set at the programs' first step, like SporkBatched
     int SporkRowBinWanted = -1;
