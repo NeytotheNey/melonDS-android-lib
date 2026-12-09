@@ -687,7 +687,9 @@ private:
     const char* SporkRowBinWhy = "-";
     // its pass, and the ranges it writes, one word per X span: a texture buffer the pass writes on
     // image unit 2 and the draws read on texture unit 2, sized with the X spans (AllocXSpans). all
-    // three exist only while SporkRowBinned
+    // three exist only while SporkRowBinned, but SporkRowBinned can stay true without them (after
+    // SporkGL goes off, after FailSpork, and from the programs' first step to MakeSporkTargets), so
+    // every use goes by SporkReady as well
     GLuint ShaderSporkRowBin {};
     GLuint SporkRowBinTex {}, SporkRowBinBuffer {};
     // units 0 to 2 keep what the other draws and passes bind there, so a batched draw's textures
