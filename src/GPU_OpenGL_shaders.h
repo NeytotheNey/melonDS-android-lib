@@ -3487,6 +3487,8 @@ uniform uint u3DScale;
 uniform int uWideOffset;
 // the target's rows above DS line 0 (GLCompositor::RowsAbove)
 uniform int uWideTop;
+// GLCompositor::RunWideField drew the carried wings this frame
+uniform int uWideField;
 #endif
 uniform int uHiresCap;
 
@@ -3557,8 +3559,12 @@ void main()
         // a wing or margin pixel: only the 3D goes there, on the lines that show it (WingPixel). a
         // wing whose row carries the screen's edge (bit 19 left, bit 20 right, GLCompositor::RunWideField)
         // shows that 2D instead; the margin rows keep the 3D
-        bool carried = fTexcoord.y >= 0.0 && fTexcoord.y < 192.0
+#ifdef WIDE
+        bool carried = uWideField != 0 && fTexcoord.y >= 0.0 && fTexcoord.y < 192.0
                        && (mbright.b & (fTexcoord.x < 0.0 ? 0x08 : 0x10)) != 0;
+#else
+        bool carried = false;
+#endif
         if (!carried && (mbright.b & 0x20) == 0 && (mbright.b & 0x4) != 0)
             depth = Depth3D(fTexcoord.x + _3dxpos, row3D);
     }

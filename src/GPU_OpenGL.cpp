@@ -1149,11 +1149,21 @@ void GLCompositor::RunWideField(const GPU& gpu, int backbuf) noexcept
         }
     }
     const bool check = (gpu.WideField & 4) != 0;
+    WideField.Ran = (left || right) && PrepareWideField(backbuf);
+    if (WideField.Ran)
+        DrawWideField(backbuf, left != 0, right != 0);
     if (check)
-        LogWideField(left, right);
-    if ((!left && !right) || !PrepareWideField())
-        return;
+    {
+        if (WideField.Ran)
+            CheckWideField(backbuf);
+        LogWideField(WideField.Ran ? left : 0, WideField.Ran ? right : 0);
+    }
+}
 
+// RunWideField's draw: the output's edge columns into EdgesTex, then from there into the flagged rows' wings
+void GLCompositor::DrawWideField(int backbuf, bool left, bool right) noexcept
+{
+    WideFieldState& wf = WideField;
     BeginGPUTimer(ComputePass::CompWings);
     const int x0 = WingLeft() * Scale, x1 = x0 + 256 * Scale;
     glBindFramebuffer(GL_READ_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
@@ -1192,14 +1202,12 @@ void GLCompositor::RunWideField(const GPU& gpu, int backbuf) noexcept
         glDisable(GL_SCISSOR_TEST);
     glActiveTexture(GL_TEXTURE1);
     BeginGPUTimer(ComputePass::CompExtra);
-
-    if (check)
-        CheckWideField(backbuf);
 }
 
 // RunWideField's program, and its edges target at the output's size. false while either can't be
-// made: that's logged once and the pass stays off
-bool GLCompositor::PrepareWideField() noexcept
+// made: that's logged once and the pass stays off. leaves the output bound for drawing and unit 1
+// active, as RenderFrame has them
+bool GLCompositor::PrepareWideField(int backbuf) noexcept
 {
     WideFieldState& wf = WideField;
     if (wf.Failed)
@@ -1236,7 +1244,8 @@ bool GLCompositor::PrepareWideField() noexcept
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, wf.EdgesFB);
     glFramebufferTexture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, wf.EdgesTex, 0);
     const bool complete = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
+    glActiveTexture(GL_TEXTURE1);
     if (!complete)
     {
         Log(LogLevel::Error, "WIDEFIELD: the edges target is incomplete, the field edge carry stays off\n");
@@ -1882,6 +1891,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 
     // over the finished middle, the shadow's 2D included, before the held wings are copied. wingHold
     // is the wide view with this frame's lines, which have filled CtrlWords
+    WideField.Ran = false;
     if (wingHold)
         RunWideField(gpu, backbuf);
 
@@ -3832,6 +3842,7 @@ bool GLCompositor::BuildDepthProgram(bool wide) noexcept
     program.WideOffsetLoc = glGetUniformLocation(program.Program, "uWideOffset");
     program.WideShiftLoc = glGetUniformLocation(program.Program, "uWideShiftX");
     program.WideTopLoc = glGetUniformLocation(program.Program, "uWideTop");
+    program.WideFieldLoc = glGetUniformLocation(program.Program, "uWideField");
     glUseProgram(program.Program);
     glUniform1i(glGetUniformLocation(program.Program, "ScreenTex"), 0);
     glUniform1i(glGetUniformLocation(program.Program, "_3DTex"), 1);
@@ -3893,6 +3904,7 @@ bool GLCompositor::RenderDepth(Renderer3D& renderer, int backbuf, bool hiresDisp
             glUniform1i(program.WideOffsetLoc, WingLeft());
             glUniform1i(program.WideShiftLoc, ShiftX);
             glUniform1i(program.WideTopLoc, RowsAbove());
+            glUniform1i(program.WideFieldLoc, WideField.Ran);
         }
         glBindBuffer(GL_ARRAY_BUFFER, CompVertexBufferID);
         glBindVertexArray(CompVertexArrayID);

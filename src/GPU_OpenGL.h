@@ -214,6 +214,8 @@ private:
         GLint ScaleLoc = -1, WingLeftLoc = -1, TopLoc = -1, SecondLoc = -1, RowsLoc = -1, EdgesLoc = -1;
         int EdgesW = 0, EdgesH = 0;
         bool Failed = false;
+        // whether the pass drew this frame's wings, for the depth pass (kCompositorDepthFS)
+        bool Ran = false;
         std::array<u32, 24> Rows {};
         std::vector<u8> Readback;
         u32 Frames = 0, CarriedFrames = 0, LeftRows = 0, RightRows = 0, Checks = 0, Mismatches = 0;
@@ -221,7 +223,8 @@ private:
     WideFieldState WideField {};
     static constexpr int WideFieldUnit = 14;
     void RunWideField(const GPU& gpu, int backbuf) noexcept;
-    bool PrepareWideField() noexcept;
+    bool PrepareWideField(int backbuf) noexcept;
+    void DrawWideField(int backbuf, bool left, bool right) noexcept;
     void CheckWideField(int backbuf) noexcept;
     void LogWideField(u32 left, u32 right) noexcept;
     void FreeWideField() noexcept;
@@ -234,6 +237,7 @@ private:
     {
         GLuint Program = 0;
         GLint ScaleLoc = -1, HiresCapLoc = -1, WideRatioLoc = -1, WideOffsetLoc = -1, WideShiftLoc = -1, WideTopLoc = -1;
+        GLint WideFieldLoc = -1;
     };
     struct DepthOutState
     {
