@@ -673,13 +673,14 @@ private:
     // GPU::SporkBatchDraws as Reset last saw it
     int SporkBatchDrawsWanted = -1;
     // whether the programs were built for batched draws, and why, for the SPORK line: "1:gpu" or
-    // "0:gpu" (by IsAdreno), "1:switch" or "0:switch". set at the programs' first step, so the draws
-    // always match the programs
+    // "0:gpu" (by IsAdreno), "1:switch" or "0:switch", "0:fallback" (the batched programs didn't
+    // build), "-" before the first build. set while the programs are built, before SporkReady, so
+    // the draws always match the programs
     bool SporkBatched = false;
-    const char* SporkBatchWhy = "0:gpu";
+    const char* SporkBatchWhy = "-";
     // units 0 to 2 keep what the other draws and passes bind there, so a batched draw's textures
-    // start at 3. 13 units (3 to 15) fail to link on the Adreno 722 ("Sampler location or
-    // component exceeds max allowed"), likely as its framebuffer fetch takes 4 of its 16; 8 link there
+    // start at 3. 13 units (3 to 15) don't link on the Adreno 722 ("Sampler location or component
+    // exceeds max allowed"); 8 do
     static constexpr int SporkFirstBatchUnit = 3, SporkMaxBatchUnits = 8;
     // a program for each Rasterise program, by kind and Z or W buffer, with its ColorDither
     // location, looked up: Adreno's fetch takes uniform locations of its own, which explicit ones
@@ -778,6 +779,8 @@ private:
     [[nodiscard]] int ShaderStepCount() const noexcept { return 33 + (SporkBatch ? SporkSteps : 0); }
     void UpdateSporkMode(const GPU& gpu) noexcept;
     void CompileSporkStep(int step);
+    bool CompileSporkProgram(int step);
+    bool UnbatchSporkPrograms(int step);
     bool CompileSporkFinal(int variant);
     bool MakeSporkTargets();
     void FailSpork(const char* why);

@@ -39,8 +39,9 @@ namespace ComputeRendererShaders
     ResultValue
 */
 
-// a triangle's corner: x and y in pixels, and the polygon's index. ScreenWidth, ScreenHeight and
-// MaxVariants are defines put before it. it reads the polygon's words and hands the fragment shader
+// a triangle's corner: x and y in pixels, and in z the polygon's index (bits 0 to 15), in batched
+// programs with its texture unit above bit 15. ScreenWidth, ScreenHeight and MaxVariants are
+// defines put before it. it reads the polygon's words and hands the fragment shader
 // the fields it uses as flat varyings, so the fragment shader reads no polygon buffer (and a vertex
 // shader no storage block, which Mali doesn't allow)
 inline const char* const SporkVertex = R"(

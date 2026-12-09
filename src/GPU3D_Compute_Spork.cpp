@@ -236,7 +236,8 @@ static bool MakeFinalFromTextures(std::string& out)
 
 // one of SporkGL's batch steps (ShaderCompileStep, after Compute's 33): a program for each
 // Rasterise program, by kind and Z or W buffer, then the 8 final pass variants. the last step makes
-// the targets. a failure is the session fallback, and the steps left do nothing
+// the targets. a failure is the session fallback, and the steps left do nothing (a batched program's
+// can first fall back to per-variant programs, UnbatchSporkPrograms)
 void ComputeRenderer::CompileSporkStep(int step)
 {
     if (SporkFailed)
@@ -268,40 +269,13 @@ void ComputeRenderer::CompileSporkStep(int step)
         }
     }
 
-    OpenGL::ShaderCacheStats* cache = UseShaderCache ? &ShaderBatch : nullptr;
     if (step < SporkKind_Count * 2)
     {
-        // the Rasterise programs' defines (CompileShaderStep 5 to 20), in SporkKind order
-        static const char* const kinds[SporkKind_Count][2] =
-        {
-            {"NoTexture", nullptr}, {"NoTexture", "Toon"}, {"NoTexture", "Highlight"},
-            {"UseTexture", "Decal"}, {"UseTexture", "Modulate"}, {"UseTexture", "Toon"}, {"UseTexture", "Highlight"},
-            {"ShadowMask", nullptr},
-        };
-        int kind = step / 2, w = step % 2;
-        const char* defines[6] = {"SporkGL", "Rasterise", w ? "WBuffer" : "ZBuffer", kinds[kind][0], kinds[kind][1]};
-        size_t numDefines = kinds[kind][1] ? 5 : 4;
-        // batched draws: the programs have their own source, so the shader cache keeps them apart
-        if (SporkBatched)
-            defines[numDefines++] = "SporkBatchDraws";
-        std::string fileName = "shader_", name;
-        std::string fragment = ShaderPrelude(ComputeRendererShaders::SporkFragment, defines, numDefines, true, true, fileName, name)
-            + ComputeRendererShaders::SporkFragment;
-        // GPU::SporkGL 4: the first program fails to build, which tests the session fallback
-        if (SporkWanted == 4 && step == 0)
-            fragment += "\n#error sporkgl=4 makes this program fail on purpose\n";
-        std::string vertex = "#version 320 es\nprecision highp float;\nprecision highp int;\n#define ScreenWidth "
-            + std::to_string(ScreenWidth) + "\n#define ScreenHeight " + std::to_string(ScreenHeight) + "\n#define MaxVariants "
-            + std::to_string(MaxVariants) + "\n" + (SporkBatched ? "#define SporkBatchDraws\n" : "")
-            + ComputeRendererShaders::SporkVertex;
-        if (!OpenGL::CompileVertexFragmentProgram(ShaderSpork[kind][w], vertex, fragment, name, {}, {}, cache))
+        if (!CompileSporkProgram(step) && !UnbatchSporkPrograms(step))
         {
             FailSpork("a program didn't build (the error before this has its log)");
             return;
         }
-        // -1 in a program without the uniform, which glUniform leaves alone
-        SporkColorDitherLoc[kind][w] = glGetUniformLocation(ShaderSpork[kind][w], "ColorDither");
-        SporkColorDitherSet[kind][w] = -1;
     }
     else if (!CompileSporkFinal(step - SporkKind_Count * 2))
         return;
@@ -315,6 +289,62 @@ void ComputeRenderer::CompileSporkStep(int step)
             SporkMemPending = true;
         }
     }
+}
+
+// the program of step (CompileSporkStep), batched or not by SporkBatched. false if it didn't build
+bool ComputeRenderer::CompileSporkProgram(int step)
+{
+    // the Rasterise programs' defines (CompileShaderStep 5 to 20), in SporkKind order
+    static const char* const kinds[SporkKind_Count][2] =
+    {
+        {"NoTexture", nullptr}, {"NoTexture", "Toon"}, {"NoTexture", "Highlight"},
+        {"UseTexture", "Decal"}, {"UseTexture", "Modulate"}, {"UseTexture", "Toon"}, {"UseTexture", "Highlight"},
+        {"ShadowMask", nullptr},
+    };
+    int kind = step / 2, w = step % 2;
+    const char* defines[6] = {"SporkGL", "Rasterise", w ? "WBuffer" : "ZBuffer", kinds[kind][0], kinds[kind][1]};
+    size_t numDefines = kinds[kind][1] ? 5 : 4;
+    // batched draws: the programs have their own source, so the shader cache keeps them apart
+    if (SporkBatched)
+        defines[numDefines++] = "SporkBatchDraws";
+    std::string fileName = "shader_", name;
+    std::string fragment = ShaderPrelude(ComputeRendererShaders::SporkFragment, defines, numDefines, true, true, fileName, name)
+        + ComputeRendererShaders::SporkFragment;
+    // GPU::SporkGL 4: the first program fails to build, which tests the session fallback
+    if (SporkWanted == 4 && step == 0)
+        fragment += "\n#error sporkgl=4 makes this program fail on purpose\n";
+    std::string vertex = "#version 320 es\nprecision highp float;\nprecision highp int;\n#define ScreenWidth "
+        + std::to_string(ScreenWidth) + "\n#define ScreenHeight " + std::to_string(ScreenHeight) + "\n#define MaxVariants "
+        + std::to_string(MaxVariants) + "\n" + (SporkBatched ? "#define SporkBatchDraws\n" : "")
+        + ComputeRendererShaders::SporkVertex;
+    OpenGL::ShaderCacheStats* cache = UseShaderCache ? &ShaderBatch : nullptr;
+    if (!OpenGL::CompileVertexFragmentProgram(ShaderSpork[kind][w], vertex, fragment, name, {}, {}, cache))
+        return false;
+    // -1 in a program without the uniform, which glUniform leaves alone
+    SporkColorDitherLoc[kind][w] = glGetUniformLocation(ShaderSpork[kind][w], "ColorDither");
+    SporkColorDitherSet[kind][w] = -1;
+    return true;
+}
+
+// a batched program of step didn't build: with batching picked by the GPU (GPU::SporkBatchDraws -1),
+// one Warn line (release builds too), and the programs of steps 0 to step are built per variant
+// again, so SporkGL still draws. false when the switch forced batching (an A/B then doesn't measure
+// the other path) or a per-variant program didn't build either
+bool ComputeRenderer::UnbatchSporkPrograms(int step)
+{
+    if (!SporkBatched || SporkBatchDrawsWanted >= 0)
+        return false;
+    Platform::Log(Platform::LogLevel::Warn,
+        "SporkGL batched draws unavailable: a batched program didn't build (the error before this has its log). SporkGL draws per variant\n");
+    DeleteSporkPrograms();
+    SporkBatched = false;
+    SporkBatchWhy = "0:fallback";
+    for (int s = 0; s <= step; s++)
+    {
+        if (!CompileSporkProgram(s))
+            return false;
+    }
+    return true;
 }
 
 // the final pass variant (ShaderFinalPass's order: bit 2 anti-aliasing, bit 1 fog, bit 0 edge
@@ -834,8 +864,12 @@ int ComputeRenderer::PlanSporkBatches(int numPolygons, const Variant* variants, 
             }
         }
         SporkUnit[p] = (u8)unit;
-        for (u32 k = SporkFirstVertex[p]; k < SporkFirstVertex[p + 1]; k++)
-            SporkVertices[k * 3 + 2] = p | (unit << 16);
+        // unit 0's z is the polygon's index already: SetSporkGeometry writes it at every render
+        if (unit != 0)
+        {
+            for (u32 k = SporkFirstVertex[p]; k < SporkFirstVertex[p + 1]; k++)
+                SporkVertices[k * 3 + 2] = p | (unit << 16);
+        }
     }
     SporkDrawFirst[numDraws] = (u16)numPolygons;
     return numDraws;
