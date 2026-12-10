@@ -38,10 +38,12 @@ namespace melonDS
 // counters (GPU::SceneStats 2). nothing while their switches are off, and nothing in release builds
 #ifdef MELONADE_DEBUG_TOOLS
 #define GL_TIMER(pass) do { if (Timers) Timers->Begin(GLPass::pass); } while (0)
+#define GL_TIMER_END() do { if (Timers) Timers->End(); } while (0)
 #define FRAG_PASS(pass) do { if (FragCounter) SetFragPass(GLFragCounter::Frag_##pass); } while (0)
 #define TRANS_SKIPPED(field) do { if (TransStats) TransStats->Sec.field++; } while (0)
 #else
 #define GL_TIMER(pass) do {} while (0)
+#define GL_TIMER_END() do {} while (0)
 #define FRAG_PASS(pass) do {} while (0)
 #define TRANS_SKIPPED(field) do {} while (0)
 #endif
@@ -795,7 +797,7 @@ std::unique_ptr<GLRenderer> GLRenderer::New() noexcept
     glGenBuffers(1, &result->ShaderConfigUBO);
     glBindBuffer(GL_UNIFORM_BUFFER, result->ShaderConfigUBO);
     static_assert((sizeof(ShaderConfig) & 15) == 0);
-    glBufferData(GL_UNIFORM_BUFFER, sizeof(ShaderConfig), &result->ShaderConfig, GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(ShaderConfig), &result->ShaderConfig, GL_STREAM_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, result->ShaderConfigUBO);
 
 
@@ -4729,9 +4731,16 @@ void GLRenderer::RenderFrame(GPU& gpu)
     ShaderConfig.uFogShift = gpu.GPU3D.RenderFogShift;
 
     glBindBuffer(GL_UNIFORM_BUFFER, ShaderConfigUBO);
-    void* unibuf = glMapBufferRange(GL_UNIFORM_BUFFER, 0, sizeof(ShaderConfig), GL_MAP_WRITE_BIT);
-    if (unibuf) memcpy(unibuf, &ShaderConfig, sizeof(ShaderConfig));
-    glUnmapBuffer(GL_UNIFORM_BUFFER);
+    GLbitfield mapFlags = GL_MAP_WRITE_BIT | (gpu.GLBufOrphan ? GL_MAP_INVALIDATE_BUFFER_BIT : 0);
+    void* unibuf = glMapBufferRange(GL_UNIFORM_BUFFER, 0, sizeof(ShaderConfig), mapFlags);
+    bool ok = false;
+    if (unibuf)
+    {
+        memcpy(unibuf, &ShaderConfig, sizeof(ShaderConfig));
+        ok = glUnmapBuffer(GL_UNIFORM_BUFFER) != GL_FALSE;
+    }
+    if (!ok)
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(ShaderConfig), &ShaderConfig);
 
     // the fog pass and the compositor rebind units 0 and 1 every frame,
     // so the render and clear-bitmap shaders need these bound again here
@@ -4912,10 +4921,10 @@ void GLRenderer::RenderFrame(GPU& gpu)
             glDrawArrays(GL_TRIANGLES, 0, 2*3);
         }
     }
+    GL_TIMER_END();
 
     if (gpu.GPU3D.RenderNumPolygons)
     {
-        GL_TIMER(Upload);
         // render shit here
         int npolys = 0;
         int firsttrans = -1;
@@ -4979,6 +4988,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
         TagCamera = DepthWanted && gpu.GPU3D.RenderCamera.Valid ? gpu.GPU3D.RenderCamera.Index : GPU3D::NoSceneCamera;
         BuildPolygons(&PolygonList[0], npolys);
         BuildSunShadows(gpu, npolys);
+        GL_TIMER(Upload);
         glBindBuffer(GL_ARRAY_BUFFER, VertexBufferID);
         glBufferSubData(GL_ARRAY_BUFFER, 0, NumVertices*7*4, VertexBuffer);
         if (EdgeMark != 0)
@@ -5016,6 +5026,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
         // bind to access the index buffer
         glBindVertexArray(VertexArrayID);
         glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, NumIndices * 2, IndexBuffer);
+        GL_TIMER_END();
 
         // VRAMFlat_Texture is what TexMem was just brought up to date from
         bool classify = (GLTransSkip & 2) != 0;

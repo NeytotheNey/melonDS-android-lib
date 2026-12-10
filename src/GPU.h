@@ -913,6 +913,10 @@ public:
     // frame, so each frame scans afresh. any nonzero value turns step 1 on (2 acts as 3). only
     // changed by a debug switch
     int GLNoDiscard = 3;
+    // OpenGL renderer: orphan ShaderConfigUBO with GL_MAP_INVALIDATE_BUFFER_BIT before mapping
+    // each frame, so drivers don't stall waiting for the previous frame's draws to finish reading
+    // it. 1 on by default, 0 for A/Bs (old GL_MAP_WRITE_BIT map)
+    int GLBufOrphan = 1;
     // OpenGL renderer, floor seams (docs/plan-gl-floor-seams.md), a sum of bits. GL only fills pixels
     // whose center is inside a polygon, where the DS fills each span from the left edge's pixel to the
     // right edge's inclusive, so where a T-junction's vertex is rounded off its neighbor's edge
