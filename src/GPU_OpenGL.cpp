@@ -1137,12 +1137,11 @@ void GLCompositor::CopyHeldWings(int backbuf) noexcept
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
 }
 
-// GPU::SetWideWeather: the frame's weather layer, from unit A's buffer, which is the top screen's
-// while the screens are swapped (POWCNT1 bit 15, GPU::ScreenSwap, latched at the frame start), as
-// GPU::AssignFramebuffers gives them out. the frontend sets it between frames, so it's this frame's
+// GPU::SetWideWeather: the frame's weather layer, from the top screen's buffer, where unit A stayed
+// all frame whenever GPU::WideWeatherFrame is still set at the Blit
 bool GLCompositor::PrepareWideWeather(const GPU& gpu, int backbuf) noexcept
 {
-    if (!gpu.WideWeatherOn)
+    if (!gpu.WideWeatherFrame)
         return false;
 
     glActiveTexture(GL_TEXTURE0 + WideWeatherUnit);
@@ -1159,7 +1158,7 @@ bool GLCompositor::PrepareWideWeather(const GPU& gpu, int backbuf) noexcept
     else
         glBindTexture(GL_TEXTURE_2D, WideWeatherTex);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 192, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE,
-                    &gpu.Framebuffer[backbuf][gpu.ScreenSwap ? 0 : 1][GPU2D::AccelWeatherStart]);
+                    &gpu.Framebuffer[backbuf][0][GPU2D::AccelWeatherStart]);
     glActiveTexture(GL_TEXTURE0);
     return true;
 }

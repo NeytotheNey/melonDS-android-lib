@@ -514,11 +514,13 @@ u16 SoftRenderer::TextBGPixel(u32 line, u32 bgnum, u32 x) const
 
 // GPU::SetWideWeather: the weather layer's row for this line (GPU2D::AccelWeatherStart), from OBJLine[2],
 // which the sprite pass filled with the sprites in OAM slots WeatherFirstSlot-WeatherLastSlot alone:
-// each pixel where one of them is opaque and the OBJ layer shows it (layer on, the window letting
-// sprites through) gets its color as DrawPixel_Accel puts it in plane 0, with the top byte set, and
-// the rest is 0. the BGs and other sprites over it in the middle don't matter: the wings have none.
-// the compositor applies the line's master brightness, as for the middle. sprite X mosaic and
-// semi-transparent sprites aren't done, as White 2's rain and snow use neither
+// each pixel where one of them is opaque, in front of the 3D (its priority at most BG0's, as
+// DrawScanlineBGMode interleaves it over BG0) and the OBJ layer shows it (layer on, the window
+// letting sprites through) gets its color as DrawPixel_Accel puts it in plane 0, with the top byte
+// set, and the rest is 0. the BGs and other sprites over it in the middle don't matter: the wings
+// have none. the compositor applies the line's master brightness, as for the middle. a
+// semi-transparent sprite is drawn opaque and sprite X mosaic isn't applied, as White 2's rain and
+// snow use neither
 void SoftRenderer::DrawWeatherLayer(u32* dst) const
 {
     if (!WeatherOBJDrawn || !(CurUnit->LayerEnable & 0x10))
@@ -530,10 +532,11 @@ void SoftRenderer::DrawWeatherLayer(u32* dst) const
     const u32* objLine = OBJLine[2];
     const u16* pal = (const u16*)&CurPalette[0x200];
     const u16* extpal = (CurUnit->DispCnt & 0x80000000) ? GetOBJExtPal() : nullptr;
+    const u32 bg0Prio = CurUnit->BGCnt[0] & 0x3;
     for (int i = 0; i < 256; i++)
     {
         u32 pixel = objLine[i];
-        if (!(pixel & 0x40000) || !(WindowMask[i] & 0x10))
+        if (!(pixel & 0x40000) || ((pixel >> 16) & 0x3) > bg0Prio || !(WindowMask[i] & 0x10))
         {
             dst[i] = 0;
             continue;

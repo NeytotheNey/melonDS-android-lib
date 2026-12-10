@@ -1011,6 +1011,10 @@ public:
     // (LineJob::WideWeather), and the frame's composite reads it as set
     void SetWideWeather(bool enable) noexcept { WideWeatherOn = enable; }
     bool WideWeatherOn = false;
+    // the frame's weather: WideWeatherOn with unit A on the top screen (ScreenSwap), latched at
+    // StartFrame, and cleared by a line whose job finds unit A in another buffer (a POWCNT1 write
+    // mid-frame), so the compositor never shows rows from the wrong half or a stale one
+    bool WideWeatherFrame = false;
     // debug switch for the frontend's weather gate: -1 the gate (the default), 0 off, 1 on without
     // its weather check. the core doesn't read it
     int WideWeather = -1;

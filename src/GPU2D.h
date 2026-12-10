@@ -226,6 +226,9 @@ public:
     virtual void RunJob(const LineJob& job, u32 engines = EngineA | EngineB) = 0;
 
     virtual void VBlankEnd(Unit* unitA, Unit* unitB) = 0;
+    // GPU::SetWideWeather: forgets the weather sprites drawn ahead for the next line, for a reset or a
+    // savestate load, so the next weather row starts empty instead of showing older pixels
+    virtual void DropWeatherSprites() {}
 
     void SetFramebuffer(u32* unitA, u32* unitB)
     {

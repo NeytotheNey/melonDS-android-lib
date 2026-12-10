@@ -35,6 +35,7 @@ public:
 
     void RunJob(const LineJob& job, u32 engines = EngineA | EngineB) override;
     void VBlankEnd(Unit* unitA, Unit* unitB) override;
+    void DropWeatherSprites() override { WeatherOBJDrawn = false; }
 private:
     void DrawScanline(u32 line, const UnitState* unit);
     void DrawSprites(u32 line, const UnitState* unit);

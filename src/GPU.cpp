@@ -210,6 +210,8 @@ void GPU::ResetVRAMCache() noexcept
 void GPU::Reset() noexcept
 {
     Sync2D();
+    if (GPU2D_Renderer)
+        GPU2D_Renderer->DropWeatherSprites();
     CaptureHeldThisFrame = false;
 
     VCount = 0;
@@ -331,6 +333,8 @@ void GPU::Stop() noexcept
 void GPU::DoSavestate(Savestate* file) noexcept
 {
     Sync2D(CapFlush_Savestate);
+    if (!file->Saving && GPU2D_Renderer)
+        GPU2D_Renderer->DropWeatherSprites();
 
     if (CapReads && file->Saving)
         CapReads->NoteSavestate();
@@ -1275,6 +1279,7 @@ void GPU::StartFrame() noexcept
 {
     ScreensEnabled = !!(NDS.PowerControl9 & (1<<0));
     ScreenSwap = !!(NDS.PowerControl9 & (1<<15));
+    WideWeatherFrame = WideWeatherOn && ScreenSwap;
 
     // only run the display FIFO if needed:
     // * if it is used for display or capture
@@ -1417,9 +1422,12 @@ void GPU::Start2DJob(GPU2D::LineJob& job) noexcept
         else if (ScreenSwap && (mode == 1 || (mode == 0 && WideFieldEdges)))
             job.WideField = 1;
     }
-    job.WideWeather = job.WideView && WideWeatherOn;
     job.Framebuffer[0] = GPU2D_Renderer->GetFramebuffer(0);
     job.Framebuffer[1] = GPU2D_Renderer->GetFramebuffer(1);
+    // weather in the wings: only while unit A stays in the top screen's buffer all frame (WideWeatherFrame)
+    if (job.Framebuffer[0] != Framebuffer[FrontBuffer ? 0 : 1][0].get())
+        WideWeatherFrame = false;
+    job.WideWeather = job.WideView && WideWeatherFrame;
     job.VRAMMap_LCDC = VRAMMap_LCDC;
     job.ScreensEnabled = ScreensEnabled;
     // only while the compositor's pass would run: at 1x it always skips (outside the check mode),
