@@ -1417,6 +1417,7 @@ void GPU::Start2DJob(GPU2D::LineJob& job) noexcept
         else if (ScreenSwap && (mode == 1 || (mode == 0 && WideFieldEdges)))
             job.WideField = 1;
     }
+    job.WideWeather = job.WideView && WideWeatherOn;
     job.Framebuffer[0] = GPU2D_Renderer->GetFramebuffer(0);
     job.Framebuffer[1] = GPU2D_Renderer->GetFramebuffer(1);
     job.VRAMMap_LCDC = VRAMMap_LCDC;

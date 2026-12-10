@@ -237,7 +237,7 @@ private:
     {
         GLuint Program = 0;
         GLint ScaleLoc = -1, HiresCapLoc = -1, WideRatioLoc = -1, WideOffsetLoc = -1, WideShiftLoc = -1, WideTopLoc = -1;
-        GLint WideFieldLoc = -1;
+        GLint WideFieldLoc = -1, WideWeatherLoc = -1;
     };
     struct DepthOutState
     {
@@ -320,6 +320,7 @@ private:
         GLint WideMarginLoc = -1;
         GLint WideShiftLoc = -1;
         GLint WideTopLoc = -1;
+        GLint WideWeatherLoc = -1;
         // filtered 2D's (FILTER2D, in Filter2DState::Down3D) only: uFilterMapScale and uFilterRowOffset
         GLint MapScaleLoc = -1;
         GLint RowOffsetLoc = -1;
@@ -386,12 +387,24 @@ private:
     GLint CompWideMarginLoc = -1;
     GLint CompWideShiftLoc = -1;
     GLint CompWideTopLoc = -1;
+    GLint CompWideWeatherLoc = -1;
 
     // the wide programs' wing planes (see GPU2D::AccelWingPlanesStart), GL_RGBA8UI, 6 texels per
     // line, both screens' 192 lines like the screen texture. made with the wide program and
     // uploaded with the frame's lines, so it's always the composited frame's
     static constexpr int WingPlanesUnit = 10;
     GLuint WingPlanesTex = 0;
+
+    // GPU::SetWideWeather: the frame's weather layer (GPU2D::AccelWeatherStart), GL_RGBA8UI 256 x 192,
+    // made the first frame that has it and uploaded only in frames that do (PrepareWideWeather). the
+    // wide programs read it in their wings while their uWideWeather is set (WingPixel and WingDown3D
+    // in GPU_OpenGL_shaders.h), the depth pass too. a unit nothing else binds
+    static constexpr int WideWeatherUnit = 16;
+    GLuint WideWeatherTex = 0;
+    // whether this frame's wings show it, for the shadow's and the depth pass's programs
+    bool WideWeatherShown = false;
+    // uploads and binds the frame's layer, from unit A's buffer; false when the frame has none
+    bool PrepareWideWeather(const GPU& gpu, int backbuf) noexcept;
 
     // WideMelon wing hold. games with 3D on both screens move unit A (and the 3D) to the other
     // screen every frame, so each half only gets 3D wings every other frame. the frames in
@@ -537,6 +550,7 @@ private:
         GLint MarginLoc = -1;
         GLint ShiftLoc = -1;
         GLint TopLoc = -1;
+        GLint WideWeatherLoc = -1;
     };
     struct Filter2DState
     {
@@ -611,7 +625,7 @@ private:
     struct Shadow2DProgram
     {
         GLuint Program = 0;
-        GLint ScaleLoc = -1, WideOffsetLoc = -1, ObjOffsetLoc = -1, WideMarginLoc = -1, WideTopLoc = -1;
+        GLint ScaleLoc = -1, WideOffsetLoc = -1, ObjOffsetLoc = -1, WideMarginLoc = -1, WideTopLoc = -1, WideWeatherLoc = -1;
         // the affine composite's run constants (Shadow2D::PackAffineLine)
         GLint AffineRefLoc = -1, AffineRot2Loc = -1, AffineRot3Loc = -1, AffineLineLoc = -1, AffineRowLoc = -1;
         GLint AffinePerLineLoc = -1;

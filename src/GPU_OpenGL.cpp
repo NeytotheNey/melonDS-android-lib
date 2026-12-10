@@ -279,6 +279,7 @@ GLCompositor::~GLCompositor()
     glDeleteFramebuffers(1, &HeldWingsFB);
     glDeleteTextures(1, &HeldWingsTex);
     glDeleteTextures(1, &WingPlanesTex);
+    glDeleteTextures(1, &WideWeatherTex);
     FreeHiresCapture();
     FreeFilter2D();
     FreeShadow2D();
@@ -328,7 +329,9 @@ GLCompositor::GLCompositor(GLCompositor&& other) noexcept :
     CompWideMarginLoc(other.CompWideMarginLoc),
     CompWideShiftLoc(other.CompWideShiftLoc),
     CompWideTopLoc(other.CompWideTopLoc),
+    CompWideWeatherLoc(other.CompWideWeatherLoc),
     WingPlanesTex(other.WingPlanesTex),
+    WideWeatherTex(other.WideWeatherTex),
     WingHold(other.WingHold),
     WingCopy(other.WingCopy),
     WingHoldLines(other.WingHoldLines),
@@ -356,6 +359,7 @@ GLCompositor::GLCompositor(GLCompositor&& other) noexcept :
     other.HeldWingsTex = {};
     other.HeldWingsFB = {};
     other.WingPlanesTex = {};
+    other.WideWeatherTex = {};
     other.HiresCap = {};
     other.Filter2D = {};
     other.Shadow = {};
@@ -405,6 +409,7 @@ GLCompositor& GLCompositor::operator=(GLCompositor&& other) noexcept
         CompWideMarginLoc = other.CompWideMarginLoc;
         CompWideShiftLoc = other.CompWideShiftLoc;
         CompWideTopLoc = other.CompWideTopLoc;
+        CompWideWeatherLoc = other.CompWideWeatherLoc;
         WingHold = other.WingHold;
         WingCopy = other.WingCopy;
         WingHoldLines = other.WingHoldLines;
@@ -456,6 +461,9 @@ GLCompositor& GLCompositor::operator=(GLCompositor&& other) noexcept
         glDeleteTextures(1, &WingPlanesTex);
         WingPlanesTex = other.WingPlanesTex;
 
+        glDeleteTextures(1, &WideWeatherTex);
+        WideWeatherTex = other.WideWeatherTex;
+
         FreeHiresCapture();
         HiresCap = other.HiresCap;
 
@@ -478,6 +486,7 @@ GLCompositor& GLCompositor::operator=(GLCompositor&& other) noexcept
         other.HeldWingsTex = {};
         other.HeldWingsFB = {};
         other.WingPlanesTex = {};
+        other.WideWeatherTex = {};
         other.HiresCap = {};
         other.Filter2D = {};
         other.Shadow = {};
@@ -531,6 +540,7 @@ bool GLCompositor::PrepareWide() noexcept
     CompWideMarginLoc = glGetUniformLocation(CompShaderWide, "uWideMargin");
     CompWideShiftLoc = glGetUniformLocation(CompShaderWide, "uWideShiftX");
     CompWideTopLoc = glGetUniformLocation(CompShaderWide, "uWideTop");
+    CompWideWeatherLoc = glGetUniformLocation(CompShaderWide, "uWideWeather");
 
     glUseProgram(CompShaderWide);
     glUniform1i(glGetUniformLocation(CompShaderWide, "ScreenTex"), 0);
@@ -539,6 +549,7 @@ bool GLCompositor::PrepareWide() noexcept
     glUniform1i(glGetUniformLocation(CompShaderWide, "WingPlanesTex"), WingPlanesUnit);
     glUniform1i(glGetUniformLocation(CompShaderWide, "HiresBankTex"), HiresBankUnit);
     glUniform1i(glGetUniformLocation(CompShaderWide, "HiresStreamTex"), HiresStreamUnit);
+    glUniform1i(glGetUniformLocation(CompShaderWide, "WideWeatherTex"), WideWeatherUnit);
 
     glGenTextures(1, &WingPlanesTex);
     glActiveTexture(GL_TEXTURE0 + WingPlanesUnit);
@@ -597,6 +608,7 @@ bool GLCompositor::PrepareDown3D(bool wide, int mode, bool filter) noexcept
         program.WideMarginLoc = glGetUniformLocation(shader, "uWideMargin");
         program.WideShiftLoc = glGetUniformLocation(shader, "uWideShiftX");
         program.WideTopLoc = glGetUniformLocation(shader, "uWideTop");
+        program.WideWeatherLoc = glGetUniformLocation(shader, "uWideWeather");
     }
     if (filter)
     {
@@ -617,6 +629,7 @@ bool GLCompositor::PrepareDown3D(bool wide, int mode, bool filter) noexcept
         // as PrepareWide's, which made the wing planes' texture before the view got wide
         glUniform1i(glGetUniformLocation(shader, "HeldWingsTex"), 2);
         glUniform1i(glGetUniformLocation(shader, "WingPlanesTex"), WingPlanesUnit);
+        glUniform1i(glGetUniformLocation(shader, "WideWeatherTex"), WideWeatherUnit);
     }
     if (filter)
         glUniform1i(glGetUniformLocation(shader, "FilterMapTex"), Filter2DMapUnit);
@@ -1122,6 +1135,33 @@ void GLCompositor::CopyHeldWings(int backbuf) noexcept
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
+}
+
+// GPU::SetWideWeather: the frame's weather layer, from unit A's buffer, which is the top screen's
+// while the screens are swapped (POWCNT1 bit 15, GPU::ScreenSwap, latched at the frame start), as
+// GPU::AssignFramebuffers gives them out. the frontend sets it between frames, so it's this frame's
+bool GLCompositor::PrepareWideWeather(const GPU& gpu, int backbuf) noexcept
+{
+    if (!gpu.WideWeatherOn)
+        return false;
+
+    glActiveTexture(GL_TEXTURE0 + WideWeatherUnit);
+    if (!WideWeatherTex)
+    {
+        glGenTextures(1, &WideWeatherTex);
+        glBindTexture(GL_TEXTURE_2D, WideWeatherTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8UI, 256, 192, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, NULL);
+    }
+    else
+        glBindTexture(GL_TEXTURE_2D, WideWeatherTex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 192, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE,
+                    &gpu.Framebuffer[backbuf][gpu.ScreenSwap ? 0 : 1][GPU2D::AccelWeatherStart]);
+    glActiveTexture(GL_TEXTURE0);
+    return true;
 }
 
 // the field edge carry (GPU::WideField): the wings of the rows whose control word has bit 19 (left)
@@ -1722,6 +1762,8 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 
     glViewport(0, 0, ScreenW, ScreenH);
 
+    // GPU::SetWideWeather: the main draw's program's switch for the weather in its wings, set with the upload below
+    GLint weatherLoc = -1;
     // TODO: select more shaders (filtering, etc)
     if (capped)
     {
@@ -1739,6 +1781,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
             glUniform1i(capProgram.WideMarginLoc, Margin);
             glUniform1i(capProgram.WideShiftLoc, ShiftX);
             glUniform1i(capProgram.WideTopLoc, RowsAbove());
+            weatherLoc = capProgram.WideWeatherLoc;
         }
         if (filterPasses > 0)
         {
@@ -1761,6 +1804,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
             glUniform1i(filterComp.MarginLoc, Margin);
             glUniform1i(filterComp.ShiftLoc, ShiftX);
             glUniform1i(filterComp.TopLoc, RowsAbove());
+            weatherLoc = filterComp.WideWeatherLoc;
         }
     }
     else if (ViewWidth == 256)
@@ -1779,6 +1823,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
         glUniform1i(CompWideMarginLoc, Margin);
         glUniform1i(CompWideShiftLoc, ShiftX);
         glUniform1i(CompWideTopLoc, RowsAbove());
+        weatherLoc = CompWideWeatherLoc;
     }
 
     // the frame's wing planes, screen planes and control words
@@ -1800,6 +1845,9 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
                                 GL_UNSIGNED_BYTE, &gpu.Framebuffer[backbuf][half][GPU2D::AccelWingPlanesStart]);
         }
     }
+    // and the weather layer, in frames that have it
+    WideWeatherShown = ViewWidth != 256 && hasFramebuffers && PrepareWideWeather(gpu, backbuf);
+    glUniform1i(weatherLoc, WideWeatherShown);
 
     if (hiresDisplay && HiresCap.ShowBank >= 0)
     {
@@ -2032,6 +2080,7 @@ bool GLCompositor::PrepareFilter2DShaders(bool wide) noexcept
         comp.MapScaleLoc = glGetUniformLocation(shader, "uFilterMapScale");
         comp.IdentityLoc = glGetUniformLocation(shader, "uFilterIdentity");
         comp.RowOffsetLoc = glGetUniformLocation(shader, "uFilterRowOffset");
+        comp.WideWeatherLoc = glGetUniformLocation(shader, "uWideWeather");
 
         glUseProgram(shader);
         glUniform1i(glGetUniformLocation(shader, "ScreenTex"), 0);
@@ -2041,6 +2090,7 @@ bool GLCompositor::PrepareFilter2DShaders(bool wide) noexcept
         glUniform1i(glGetUniformLocation(shader, "HiresBankTex"), HiresBankUnit);
         glUniform1i(glGetUniformLocation(shader, "HiresStreamTex"), HiresStreamUnit);
         glUniform1i(glGetUniformLocation(shader, "FilterMapTex"), Filter2DMapUnit);
+        glUniform1i(glGetUniformLocation(shader, "WideWeatherTex"), WideWeatherUnit);
     }
 
     return true;
@@ -3256,6 +3306,7 @@ bool GLCompositor::PrepareShadow2DProgram(int variant) noexcept
     comp.ObjOffsetLoc = glGetUniformLocation(shader, "uObjOffset");
     comp.WideMarginLoc = glGetUniformLocation(shader, "uWideMargin");
     comp.WideTopLoc = glGetUniformLocation(shader, "uWideTop");
+    comp.WideWeatherLoc = glGetUniformLocation(shader, "uWideWeather");
     comp.AffineRefLoc = glGetUniformLocation(shader, "uAffineRef");
     comp.AffineRot2Loc = glGetUniformLocation(shader, "uAffineRot2");
     comp.AffineRot3Loc = glGetUniformLocation(shader, "uAffineRot3");
@@ -3276,6 +3327,7 @@ bool GLCompositor::PrepareShadow2DProgram(int variant) noexcept
     glUniform1i(glGetUniformLocation(shader, "PlanesTex"), Shadow2DPlanesUnit);
     // the affine composite doesn't read PlanesTex, so the stack goes on its unit
     glUniform1i(glGetUniformLocation(shader, "StackTex"), Shadow2DPlanesUnit);
+    glUniform1i(glGetUniformLocation(shader, "WideWeatherTex"), WideWeatherUnit);
     return true;
 }
 
@@ -3598,6 +3650,7 @@ void GLCompositor::RunShadow2D(int backbuf) noexcept
         glUniform1i(comp.WideOffsetLoc, WingLeft());
         glUniform1i(comp.WideMarginLoc, Margin);
         glUniform1i(comp.WideTopLoc, RowsAbove());
+        glUniform1i(comp.WideWeatherLoc, WideWeatherShown);
         glBindTexture(GL_TEXTURE_2D, Shadow.PlanesTex);
         glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(plain / 2));
     }
@@ -3610,6 +3663,7 @@ void GLCompositor::RunShadow2D(int backbuf) noexcept
         glUniform1i(comp.WideOffsetLoc, WingLeft());
         glUniform1i(comp.WideMarginLoc, Margin);
         glUniform1i(comp.WideTopLoc, RowsAbove());
+        glUniform1i(comp.WideWeatherLoc, WideWeatherShown);
         // it reads the BGs' memory and, for runs of lines whose constants change, the blocks, as
         // the planes pass left them bound
         glActiveTexture(GL_TEXTURE0 + Shadow2DMemUnit);
@@ -3843,10 +3897,12 @@ bool GLCompositor::BuildDepthProgram(bool wide) noexcept
     program.WideShiftLoc = glGetUniformLocation(program.Program, "uWideShiftX");
     program.WideTopLoc = glGetUniformLocation(program.Program, "uWideTop");
     program.WideFieldLoc = glGetUniformLocation(program.Program, "uWideField");
+    program.WideWeatherLoc = glGetUniformLocation(program.Program, "uWideWeather");
     glUseProgram(program.Program);
     glUniform1i(glGetUniformLocation(program.Program, "ScreenTex"), 0);
     glUniform1i(glGetUniformLocation(program.Program, "_3DTex"), 1);
     glUniform1i(glGetUniformLocation(program.Program, "DepthTex"), DepthUnit);
+    glUniform1i(glGetUniformLocation(program.Program, "WideWeatherTex"), WideWeatherUnit);
     return true;
 }
 
@@ -3905,6 +3961,7 @@ bool GLCompositor::RenderDepth(Renderer3D& renderer, int backbuf, bool hiresDisp
             glUniform1i(program.WideShiftLoc, ShiftX);
             glUniform1i(program.WideTopLoc, RowsAbove());
             glUniform1i(program.WideFieldLoc, WideField.Ran);
+            glUniform1i(program.WideWeatherLoc, WideWeatherShown);
         }
         glBindBuffer(GL_ARRAY_BUFFER, CompVertexBufferID);
         glBindVertexArray(CompVertexArrayID);
