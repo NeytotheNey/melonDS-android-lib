@@ -3487,6 +3487,8 @@ uniform uint u3DScale;
 uniform int uWideOffset;
 // the target's rows above DS line 0 (GLCompositor::RowsAbove)
 uniform int uWideTop;
+// GLCompositor::RunWideField drew the carried wings this frame
+uniform int uWideField;
 #endif
 uniform int uHiresCap;
 
@@ -3554,8 +3556,16 @@ void main()
     ivec2 depth = ivec2(NO_DEPTH, FLAG_2D);
     if (fTexcoord.x < 0.0 || fTexcoord.x >= 256.0 || fTexcoord.y < 0.0 || fTexcoord.y >= 192.0)
     {
-        // a wing or margin pixel: only the 3D goes there, on the lines that show it (WingPixel)
-        if ((mbright.b & 0x20) == 0 && (mbright.b & 0x4) != 0)
+        // a wing or margin pixel: only the 3D goes there, on the lines that show it (WingPixel). a
+        // wing whose row carries the screen's edge (bit 19 left, bit 20 right, GLCompositor::RunWideField)
+        // shows that 2D instead; the margin rows keep the 3D
+#ifdef WIDE
+        bool carried = uWideField != 0 && fTexcoord.y >= 0.0 && fTexcoord.y < 192.0
+                       && (mbright.b & (fTexcoord.x < 0.0 ? 0x08 : 0x10)) != 0;
+#else
+        bool carried = false;
+#endif
+        if (!carried && (mbright.b & 0x20) == 0 && (mbright.b & 0x4) != 0)
             depth = Depth3D(fTexcoord.x + _3dxpos, row3D);
     }
     else if (uHiresCap != 0 && (mbright.r & 0x80) != 0)
@@ -3574,6 +3584,49 @@ void main()
 }
 )";
 
+
+// the field edge carry: GLCompositor::RunWideField's draw over the wings, scissored to one of them.
+// a flagged row's wing pixel takes one of the last two columns on its side, alternating so a
+// dithered band keeps its pattern (the shadow's RepeatColumn picks the same), at the same
+// sub-pixel, from the copy of the output's edges (DS columns 0, 1, 254, 255, each uScale texels wide)
+const char* kWideFieldFS = R"(#version 320 es
+
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+uniform sampler2D uEdges;
+uniform int uScale;
+uniform int uWingLeft;      // native columns left of DS column 0
+uniform int uTop;           // the native row of the top half's line 0, and of the bottom half's
+uniform int uSecond;
+uniform uint uRows[24];
+
+out vec4 oColor;
+
+void main()
+{
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    int row = p.y / uScale;
+    int line;
+    if (row >= uTop && row < uTop + 192)
+        line = row - uTop;
+    else if (row >= uSecond && row < uSecond + 192)
+        line = 192 + row - uSecond;
+    else
+        discard;
+
+    int nx = p.x / uScale - uWingLeft;
+    int side = nx < 0 ? 0 : 1;
+    if (((uRows[side * 12 + (line >> 5)] >> uint(line & 31)) & 1u) == 0u)
+        discard;
+
+    // DS column 0 or 1 on the left, 254 or 255 on the right
+    int column = side * 2 + (nx & 1);
+    int sub = p.x - (p.x / uScale) * uScale;
+    oColor = texelFetch(uEdges, ivec2(column * uScale + sub, p.y), 0);
+}
+)";
 
 }
 

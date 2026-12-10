@@ -283,6 +283,7 @@ GLCompositor::~GLCompositor()
     FreeFilter2D();
     FreeShadow2D();
     FreeComp1xCheck();
+    FreeWideField();
     FreeDepthOut();
 
     glDeleteVertexArrays(1, &CompVertexArrayID);
@@ -339,6 +340,7 @@ GLCompositor::GLCompositor(GLCompositor&& other) noexcept :
     Filter2D(std::move(other.Filter2D)),
     Shadow(std::move(other.Shadow)),
     OneX(other.OneX),
+    WideField(std::move(other.WideField)),
     DepthOut(other.DepthOut),
     CompVertices(other.CompVertices),
     CompShader(other.CompShader),
@@ -358,6 +360,7 @@ GLCompositor::GLCompositor(GLCompositor&& other) noexcept :
     other.Filter2D = {};
     other.Shadow = {};
     other.OneX = {};
+    other.WideField = {};
     other.DepthOut = {};
     other.CompScreenOutputFB = {};
     other.CompScreenInputTex = {};
@@ -465,6 +468,9 @@ GLCompositor& GLCompositor::operator=(GLCompositor&& other) noexcept
         FreeComp1xCheck();
         OneX = other.OneX;
 
+        FreeWideField();
+        WideField = std::move(other.WideField);
+
         FreeDepthOut();
         DepthOut = other.DepthOut;
 
@@ -476,6 +482,7 @@ GLCompositor& GLCompositor::operator=(GLCompositor&& other) noexcept
         other.Filter2D = {};
         other.Shadow = {};
         other.OneX = {};
+        other.WideField = {};
         other.CompScreenOutputFB = {};
         other.CompScreenInputTex = {};
         other.CompScreenOutputTex = {};
@@ -1117,6 +1124,210 @@ void GLCompositor::CopyHeldWings(int backbuf) noexcept
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
 }
 
+// the field edge carry (GPU::WideField): the wings of the rows whose control word has bit 19 (left)
+// or 20 (right) repeat the output's last two columns on that side as drawn, so fades, master
+// brightness, the shadow's 2D and the output cap's scale are all in them. the edge columns are copied
+// out of the output, then drawn into the wings from the copy. the margin rows have no 2D line, so
+// they keep the edge line's wing as the main draw made it
+void GLCompositor::RunWideField(const GPU& gpu, int backbuf) noexcept
+{
+    WideFieldState& wf = WideField;
+    wf.Rows = {};
+    u32 left = 0, right = 0;
+    for (int row = 0; row < 384; row++)
+    {
+        u32 ctrl = CtrlWords[row];
+        if (ctrl & (1u << 19))
+        {
+            wf.Rows[row >> 5] |= 1u << (row & 31);
+            left++;
+        }
+        if (ctrl & (1u << 20))
+        {
+            wf.Rows[12 + (row >> 5)] |= 1u << (row & 31);
+            right++;
+        }
+    }
+    const bool check = (gpu.WideField & 4) != 0;
+    WideField.Ran = (left || right) && PrepareWideField(backbuf);
+    if (WideField.Ran)
+        DrawWideField(backbuf, left != 0, right != 0);
+    if (check)
+    {
+        if (WideField.Ran)
+            CheckWideField(backbuf);
+        LogWideField(WideField.Ran ? left : 0, WideField.Ran ? right : 0);
+    }
+}
+
+// RunWideField's draw: the output's edge columns into EdgesTex, then from there into the flagged rows' wings
+void GLCompositor::DrawWideField(int backbuf, bool left, bool right) noexcept
+{
+    WideFieldState& wf = WideField;
+    BeginGPUTimer(ComputePass::CompWings);
+    const int x0 = WingLeft() * Scale, x1 = x0 + 256 * Scale;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, wf.EdgesFB);
+    glBlitFramebuffer(x0, 0, x0 + 2 * Scale, ScreenH, 0, 0, 2 * Scale, ScreenH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBlitFramebuffer(x1 - 2 * Scale, 0, x1, ScreenH, 2 * Scale, 0, wf.EdgesW, ScreenH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
+
+    glUseProgram(wf.Program);
+    glUniform1i(wf.ScaleLoc, Scale);
+    glUniform1i(wf.WingLeftLoc, WingLeft());
+    glUniform1i(wf.TopLoc, HalfLineRow(0));
+    glUniform1i(wf.SecondLoc, HalfLineRow(1));
+    glUniform1uiv(wf.RowsLoc, (GLsizei)wf.Rows.size(), wf.Rows.data());
+    glUniform1i(wf.EdgesLoc, WideFieldUnit);
+    glActiveTexture(GL_TEXTURE0 + WideFieldUnit);
+    glBindTexture(GL_TEXTURE_2D, wf.EdgesTex);
+    glViewport(0, 0, ScreenW, ScreenH);
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLint box[4];
+    glGetIntegerv(GL_SCISSOR_BOX, box);
+    glEnable(GL_SCISSOR_TEST);
+    if (left)
+    {
+        glScissor(0, 0, x0, ScreenH);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    if (right)
+    {
+        glScissor(x1, 0, ScreenW - x1, ScreenH);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    glScissor(box[0], box[1], box[2], box[3]);
+    if (!scissor)
+        glDisable(GL_SCISSOR_TEST);
+    glActiveTexture(GL_TEXTURE1);
+    BeginGPUTimer(ComputePass::CompExtra);
+}
+
+// RunWideField's program, and its edges target at the output's size. false while either can't be
+// made: that's logged once and the pass stays off. leaves the output bound for drawing and unit 1
+// active, as RenderFrame has them
+bool GLCompositor::PrepareWideField(int backbuf) noexcept
+{
+    WideFieldState& wf = WideField;
+    if (wf.Failed)
+        return false;
+
+    if (!wf.Program)
+    {
+        if (!OpenGL::CompileVertexFragmentProgram(wf.Program, kHiresCaptureVS, kWideFieldFS, "WideFieldShader",
+                {}, {{"oColor", 0}}))
+        {
+            Log(LogLevel::Error, "WIDEFIELD: the program didn't build, the field edge carry stays off\n");
+            wf.Program = 0;
+            wf.Failed = true;
+            return false;
+        }
+        wf.ScaleLoc = glGetUniformLocation(wf.Program, "uScale");
+        wf.WingLeftLoc = glGetUniformLocation(wf.Program, "uWingLeft");
+        wf.TopLoc = glGetUniformLocation(wf.Program, "uTop");
+        wf.SecondLoc = glGetUniformLocation(wf.Program, "uSecond");
+        wf.RowsLoc = glGetUniformLocation(wf.Program, "uRows");
+        wf.EdgesLoc = glGetUniformLocation(wf.Program, "uEdges");
+    }
+
+    const int edgesW = 4 * Scale;
+    if (wf.EdgesW == edgesW && wf.EdgesH == ScreenH)
+        return true;
+
+    glDeleteFramebuffers(1, &wf.EdgesFB);
+    glDeleteTextures(1, &wf.EdgesTex);
+    wf.EdgesFB = wf.EdgesTex = 0;
+    wf.EdgesW = wf.EdgesH = 0;
+    wf.EdgesTex = MakeHiresTexture(GL_RGBA8, edgesW, ScreenH);
+    glGenFramebuffers(1, &wf.EdgesFB);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, wf.EdgesFB);
+    glFramebufferTexture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, wf.EdgesTex, 0);
+    const bool complete = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
+    glActiveTexture(GL_TEXTURE1);
+    if (!complete)
+    {
+        Log(LogLevel::Error, "WIDEFIELD: the edges target is incomplete, the field edge carry stays off\n");
+        FreeWideField();
+        wf.Failed = true;
+        return false;
+    }
+    wf.EdgesW = edgesW;
+    wf.EdgesH = ScreenH;
+    return true;
+}
+
+// GPU::WideField 4: a WIDEFIELD line every 60 frames with the carried frames and rows, and the check's totals
+void GLCompositor::LogWideField(u32 left, u32 right) noexcept
+{
+    WideFieldState& wf = WideField;
+    wf.Frames++;
+    wf.LeftRows += left;
+    wf.RightRows += right;
+    if (left || right)
+        wf.CarriedFrames++;
+    if (wf.Frames < 60)
+        return;
+    Log(LogLevel::Info, "WIDEFIELD frames=%u carried=%u leftrows=%u rightrows=%u checks=%u mismatches=%u\n",
+        wf.Frames, wf.CarriedFrames, wf.LeftRows, wf.RightRows, wf.Checks, wf.Mismatches);
+    wf.Frames = wf.CarriedFrames = wf.LeftRows = wf.RightRows = wf.Checks = wf.Mismatches = 0;
+}
+
+// GPU::WideField 4: reads the output back and compares every wing pixel of each flagged row with the
+// edge pixel RunWideField should have put there. a synchronous readback, every carried frame
+void GLCompositor::CheckWideField(int backbuf) noexcept
+{
+    WideFieldState& wf = WideField;
+    wf.Readback.resize((size_t)ScreenW * ScreenH * 4);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, ScreenW, ScreenH, GL_RGBA, GL_UNSIGNED_BYTE, wf.Readback.data());
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+
+    const u32* pixels = (const u32*)wf.Readback.data();
+    const int wingLeft = WingLeft(), x0 = wingLeft * Scale, x1 = x0 + 256 * Scale;
+    u32 mismatches = 0, pixelsChecked = 0;
+    for (int row = 0; row < 384; row++)
+    {
+        int native = row < 192 ? RowsAbove() + row : HalfLineRow(1) + row - 192;
+        for (int side = 0; side < 2; side++)
+        {
+            if (!((wf.Rows[side * 12 + (row >> 5)] >> (row & 31)) & 1))
+                continue;
+            for (int sub = 0; sub < Scale; sub++)
+            {
+                const u32* line = &pixels[(size_t)(native * Scale + sub) * ScreenW];
+                for (int x = side ? x1 : 0; x < (side ? ScreenW : x0); x++)
+                {
+                    int nx = x / Scale - wingLeft;
+                    int column = side ? 254 + (nx & 1) : (nx & 1);
+                    u32 expected = line[(wingLeft + column) * Scale + x % Scale];
+                    pixelsChecked++;
+                    if (line[x] == expected)
+                        continue;
+                    if (mismatches++ < 4)
+                        Log(LogLevel::Info, "WIDEFIELD mismatch row=%d side=%d sub=%d x=%d got=%08X expected=%08X\n",
+                            row, side, sub, x, line[x], expected);
+                }
+            }
+        }
+    }
+    wf.Checks++;
+    wf.Mismatches += mismatches;
+    Log(LogLevel::Info, "WIDEFIELD check pixels=%u mismatches=%u\n", pixelsChecked, mismatches);
+}
+
+void GLCompositor::FreeWideField() noexcept
+{
+    glDeleteFramebuffers(1, &WideField.EdgesFB);
+    glDeleteTextures(1, &WideField.EdgesTex);
+    glDeleteProgram(WideField.Program);
+    WideField.EdgesFB = WideField.EdgesTex = WideField.Program = 0;
+    WideField.EdgesW = WideField.EdgesH = 0;
+}
+
 void GLCompositor::BeginGPUTimer(int pass) noexcept
 {
     if (GPUTimers)
@@ -1174,8 +1385,9 @@ void GLCompositor::ClearOutput(int mode) noexcept
 // - no line shows a hi-res capture image (bit 7, once PrepareHiresDisplay rewrote the words);
 // - in a wide view: no line has unit A's 3D (bit 22, set whatever the windows do with it), so no 3D
 //   pixel in the middle and no 3D wings (bit 18 only comes with it), no line takes held wings
-//   (WingHeldBit), and the half's wings aren't copied this frame (only a half with bit 22's are). the
-//   wings left are black or white, from the control word alone. (the words are CtrlWords here: the
+//   (WingHeldBit), no line carries its edge columns into the wings (bits 19-20, see RunWideField),
+//   and the half's wings aren't copied this frame (only a half with bit 22's are). the wings left are
+//   black or white, from the control word alone. (the words are CtrlWords here: the
 //   wing hold runs in every wide frame with lines, and only those get this far);
 // - in the 256 view, which has no bit 22: no pixel of a display mode 1 line composites the 3D layer
 //   (compmode 0-4 in plane 3's top byte, the shader's test).
@@ -1195,7 +1407,7 @@ int GLCompositor::PlainHalves(const GPU& gpu, int backbuf, bool wingHold, bool h
             if (hiresDisplay && (ctrl & HiresDisplayFlag))
                 plain = false;
             else if (ViewWidth != 256)
-                plain = !(ctrl & ((1u << 22) | (1u << 18) | WingHeldBit));
+                plain = !(ctrl & ((1u << 22) | (1u << 18) | (3u << 19) | WingHeldBit));
             else if (((ctrl >> 16) & 0x3) == 1)
             {
                 for (int x = 0; x < 256; x++)
@@ -1676,6 +1888,12 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     // over the draw, before the held wings are copied, so they hold the shadow's 2D too
     if (shadowLines > 0)
         RunShadow2D(backbuf);
+
+    // over the finished middle, the shadow's 2D included, before the held wings are copied. wingHold
+    // is the wide view with this frame's lines, which have filled CtrlWords
+    WideField.Ran = false;
+    if (wingHold)
+        RunWideField(gpu, backbuf);
 
     if (wingHold && (WingCopy[0] || WingCopy[1]))
     {
@@ -3624,6 +3842,7 @@ bool GLCompositor::BuildDepthProgram(bool wide) noexcept
     program.WideOffsetLoc = glGetUniformLocation(program.Program, "uWideOffset");
     program.WideShiftLoc = glGetUniformLocation(program.Program, "uWideShiftX");
     program.WideTopLoc = glGetUniformLocation(program.Program, "uWideTop");
+    program.WideFieldLoc = glGetUniformLocation(program.Program, "uWideField");
     glUseProgram(program.Program);
     glUniform1i(glGetUniformLocation(program.Program, "ScreenTex"), 0);
     glUniform1i(glGetUniformLocation(program.Program, "_3DTex"), 1);
@@ -3685,6 +3904,7 @@ bool GLCompositor::RenderDepth(Renderer3D& renderer, int backbuf, bool hiresDisp
             glUniform1i(program.WideOffsetLoc, WingLeft());
             glUniform1i(program.WideShiftLoc, ShiftX);
             glUniform1i(program.WideTopLoc, RowsAbove());
+            glUniform1i(program.WideFieldLoc, WideField.Ran);
         }
         glBindBuffer(GL_ARRAY_BUFFER, CompVertexBufferID);
         glBindVertexArray(CompVertexArrayID);

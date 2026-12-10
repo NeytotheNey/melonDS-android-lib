@@ -989,6 +989,18 @@ public:
     // set by the frontend before each frame, for Comp1x 1 and 2: whether everything that shows the
     // output can show a half drawn at 1x. off, every half is drawn in full
     bool Comp1xFrontend = false;
+    // OpenGL and compute renderers, wide view: the field edge carry. a line of unit A on the top
+    // screen sets control word bits 19 (left) and 20 (right) by PokeDaisy's field carry rule
+    // (SoftRenderer::WideFieldBits), and the GL compositor repeats that side's last two columns, as
+    // shown, into its wing (GLCompositor::RunWideField). the frontend turns it on per frame where the
+    // game wants it (the app's Pokemon overworld). each line takes it from its job (LineJob::WideField)
+    void SetWideFieldEdges(bool enable) noexcept { WideFieldEdges = enable; }
+    bool WideFieldEdges = false;
+    // debug switch for the field edge carry, a sum: the low 2 bits are 0 the frontend's choice (the
+    // default), 1 the rule on every frame, 2 both bits on every line of both screens, 3 off; plus 4
+    // reads the output back on carried frames and logs the wing pixels that don't match (WIDEFIELD
+    // lines). only changed by a debug switch
+    int WideField = 0;
     // OpenGL and compute renderers, experiment K4 (docs/plan-gpu-discovery.md): the compositor's
     // output is capped at the scale the frontend shows it at, while the 3D keeps rendering at the full
     // internal scale. the output goes down to scale / d, the largest d up to 4 that divides the scale

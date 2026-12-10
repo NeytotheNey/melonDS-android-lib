@@ -156,6 +156,8 @@ private:
 
     void DoCapture(u32 line, u32 width);
     void DrawWingPlanes(const u32* line, u32* wing) const;
+    u16 TextBGPixel(u32 line, u32 bgnum, u32 x) const;
+    u32 WideFieldBits(u32 line) const;
     void FillScreensOff(u32* dst);
 };
 
