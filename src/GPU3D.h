@@ -726,6 +726,8 @@ struct TextureList
 struct OutputLayout
 {
     int HalvesAt1x = 0;
+    // bit 0 top, bit 1 bottom: which halves the compositor drew in this frame
+    int DrawnHalves = 3;
     int Scale = 1;
     int HalfScale = 1;
     // WideMelon camera: the top screen's lines with 3D wings, its own (control word bit 18) or

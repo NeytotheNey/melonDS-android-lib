@@ -993,6 +993,12 @@ public:
     // set by the frontend before each frame, for Comp1x 1 and 2: whether everything that shows the
     // output can show a half drawn at 1x. off, every half is drawn in full
     bool Comp1xFrontend = false;
+    // GLCompositor: skip compositing DS halves that no active display surface shows (CompShownHalves).
+    // 1 on by default, 0 draws both halves as before (for A/Bs)
+    int CompSkipHidden = 1;
+    // GLCompositor: which DS halves active display surfaces show (bit 0 top, bit 1 bottom), set by
+    // the frontend before each frame; 3 (both) when unknown or capturing a full-frame screenshot
+    int CompShownHalves = 3;
     // OpenGL and compute renderers, wide view: the field edge carry. a line of unit A on the top
     // screen sets control word bits 19 (left) and 20 (right) by PokeDaisy's field carry rule
     // (SoftRenderer::WideFieldBits), and the GL compositor repeats that side's last two columns, as

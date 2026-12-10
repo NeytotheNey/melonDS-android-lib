@@ -1288,7 +1288,7 @@ void GLRenderer::SetOutputNeed(const GPU& gpu, int frontendNeed) noexcept
     CurGLCompositor.SetOutputCap3D(gpu);
 
     int need = CurGLCompositor.OutputNeed(gpu, frontendNeed);
-    bool anyRatio = GLCompositor::OutputAnyRatio(gpu);
+    bool anyRatio = CurGLCompositor.OutputAnyRatio(gpu);
     if (need != OutputNeed || anyRatio != OutputAnyRatio)
     {
         OutputNeed = need;

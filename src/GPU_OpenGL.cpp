@@ -225,6 +225,9 @@ void GLCompositor::SetupCompVertices(int margin, int shiftY) noexcept
 
 GLCompositor::GLCompositor(GLuint compShader) noexcept : CompShader(compShader)
 {
+    const char* glRenderer = (const char*)glGetString(GL_RENDERER);
+    IsTegra = glRenderer && strstr(glRenderer, "Tegra") != nullptr;
+
     SetupCompShader();
 
     SetupCompVertices(0, 0);
@@ -313,6 +316,7 @@ GLCompositor::GLCompositor(GLCompositor&& other) noexcept :
     CompScaleLoc(other.CompScaleLoc),
     CompHiresCapLoc(other.CompHiresCapLoc),
     CompShaderForHighScale(other.CompShaderForHighScale),
+    IsTegra(other.IsTegra),
     Down3D(other.Down3D),
     Down3DMode(other.Down3DMode),
     Down3DHiresCapture(other.Down3DHiresCapture),
@@ -396,6 +400,7 @@ GLCompositor& GLCompositor::operator=(GLCompositor&& other) noexcept
         CompScaleLoc = other.CompScaleLoc;
         CompHiresCapLoc = other.CompHiresCapLoc;
         CompShaderForHighScale = other.CompShaderForHighScale;
+        IsTegra = other.IsTegra;
         Down3DMode = other.Down3DMode;
         Down3DHiresCapture = other.Down3DHiresCapture;
         Down3DFilter2D = other.Down3DFilter2D;
@@ -781,12 +786,13 @@ int GLCompositor::CappedScale(int scale, int need, bool anyRatio) noexcept
     return scale;
 }
 
-bool GLCompositor::OutputAnyRatio(const GPU& gpu, const char** why) noexcept
+bool GLCompositor::OutputAnyRatio(const GPU& gpu, const char** why) const noexcept
 {
     // the OUTCAP line's words: "any" or "whole", and why
-    bool any = (gpu.OutputCap & 2) != 0 || ((gpu.OutputCap & 4) == 0 && gpu.OutputCapDeband);
+    bool any = (gpu.OutputCap & 2) != 0 || ((gpu.OutputCap & 4) == 0 && gpu.OutputCapDeband && !IsTegra);
     const char* reason = (gpu.OutputCap & 2) != 0 ? "any (forced, outcap bit 2)"
                        : (gpu.OutputCap & 4) != 0 ? "whole (forced, outcap bit 4)"
+                       : (gpu.OutputCapDeband && IsTegra) ? "whole (Tegra)"
                        : gpu.OutputCapDeband ? "any (deband on)" : "whole (deband off)";
     if (why)
         *why = reason;
@@ -1622,6 +1628,7 @@ bool GLCompositor::TakeOutputLayout(int buf, OutputLayout& layout) noexcept
         return false;
     OneX.Drawn[buf] = false;
     layout.HalvesAt1x = OneX.Halves[buf];
+    layout.DrawnHalves = OneX.DrawnHalves[buf];
     layout.Scale = OneX.Scale[buf];
     layout.HalfScale = OneX.HalfScale[buf];
     layout.TopWingLines = OneX.TopWingLines[buf];
@@ -1684,6 +1691,16 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     BeginGPUTimer(ComputePass::CompExtra);
     int shadowLines = PrepareShadow2D(gpu, backbuf, hasFramebuffers, hiresDisplay, ctrlCopied);
 
+    int drawHalves = (gpu.CompSkipHidden && (gpu.CompShownHalves & 3) != 0) ? (gpu.CompShownHalves & 3) : 3;
+    // Check modes compare full output against reference, and CopyHeldWings saves newly drawn wings
+    if (gpu.Comp1x == 3 || (gpu.Shadow2D && gpu.Shadow2D->Check) || (gpu.WideField & 4) != 0)
+        drawHalves = 3;
+    if (wingHold)
+    {
+        if (WingCopy[0]) drawHalves |= 1;
+        if (WingCopy[1]) drawHalves |= 2;
+    }
+
     // GPU::Comp1x (experiment K2c): the plain halves (see PlainHalves) are drawn at 1x into the first
     // ViewWidth x 192 texels of their own rows, and the frontend shows them from there (see
     // TakeOutputLayout), so a half costs 1/Scale^2 of its full draw. only in frames that draw nothing
@@ -1735,7 +1752,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 
         if (off == Comp1xOn)
         {
-            int plain = PlainHalves(gpu, backbuf, wingHold, hiresDisplay, ctrlCopied);
+            int plain = PlainHalves(gpu, backbuf, wingHold, hiresDisplay, ctrlCopied) & drawHalves;
             if (check)
                 checkHalves = plain;
             else
@@ -1898,23 +1915,26 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     // in the draw's timer, so an A/B of Comp includes what the clear costs
     if (gpu.CompClear != 0)
         ClearOutput(gpu.CompClear);
-    if (halvesAt1x == 0)
+    if (drawHalves == 3 && halvesAt1x == 0)
     {
         glDrawArrays(GL_TRIANGLES, 0, 4*3);
     }
     else
     {
-        // the full halves (vertices 0-5 are half 1's), then the others at 1x (or the map's scale)
-        if (!(halvesAt1x & 2))
+        // the full halves (vertices 0-5 are half 1's, 6-11 are half 0's), then any at 1x (or the map's scale)
+        if ((drawHalves & 2) && !(halvesAt1x & 2))
             glDrawArrays(GL_TRIANGLES, 0, 6);
-        if (!(halvesAt1x & 1))
+        if ((drawHalves & 1) && !(halvesAt1x & 1))
             glDrawArrays(GL_TRIANGLES, 6, 6);
-        for (int half = 0; half < 2; half++)
+        if (halvesAt1x != 0)
         {
-            if (halvesAt1x & (1 << half))
-                DrawHalfAt1x(half, half * 194 * Scale, smallDraw);
+            for (int half = 0; half < 2; half++)
+            {
+                if (halvesAt1x & (1 << half))
+                    DrawHalfAt1x(half, half * 194 * Scale, smallDraw);
+            }
+            EndHalvesAt1x(smallDraw);
         }
-        EndHalvesAt1x(smallDraw);
     }
     if (down3DLinear)
         glBindSampler(1, 0);
@@ -1922,6 +1942,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 
     // what's in the output now, for the frontend (TakeOutputLayout)
     OneX.Halves[backbuf] = halvesAt1x;
+    OneX.DrawnHalves[backbuf] = drawHalves;
     OneX.Scale[backbuf] = Scale;
     OneX.HalfScale[backbuf] = halvesAt1x != 0 ? smallDraw.DrawScale : 1;
     OneX.Drawn[backbuf] = true;
