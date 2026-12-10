@@ -817,6 +817,9 @@ public:
     int GLClearFast = 3;
     // OpenGL: opaque polygons that can't discard use a no-discard program for early depth test; bit 1 adds scanned textures.
     int GLNoDiscard = 3;
+    // OpenGL renderer: orphan ShaderConfigUBO before mapping each frame so drivers don't stall on the last frame's draws; 0 is the old map.
+    int GLBufOrphan = 1;
+    // OpenGL renderer floor seams, a sum of bits: 1 keeps hi-res vertex fractions, 2 adds skirts to opaque polygons; 0 draws as before.
     int GLSeams = 0;
     // OpenGL measurement probe, renders wrong on purpose: bounds what a decoded texture cache could save; 0 is off.
     int GLTexProbe = 0;
@@ -828,7 +831,11 @@ public:
     int Comp1x = 1;
     // Set by the frontend each frame: whether everything that shows the output can show a half drawn at 1x.
     bool Comp1xFrontend = false;
-    // Wide view field edge carry: the compositor repeats a line's last two columns into the wing; the frontend sets it per frame.
+    // GLCompositor: skip compositing DS halves that no active display surface shows (CompShownHalves); 0 draws both.
+    int CompSkipHidden = 1;
+    // GLCompositor: DS halves the active display surfaces show (bit 0 top, bit 1 bottom), set by the frontend each frame; 3 when unknown.
+    int CompShownHalves = 3;
+    // OpenGL and compute wide view: the field edge carry copies a side's last two columns into its wing, by PokeDaisy's rule.
     void SetWideFieldEdges(bool enable) noexcept { WideFieldEdges = enable; }
     bool WideFieldEdges = false;
     // Debug switch for the field edge carry: low 2 bits pick the mode (0 the frontend's choice), +4 logs wing mismatches.
@@ -916,8 +923,8 @@ public:
     bool LateBlit = true;
     // In capture-line frames the Blit waits until right after the line 215 render, which draws into the other 3D buffer.
     bool BlitAfterReadback = true;
-    // Compute: poll a fence up to this many us before mapping the capture readback, which keeps the clock up; 0 is off.
-    int CaptureSpinUs = 6000;
+    // Compute: µs to poll a fence before mapping the capture readback; -1 picks by GPU, 0 skips the poll, only a debug switch changes it.
+    int CaptureSpinUs = -1;
 
     // Hi-res display capture: the GL compositor keeps an upscaled shadow copy of banks A-D; native capture is unchanged.
     bool HiresCapture = false;

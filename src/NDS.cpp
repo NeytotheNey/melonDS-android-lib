@@ -511,6 +511,7 @@ void NDS::Reset()
     ARM7.Reset();
 
     CPUStop = 0;
+    ARM9GXFIFODMAMask = 0;
 
     memset(Timers, 0, 8*sizeof(Timer));
     TimerCheckMask[0] = 0;

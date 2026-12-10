@@ -182,6 +182,17 @@ smooth in mediump vec2 fTexcoord;
 smooth in vec2 fTexcoord;
 #endif
 
+#if defined(WIDE) && !defined(SHADOW2D)
+// the position the middle's code works at: the pixel's own, or a carried wing pixel's edge sub-pixel; main() sets both first
+highp vec2 FragXY;
+highp vec2 TexXY;
+#define FRAG_XY FragXY
+#define TEX_XY TexXY
+#else
+#define FRAG_XY gl_FragCoord.xy
+#define TEX_XY fTexcoord
+#endif
+
 #ifdef SHADOW2D_PLANES
 layout(location = 0) out uvec4 oPlanes;
 // the stack without the BGs the composite samples at sub-pixels (GLCompositor::RunShadow2DPlanes)
@@ -235,7 +246,27 @@ int WingSide(int edge)
     return fTexcoord.x < 0.0 ? 0 : 3;
 }
 
-// The weather layer's pixel a screen's width from this wing pixel, true where opaque; not in margin rows.
+// the field edge carry (GPU::WideField) flags in a line's control word, third byte: 0x08 left wing, 0x10 right wing
+int CarryBit(bool left)
+{
+    return left ? 0x08 : 0x10;
+}
+
+#ifndef SHADOW2D
+// a carried wing pixel takes its sub-pixel of the edge column (0 or 1, 254 or 255 on the right) so dithering keeps its pattern
+void CarryToEdge()
+{
+    highp int scale = int(u3DScale);
+    highp int x = int(gl_FragCoord.x);
+    highp int nx = x / scale - uWideOffset;
+    highp int column = nx < 0 ? (nx & 1) : 254 + (nx & 1);
+    highp int sub = x - (x / scale) * scale;
+    FragXY.x = float((uWideOffset + column) * scale + sub) + 0.5;
+    TexXY.x = float(column) + (float(sub) + 0.5) / float(scale);
+}
+#endif
+
+// GPU::SetWideWeather: the opaque weather pixel a screen's width from this wing pixel on line [row], returned in [pixel] as plane 0
 bool WeatherPixel(int row, out ivec4 pixel)
 {
     pixel = ivec4(0);
@@ -298,7 +329,7 @@ ivec4 WingPixel(int row, int side)
 // This sub-pixel's position in the map's rows (no screen gap); fTexcoord can't give it, as fp16 can round into the next native pixel.
 highp ivec2 FilterSubPixel()
 {
-    highp ivec2 coord = ivec2(gl_FragCoord.xy);
+    highp ivec2 coord = ivec2(FRAG_XY);
     coord.y -= uFilterRowOffset;
     highp int scale = int(u3DScale);
     // the top screen's DS lines start WIDE_TOP rows down (only DS lines get here, see main)
@@ -315,7 +346,7 @@ highp ivec2 FilterSubPixel()
 // What the sub-pixel reads when the map doesn't move it: the native pixel, except identity mode, which must match filter off to the byte.
 ivec2 FilterRowCoord(highp ivec2 native)
 {
-    return uFilterIdentity != 0 ? ivec2(fTexcoord) : native;
+    return uFilterIdentity != 0 ? ivec2(TEX_XY) : native;
 }
 
 // The map texel of the sub-pixel at [scale], by the sub-pixel's center, so every sub-pixel lands in its own native pixel.
@@ -343,7 +374,7 @@ ivec2 FilterPlaneCoord(highp ivec2 subPixel, highp ivec2 native, ivec2 rowCoord,
 ivec4 FilterFetch3D(float xscroll, highp ivec2 subPixel)
 {
 #ifdef WIDE
-    return Fetch3D(fTexcoord.x + xscroll, Row3D());
+    return Fetch3D(TEX_XY.x + xscroll, Row3D());
 #else
     if (uFilterIdentity != 0)
     {
@@ -365,27 +396,35 @@ const char* kCompositorFS_Nearest_Entry = R"(
 void main()
 {
 #ifdef WIDE
+    FragXY = gl_FragCoord.xy;
+    TexXY = fTexcoord;
     int edge = MarginEdge();
+    // a carried wing pixel (CarryToEdge) goes on as a middle one, over a held line too; a margin row has no line, so it doesn't carry
     if (edge >= 0 || fTexcoord.x < 0.0 || fTexcoord.x >= 256.0)
     {
-        // A held line (control word bit 13) takes the wings from an earlier frame; a uniform bit mask for it broke on Adreno.
         int row = edge >= 0 ? edge : int(fTexcoord.y);
         ivec4 ctrl = ivec4(texelFetch(ScreenTex, ivec2(256*3, row), 0));
-        if ((ctrl.g & 0x20) != 0)
+        if (edge < 0 && (ctrl.b & CarryBit(fTexcoord.x < 0.0)) != 0)
+            CarryToEdge();
+        else
         {
-            ivec2 coord = ivec2(gl_FragCoord.xy);
-            int wingW = uWideOffset * int(u3DScale);
-            if (uWideMargin == 0 && coord.x >= wingW)
-                coord.x -= 256 * int(u3DScale);
-            oColor = vec4(texelFetch(HeldWingsTex, coord, 0).rgb, 1.0);
+            // a held line (control word bit 13) takes the wings from an earlier output; a uniform bit mask dropped lines 0-31 on Adreno
+            if ((ctrl.g & 0x20) != 0)
+            {
+                ivec2 coord = ivec2(gl_FragCoord.xy);
+                int wingW = uWideOffset * int(u3DScale);
+                if (uWideMargin == 0 && coord.x >= wingW)
+                    coord.x -= 256 * int(u3DScale);
+                oColor = vec4(texelFetch(HeldWingsTex, coord, 0).rgb, 1.0);
+                return;
+            }
+
+            ivec4 wing = WingPixel(row, WingSide(edge));
+            wing.rgb <<= 2;
+            wing.rgb |= (wing.rgb >> 6);
+            oColor = vec4(vec3(wing.bgr) / 255.0, 1.0);
             return;
         }
-
-        ivec4 wing = WingPixel(row, WingSide(edge));
-        wing.rgb <<= 2;
-        wing.rgb |= (wing.rgb >> 6);
-        oColor = vec4(vec3(wing.bgr) / 255.0, 1.0);
-        return;
     }
 #endif
 
@@ -397,9 +436,9 @@ void main()
     int dispmode = mbright.b & 0x3;
     ivec2 planeCoord = FilterPlaneCoord(subPixel, native, rowCoord, dispmode, int(u3DScale));
 #else
-    ivec4 mbright = ivec4(texelFetch(ScreenTex, ivec2(256*3, int(fTexcoord.y)), 0));
+    ivec4 mbright = ivec4(texelFetch(ScreenTex, ivec2(256*3, int(TEX_XY.y)), 0));
     int dispmode = mbright.b & 0x3;
-    ivec2 planeCoord = ivec2(fTexcoord);
+    ivec2 planeCoord = ivec2(TEX_XY);
 #endif
     ivec4 pixel = ivec4(texelFetch(ScreenTex, planeCoord, 0));
 
@@ -409,8 +448,8 @@ void main()
 
     if (uHiresCap != 0 && (mbright.r & 0x80) != 0)
     {
-        // A hi-res image's rows are bank rows; the second half's rows start at 194 lines, and a wide wing comes before the middle.
-        highp ivec2 coord = ivec2(gl_FragCoord.xy);
+        // a hi-res image's rows are the bank rows; the output has 2 padding lines between halves and wings before the middle
+        highp ivec2 coord = ivec2(FRAG_XY);
         int scale = int(u3DScale);
         if (coord.y >= (194 + 2 * WIDE_MARGIN) * scale)
             coord.y -= (194 + 2 * WIDE_MARGIN) * scale;
@@ -440,7 +479,7 @@ void main()
 #ifdef FILTER2D
             _3dpix = FilterFetch3D(_3dxpos, subPixel);
 #else
-            _3dpix = Fetch3D(fTexcoord.x + _3dxpos, ROW3D);
+            _3dpix = Fetch3D(TEX_XY.x + _3dxpos, ROW3D);
 #endif
 
         bool opaque;
@@ -706,7 +745,7 @@ ivec4 FinishPixel(ivec4 pixel, ivec4 mbright, int dispmode)
 highp ivec2 OutputPixel()
 {
     highp int scale = int(u3DScale);
-    highp ivec2 base = ivec2(gl_FragCoord.xy);
+    highp ivec2 base = ivec2(FRAG_XY);
     if (base.y >= (194 + 2 * WIDE_MARGIN) * scale)
         base.y -= (194 + 2 * WIDE_MARGIN - WIDE_TOP) * scale;
     return base;
@@ -891,24 +930,32 @@ ivec3 MiddleDown3D(ivec4 pixel, ivec4 val2, ivec4 val3, ivec4 mbright, int dispm
 void main()
 {
 #ifdef WIDE
+    FragXY = gl_FragCoord.xy;
+    TexXY = fTexcoord;
     int edge = MarginEdge();
+    // a carried wing pixel goes on as a middle one, as in kCompositorFS_Nearest_Entry
     if (edge >= 0 || fTexcoord.x < 0.0 || fTexcoord.x >= 256.0)
     {
-        // A held line takes the wings from an earlier frame's output, as in kCompositorFS_Nearest_Entry.
         int row = edge >= 0 ? edge : int(fTexcoord.y);
         ivec4 ctrl = ivec4(texelFetch(ScreenTex, ivec2(256*3, row), 0));
-        if ((ctrl.g & 0x20) != 0)
+        if (edge < 0 && (ctrl.b & CarryBit(fTexcoord.x < 0.0)) != 0)
+            CarryToEdge();
+        else
         {
-            highp ivec2 coord = ivec2(gl_FragCoord.xy);
-            highp int wingW = uWideOffset * int(u3DScale);
-            if (uWideMargin == 0 && coord.x >= wingW)
-                coord.x -= 256 * int(u3DScale);
-            oColor = vec4(texelFetch(HeldWingsTex, coord, 0).rgb, 1.0);
+            // a held line takes the wings from an earlier frame's output at this scale, as in kCompositorFS_Nearest_Entry, margins too
+            if ((ctrl.g & 0x20) != 0)
+            {
+                highp ivec2 coord = ivec2(gl_FragCoord.xy);
+                highp int wingW = uWideOffset * int(u3DScale);
+                if (uWideMargin == 0 && coord.x >= wingW)
+                    coord.x -= 256 * int(u3DScale);
+                oColor = vec4(texelFetch(HeldWingsTex, coord, 0).rgb, 1.0);
+                return;
+            }
+
+            oColor = vec4(vec3(WingDown3D(row, WingSide(edge))) / 255.0, 1.0);
             return;
         }
-
-        oColor = vec4(vec3(WingDown3D(row, WingSide(edge))) / 255.0, 1.0);
-        return;
     }
 #endif
 
@@ -941,16 +988,16 @@ void main()
     Block3D base3D = mapBlock;
 #endif
 #else
-    ivec4 mbright = ivec4(texelFetch(ScreenTex, ivec2(256*3, int(fTexcoord.y)), 0));
+    ivec4 mbright = ivec4(texelFetch(ScreenTex, ivec2(256*3, int(TEX_XY.y)), 0));
     int dispmode = mbright.b & 0x3;
-    ivec2 planeCoord = ivec2(fTexcoord);
+    ivec2 planeCoord = ivec2(TEX_XY);
 #endif
     ivec4 pixel = ivec4(texelFetch(ScreenTex, planeCoord, 0));
 
     if (uHiresCap != 0 && (mbright.r & 0x80) != 0)
     {
         // from a hi-res image at the output's scale, as in kCompositorFS_Nearest_Entry
-        highp ivec2 coord = ivec2(gl_FragCoord.xy);
+        highp ivec2 coord = ivec2(FRAG_XY);
         highp int scale = int(u3DScale);
         if (coord.y >= (194 + 2 * WIDE_MARGIN) * scale)
             coord.y -= (194 + 2 * WIDE_MARGIN) * scale;
@@ -2276,6 +2323,15 @@ void OutputPixel(out int row, out int nx, out ivec2 sub)
 }
 
 #ifdef WIDE
+// the field edge carry on a row whose middle this draws: a carried wing pixel shows its edge column's (RepeatColumn) at the same sub-pixel
+bool CarriedWing(int row, int nx)
+{
+    if (nx >= 0 && nx <= 255)
+        return false;
+    int flags = int(texelFetch(ScreenTex, ivec2(256*3, row), 0).b);
+    return (flags & CarryBit(nx < 0)) != 0;
+}
+
 // a wing pixel with no 2D layer of its own is the compositor's, edge checks and all
 vec4 ShadowWingColor()
 {
@@ -2355,6 +2411,15 @@ void main()
     ivec2 sub;
     OutputPixel(row, nx, sub);
     int scale = int(u3DScale);
+#ifdef WIDE
+    // a carried wing pixel: everything is its edge column's, as for a Wide_Repeat one below
+    if (CarriedWing(row, nx))
+    {
+        int ex = RepeatColumn(nx);
+        fTexcoord.x += float(ex - nx);
+        nx = ex;
+    }
+#endif
 
     uvec4 stack = texelFetch(StackTex, ivec2(nx + SHADOW_OFFSET, row), 0);
     uint t0 = stack.x, t1 = stack.y, t2 = stack.z;
@@ -2437,6 +2502,15 @@ void main()
     int row, nx;
     ivec2 sub;
     OutputPixel(row, nx, sub);
+#ifdef WIDE
+    // a carried wing pixel: its edge column's planes and 3D, as for a Wide_Repeat one below
+    if (CarriedWing(row, nx))
+    {
+        int ex = RepeatColumn(nx);
+        fTexcoord.x += float(ex - nx);
+        nx = ex;
+    }
+#endif
 
     // the quads only cover drawn lines, whose pixels the planes pass wrote
     uvec4 planes = texelFetch(PlanesTex, ivec2(nx + SHADOW_OFFSET, row), 0);
@@ -3181,8 +3255,6 @@ uniform uint u3DScale;
 uniform int uWideOffset;
 // the target's rows above DS line 0 (GLCompositor::RowsAbove)
 uniform int uWideTop;
-// GLCompositor::RunWideField drew the carried wings this frame
-uniform int uWideField;
 // GPU::SetWideWeather: the frame's weather layer, while uWideWeather is set (WeatherPixel)
 uniform int uWideWeather;
 uniform mediump usampler2D WideWeatherTex;
@@ -3250,9 +3322,9 @@ void main()
     ivec2 depth = ivec2(NO_DEPTH, FLAG_2D);
     if (fTexcoord.x < 0.0 || fTexcoord.x >= 256.0 || fTexcoord.y < 0.0 || fTexcoord.y >= 192.0)
     {
-        // A wing or margin pixel: only the 3D goes there, on lines that show it; a carried wing shows that 2D instead.
+        // a wing or margin pixel gets only the 3D (WingPixel), except a wing on a carried row, which shows the edge 2D (CarryToEdge)
 #ifdef WIDE
-        bool carried = uWideField != 0 && fTexcoord.y >= 0.0 && fTexcoord.y < 192.0
+        bool carried = fTexcoord.y >= 0.0 && fTexcoord.y < 192.0
                        && (mbright.b & (fTexcoord.x < 0.0 ? 0x08 : 0x10)) != 0;
         // and a weather sprite's pixel is 2D, as in the middle (the main draw's WeatherPixel)
         bool weather = false;
@@ -3281,47 +3353,6 @@ void main()
     }
 
     oColor = EncodeDepth(depth);
-}
-)";
-
-
-// The field edge carry draws one scissored wing at a time, alternating the last two edge columns so dither keeps its pattern.
-const char* kWideFieldFS = R"(#version 320 es
-
-precision highp float;
-precision highp int;
-precision highp sampler2D;
-
-uniform sampler2D uEdges;
-uniform int uScale;
-uniform int uWingLeft;      // native columns left of DS column 0
-uniform int uTop;           // the native row of the top half's line 0, and of the bottom half's
-uniform int uSecond;
-uniform uint uRows[24];
-
-out vec4 oColor;
-
-void main()
-{
-    ivec2 p = ivec2(gl_FragCoord.xy);
-    int row = p.y / uScale;
-    int line;
-    if (row >= uTop && row < uTop + 192)
-        line = row - uTop;
-    else if (row >= uSecond && row < uSecond + 192)
-        line = 192 + row - uSecond;
-    else
-        discard;
-
-    int nx = p.x / uScale - uWingLeft;
-    int side = nx < 0 ? 0 : 1;
-    if (((uRows[side * 12 + (line >> 5)] >> uint(line & 31)) & 1u) == 0u)
-        discard;
-
-    // DS column 0 or 1 on the left, 254 or 255 on the right
-    int column = side * 2 + (nx & 1);
-    int sub = p.x - (p.x / uScale) * uScale;
-    oColor = texelFetch(uEdges, ivec2(column * uScale + sub, p.y), 0);
 }
 )";
 

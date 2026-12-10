@@ -53,9 +53,9 @@ public:
     void SetRenderSettings(int scale, int scale3D, int viewWidth, int margin, int shiftX = 0, int shiftY = 0) noexcept;
     // OutputCap: the output scale for 3D at [scale] when the frontend needs [need]x; need 0 or no fit keeps scale.
     [[nodiscard]] static int CappedScale(int scale, int need, bool anyRatio) noexcept;
-    // OutputCap: whether CappedScale may take a non-dividing scale: bit 2 always, bit 4 never, else while the frontend debands.
-    [[nodiscard]] static bool OutputAnyRatio(const GPU& gpu, const char** why = nullptr) noexcept;
-    // OutputCap: the need the renderers cap by, from the frontend's need or OutputCapNeed; 0 means no cap.
+    // GPU::OutputCap: whether CappedScale may take a scale that doesn't divide the 3D's (bit 2 always, bit 4 never, else when debanding)
+    [[nodiscard]] bool OutputAnyRatio(const GPU& gpu, const char** why = nullptr) const noexcept;
+    // GPU::OutputCap: the need the renderers cap the output by, from the frontend or GPU::OutputCapNeed, 0 for no cap
     [[nodiscard]] int OutputNeed(const GPU& gpu, int frontendNeed) const noexcept;
     // OutputCap3D: the mode the capped draw and capture pass use from now on; builds needed programs once.
     void SetOutputCap3D(const GPU& gpu) noexcept;
@@ -130,6 +130,7 @@ private:
     {
         // what the last draw into each buffer left, and whether TakeOutputLayout has had it yet
         std::array<int, 2> Halves {};
+        std::array<int, 2> DrawnHalves {3, 3};
         std::array<int, 2> Scale {};
         std::array<int, 2> HalfScale {};
         std::array<bool, 2> Drawn {};
@@ -156,34 +157,24 @@ private:
     };
     Comp1xState OneX {};
 
-    // The field edge carry (GPU::WideField) draws the flagged rows' wings from EdgesTex, a copy of the output's edge columns.
+    // the field edge carry's check (GPU::WideField 4), run after the main and shadow draws; Rows has a bit per output line
     struct WideFieldState
     {
-        GLuint Program = 0, EdgesTex = 0, EdgesFB = 0;
-        GLint ScaleLoc = -1, WingLeftLoc = -1, TopLoc = -1, SecondLoc = -1, RowsLoc = -1, EdgesLoc = -1;
-        int EdgesW = 0, EdgesH = 0;
-        bool Failed = false;
-        // whether the pass drew this frame's wings, for the depth pass (kCompositorDepthFS)
-        bool Ran = false;
         std::array<u32, 24> Rows {};
         std::vector<u8> Readback;
         u32 Frames = 0, CarriedFrames = 0, LeftRows = 0, RightRows = 0, Checks = 0, Mismatches = 0;
     };
     WideFieldState WideField {};
-    static constexpr int WideFieldUnit = 14;
-    void RunWideField(const GPU& gpu, int backbuf) noexcept;
-    bool PrepareWideField(int backbuf) noexcept;
-    void DrawWideField(int backbuf, bool left, bool right) noexcept;
+    void RunWideFieldCheck(int backbuf) noexcept;
     void CheckWideField(int backbuf) noexcept;
     void LogWideField(u32 left, u32 right) noexcept;
-    void FreeWideField() noexcept;
 
     // The frontend's depth of field: its texture, framebuffer and depth pass program per view; a failure leaves the frame without depth.
     struct DepthProgram
     {
         GLuint Program = 0;
         GLint ScaleLoc = -1, HiresCapLoc = -1, WideRatioLoc = -1, WideOffsetLoc = -1, WideShiftLoc = -1, WideTopLoc = -1;
-        GLint WideFieldLoc = -1, WideWeatherLoc = -1;
+        GLint WideWeatherLoc = -1;
     };
     struct DepthOutState
     {
@@ -235,6 +226,8 @@ private:
     GLuint CompScaleLoc = 0;
     GLuint CompHiresCapLoc = 0;
     bool CompShaderForHighScale = false;
+    // GL_RENDERER names a Tegra GPU, where fractional DOWN3D costs more than debandfold saves
+    bool IsTegra = false;
     void SetupCompShader() noexcept;
     void BuildCompShader(bool highScale) noexcept;
 

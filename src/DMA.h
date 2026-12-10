@@ -21,6 +21,7 @@
 
 #include <array>
 #include "types.h"
+#include "DMA_Timings.h"
 
 namespace melonDS
 {
@@ -62,11 +63,7 @@ public:
             Start();
     }
 
-    void StopIfNeeded(u32 mode)
-    {
-        if (mode == StartMode)
-            Cnt &= ~0x80000000;
-    }
+    void StopIfNeeded(u32 mode);
 
     void StallIfRunning()
     {
@@ -100,7 +97,8 @@ private:
     bool IsGXFIFODMA {};
 
     u32 MRAMBurstCount {};
-    std::array<u8, 256> MRAMBurstTable;
+    const u8* MRAMBurstTablePtr = DMATiming::MRAMDummy.data();
+    std::array<u8, 256> SavedMRAMBurstTable = DMATiming::MRAMDummy;
 };
 
 }

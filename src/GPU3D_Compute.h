@@ -339,12 +339,13 @@ private:
     GLuint PixelBuffer {};
     GLuint EarlyPixelBuffer {};
     GLuint CaptureFrameBuffer {};
-    // A fence after the capture readback, polled before the map.
+    // resolved capture spin budget in µs, 0 on Tegra when GPU::CaptureSpinUs is -1
+    int CaptureSpinUs = 0;
+    // fences after the capture readback, polled before the map while CaptureSpinUs > 0
     GLsync CaptureFence = nullptr;
     GLsync EarlyCaptureFence = nullptr;
     // The early readback is still what line 0 would read; anything drawing into the low-res image clears it.
     bool EarlyCapture = false;
-    int CaptureSpinUs = 0;
 #ifdef MELONADE_DEBUG_TOOLS
     // when RenderFrame last started (ns), for the capture stats
     s64 RenderFrameStartNs = 0;
@@ -559,6 +560,7 @@ private:
     int FrameTargetWidth(const GPU& gpu) noexcept;
     void KeepFramebuffer() noexcept;
     void ReadBackCaptureFrame(GLuint pixelBuffer, GLsync& fence) noexcept;
+    [[nodiscard]] int ResolveCaptureSpinUs(int requested) const noexcept;
     void DropEarlyCapture() noexcept;
     s32 WideVertexX(s32 hiresx) const;
     s32 WideVertexY(s32 hiresy) const;
@@ -589,6 +591,8 @@ private:
     GLint MaxFragmentSSBOs = 0;
     // GL_RENDERER names an Adreno GPU, from New: GPU::SporkBatchDraws -1 batches the draws there
     bool IsAdreno = false;
+    // GL_RENDERER names a Tegra GPU, from New: GPU::CaptureSpinUs -1 resolves to 0 there
+    bool IsTegra = false;
     // GPU::SporkBatchDraws as Reset last saw it
     int SporkBatchDrawsWanted = -1;
     // Whether programs were built for batched draws and why, for the SPORK line.

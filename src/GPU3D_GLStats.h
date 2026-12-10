@@ -66,7 +66,7 @@ struct GLTimerStats
     enum SetKind { Set_Render, Set_Capture, Set_Blit, Set_Kinds };
 
     static constexpr int SetCount = 24;
-    // A render uses up to 7 queries, a capture readback 1, a Blit up to 11.
+    // a render uses up to 8 sets, a capture readback 1, a Blit up to 11; past this a Begin only ends the pass before
     static constexpr int SetQueries = 12;
     static_assert(GLPass::Count <= 32, "the passes a set ran are a u32 mask");
 
