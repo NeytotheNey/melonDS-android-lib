@@ -511,6 +511,7 @@ void NDS::Reset()
     ARM7.Reset();
 
     CPUStop = 0;
+    ARM9GXFIFODMAMask = 0;
 
     memset(Timers, 0, 8*sizeof(Timer));
     TimerCheckMask[0] = 0;
@@ -1057,8 +1058,7 @@ u32 NDS::RunFrame()
         break;
     }
 
-    // The frontend reads the framebuffers and saves states between frames, so the 2D thread must be done.
-    // GPU::FinishFrame already synced it, unless the frame stopped early (sleep mode or a stop)
+    // The frontend reads framebuffers and saves states between frames, so the 2D thread must be done (FinishFrame may skip its sync).
     GPU.Sync2D();
 
     // Ensure the last audio samples produced for this frame are available to the frontend immediately

@@ -45,8 +45,7 @@ void SetLineBit(u64* lines, u32 line) noexcept
     lines[line >> 6] |= 1ull << (line & 63);
 }
 
-// the lines 0-191 a sprite starting at y covers with height rows, as SoftRenderer::DrawSprites
-// tests them: ((line - y) & 0xFF) < height
+// The lines 0-191 a sprite at y with height rows covers, as SoftRenderer::DrawSprites tests: ((line - y) & 0xFF) < height.
 void MarkLines(u64* lines, u32 y, u32 height) noexcept
 {
     for (u32 line = 0; line < 192; line++)
@@ -74,8 +73,7 @@ struct HookTimer
     }
 };
 
-// Shadow2DRecorder::Generation's source, for every recorder in the process. 0 is never handed out,
-// as a compositor that has uploaded nothing holds it
+// Source of Shadow2DRecorder::Generation for every recorder; 0 is never handed out, as an empty compositor holds it.
 std::atomic<u32> NextGeneration {1};
 
 // the flats in the order GPU::MakeVRAMFlat_2DBGCoherent and 2DOBJCoherent pass their dirty sets
@@ -118,6 +116,10 @@ void Shadow2DRecorder::Reset() noexcept
     Sprites.clear();
     WindowSprites.clear();
     OldPages.clear();
+    CarryFrame = 0;
+    memset(EdgeSeen, 0, sizeof(EdgeSeen));
+    memset(EdgeHeld, 0, sizeof(EdgeHeld));
+    ObjHeld.clear();
 }
 
 const u8* Shadow2DRecorder::PageSource(const GPU& gpu, u32 page) const noexcept
@@ -208,8 +210,7 @@ void Shadow2DRecorder::NoteLine(GPU2D::LineJob& job, u32& paletteDirty, bool win
     HookTimer timer(Logging ? &RecorderNs : nullptr);
     const u32 line = job.Line;
 
-    // the palette: a page whose colors really changed after line 0 sends the unit's earlier lines
-    // to the CPU. the backdrop color doesn't count, as each line's block has its own
+    // A palette page whose colors changed after line 0 sends the unit's earlier lines to the CPU; the backdrop color doesn't count.
     for (u32 page = 0; page < 4; page++)
     {
         if (PaletteSynced && !(paletteDirty & (1u << page)))
@@ -264,9 +265,7 @@ void Shadow2DRecorder::WriteBlock(const GPU2D::LineJob& job, u32 num, bool winEd
     const u32 line = job.Line;
     u32* block = &job.Framebuffer[num][GPU2D::AccelShadowStateStart + line * GPU2D::ShadowStateWords];
 
-    // the BGs drawn as text BGs, affine BGs (DrawBG_Affine) and tiled extended BGs (DrawBG_Extended
-    // with a 16-bit tilemap), and BG0 as the 3D layer, as DrawScanlineBGMode<N>, 6 and 7 pick them.
-    // bitmap extended BGs and mode 6's large BG are other (increment 7)
+    // The BGs drawn as text, affine and tiled extended BGs, and BG0 as the 3D layer; bitmap extended BGs and mode 6 stay on the CPU.
     u32 mode = u.DispCnt & 0x7;
     bool bg0Is3D = !num && (u.DispCnt & 0x8);
     u32 text = 0, affine = 0, ext = 0, other = 0;
@@ -310,21 +309,10 @@ void Shadow2DRecorder::WriteBlock(const GPU2D::LineJob& job, u32 num, bool winEd
             mosaicBG = true;
     }
 
-    // feature-eligible: the base rules, then the increments' (text BGs and normal sprites, increment
-    // 1; affine and tiled extended BGs, increment 2, from the line's latched reference points in the
-    // block, so a game rewriting them mid-frame is drawn as the CPU draws it). BLDCNT blending
-    // (increment 5) is all done by the composite, but for one case: without
-    // EngineBNoHold, unit B's pass starts with the second plane unit A's pass of the line left
-    // (SoftRenderer only clears it with EngineBNoHold), so where B draws nothing over the backdrop,
-    // an alpha blend with the backdrop as 1st target blends with that leftover, which the shadow
-    // doesn't have. those lines stay on the CPU
+    // Without EngineBNoHold unit B starts from unit A's leftover plane 2, which the shadow lacks, so these lines stay on the CPU.
     bool blendLeftover = num && !job.EngineBNoHold && ((u.BlendCnt >> 6) & 0x3) == 1
         && (u.BlendCnt & 0x0020) && (u.BlendCnt & 0x3F00);
-    // windows (increment 4) are worked out by the planes pass from the block, but for two cases.
-    // CalculateWindowMask tests the whole Win0Active/Win1Active word against 3, and the block keeps
-    // 16 bits of each, which only bits 0-1 should ever use: a savestate can load anything there.
-    // and an affine OBJ window sprite needs increment 3, so with the OBJ window on its lines stay
-    // on the CPU as an affine sprite's do
+    // Windows come from the planes pass except stray Win active bits and affine OBJ window sprites; those lines stay on the CPU.
     bool windows = (u.DispCnt & 0xE000) != 0;
     bool winState = ((u.DispCnt & 0x2000) && (u.Win0Active & ~0x3u)) || ((u.DispCnt & 0x4000) && (u.Win1Active & ~0x3u));
     bool winRot = (u.DispCnt & 0x8000) && LineBit(e.SpriteWinRot, line);
@@ -351,6 +339,28 @@ void Shadow2DRecorder::WriteBlock(const GPU2D::LineJob& job, u32 num, bool winEd
         wideModes = 0x155;      // Wide_Draw for BG0-3 and OBJ
         wideLeft = 0xFFFFFFFF;
         wideRight = 0xFFFFFFFF;
+    }
+    else if (!num && WideModes)
+    {
+        wideModes = WideModes;
+        wideLeft = WideLeft;
+        wideRight = WideRight;
+        // A BG in Wide_Repeat counts as a text BG only over every BG drawn past the edge, or it would cut the wide layer into strips.
+        for (u32 bg = 0; bg < 4; bg++)
+        {
+            if (((wideModes >> (bg * 2)) & 0x3) != Wide_Repeat)
+                continue;
+            bool over = (text & (1 << bg)) != 0;
+            for (u32 d = 0; d < 4 && over; d++)
+            {
+                if (((wideModes >> (d * 2)) & 0x3) != Wide_Draw || !((text | affine | ext) & (1 << d)))
+                    continue;
+                u32 prio = u.BGCnt[bg] & 0x3, under = u.BGCnt[d] & 0x3;
+                over = prio < under || (prio == under && bg < d);
+            }
+            if (!over)
+                wideModes &= ~(0x3u << (bg * 2));
+        }
     }
     bool wide = wideModes && ((text | affine | ext) || (u.LayerEnable & 0x10));
 
@@ -496,8 +506,7 @@ void Shadow2DRecorder::NoteSprites(const GPU2D::LineJob& job, u32& oamDirty) noe
         if (OAMSynced && (oamDirty & (1u << num)))
             changed = memcmp(e.OAM, oam, 0x400) != 0;
 
-        // what SoftRenderer::DrawSprites reads besides OAM: the unit and sprites on, the tile and
-        // bitmap mappings and boundaries, and the extended palette bit
+        // What SoftRenderer::DrawSprites reads besides OAM: unit and sprites on, tile and bitmap mappings, the extended palette bit.
         u32 key = (u.Enabled && u.OBJEnable) ? ((u.DispCnt & 0x80700070) | 1) : 0;
         if (e.RunStart >= 0 && (changed || key != e.RunKey))
             FlushRun(num, line);
@@ -530,9 +539,7 @@ void Shadow2DRecorder::NoteSprites(const GPU2D::LineJob& job, u32& oamDirty) noe
     oamDirty &= ~0x3u;
 }
 
-// the lines the run's affine sprites and mosaic sprites cover, which stay on the CPU in increment 1,
-// and those its affine OBJ window sprites cover, which do where the OBJ window is on. OBJ window
-// sprites ignore the mosaic bit (SoftRenderer::DrawSprites)
+// The lines the run's affine and mosaic sprites cover stay on the CPU, as do affine OBJ window sprites' where the OBJ window is on.
 void Shadow2DRecorder::ScanRun(Engine& e) noexcept
 {
     memset(e.RunRot, 0, sizeof(e.RunRot));
@@ -576,8 +583,7 @@ void Shadow2DRecorder::ScanRun(Engine& e) noexcept
     }
 }
 
-// the run's normal sprites, and its OBJ window sprites, become instances, one per sprite and stretch
-// of lines it covers
+// The run's normal and OBJ window sprites become instances, one per sprite and stretch of lines.
 void Shadow2DRecorder::FlushRun(u32 num, u32 end) noexcept
 {
     Engine& e = Engines[num];
@@ -597,9 +603,7 @@ void Shadow2DRecorder::FlushRun(u32 num, u32 end) noexcept
         if (attr0 & 0x0300)
             continue;
         u32 mode = (attr0 >> 10) & 0x3;
-        // an OBJ window sprite is drawn as a tiled one whatever its mode, and without mosaic, into
-        // the OBJ window (SoftRenderer::DrawSprites and DrawSprite_Normal<true>). it only matters
-        // where the BG pass turns the OBJ window on, which isn't known yet, so it's always drawn
+        // An OBJ window sprite is always drawn as a tiled one without mosaic, as the BG pass's OBJ window setting isn't known yet.
         bool window = mode == 2;
         if ((attr0 & 0x1000) && !window)
             continue;
@@ -609,42 +613,278 @@ void Shadow2DRecorder::FlushRun(u32 num, u32 end) noexcept
 
         u32 size = (attr0 >> 14) | ((attr1 & 0xC000) >> 12);
         s32 width = SpriteWidths[size];
-        s32 height = SpriteHeights[size];
         s32 xpos = (s32)((u32)attr1 << 23) >> 23;
         if (xpos <= -width)
             continue;
 
-        // the lines with ((line - y) & 0xFF) < height: [y, y + height) and what wraps past 255
-        u32 y = attr0 & 0xFF;
-        u32 pieces[2][2] = {{y, std::min<u32>(y + height, 256)}, {0, y + height > 256 ? y + height - 256 : 0}};
-        for (auto& piece : pieces)
+        if (!AddInstances(num, start, end, i, attr0, attr1, attr2, xpos, window))
+            return;
+    }
+
+    if (!num && ObjWideMode(0) != Wide_Off)
+        AddOffscreenNeighbors(start, end);
+}
+
+bool Shadow2DRecorder::AddInstances(u32 num, u32 start, u32 end, u32 index, u16 attr0, u16 attr1, u16 attr2, s32 xpos,
+                                    bool window) noexcept
+{
+    Engine& e = Engines[num];
+    u32 size = (attr0 >> 14) | ((attr1 & 0xC000) >> 12);
+    s32 width = SpriteWidths[size];
+    s32 height = SpriteHeights[size];
+
+    // the lines with ((line - y) & 0xFF) < height: [y, y + height) and what wraps past 255
+    u32 y = attr0 & 0xFF;
+    u32 pieces[2][2] = {{y, std::min<u32>(y + height, 256)}, {0, y + height > 256 ? y + height - 256 : 0}};
+    for (auto& piece : pieces)
+    {
+        u32 first = std::max(piece[0], start);
+        u32 last = std::min(piece[1], end);
+        if (first >= last)
+            continue;
+
+        if (Sprites.size() + WindowSprites.size() >= MaxInstances)
         {
-            u32 first = std::max(piece[0], start);
-            u32 last = std::min(piece[1], end);
-            if (first >= last)
-                continue;
+            for (u32 l = start; l < end; l++)
+                SetLineBit(e.Overflow, l);
+            return false;
+        }
 
-            if (Sprites.size() + WindowSprites.size() >= MaxInstances)
+        Instance inst;
+        inst.X = xpos;
+        inst.Row = (window ? ObjWindowRow : 0) + num * 192 + first;
+        inst.Width = width;
+        inst.Lines = last - first;
+        inst.FirstRow = (first - y) & 0xFF;
+        inst.Attr0 = attr0;
+        inst.Attr1 = attr1;
+        inst.Attr2 = attr2;
+        inst.Index = index;
+        inst.DispCnt = e.RunDispCnt;
+        inst.Flags = num | (window ? 2 : 0);
+        inst.Height = height;
+        (window ? WindowSprites : Sprites).push_back(inst);
+    }
+    return true;
+}
+
+u32 Shadow2DRecorder::ObjWideMode(u32 num) const noexcept
+{
+    if (Wide == 1)
+        return Wide_Draw;
+    return num ? Wide_Off : (WideModes >> 8) & 0x3;
+}
+
+// From PokeDaisy's EXPAND (GPL-3.0): draw unused off-screen sprites' neighbors past the edge, flush beside the drawn piece.
+void Shadow2DRecorder::AddOffscreenNeighbors(u32 start, u32 end) noexcept
+{
+    struct Piece { u16 Attr0, Attr1, Attr2; u32 Index; s32 X, Width; };
+    Piece drawn[128], off[128];
+    int numDrawn = 0, numOff = 0;
+    const u16* oam = (const u16*)Engines[0].OAM;
+    for (u32 i = 0; i < 128; i++)
+    {
+        u16 attr0 = oam[i * 4];
+        u16 attr1 = oam[i * 4 + 1];
+        u16 attr2 = oam[i * 4 + 2];
+        // normal and semi-transparent tiled sprites without mosaic, as FlushRun draws them
+        if ((attr0 & 0x0300) || (attr0 & 0x1000) || ((attr0 >> 10) & 0x3) >= 2)
+            continue;
+        u32 size = (attr0 >> 14) | ((attr1 & 0xC000) >> 12);
+        s32 width = SpriteWidths[size];
+        s32 xpos = (s32)((u32)attr1 << 23) >> 23;
+        Piece p = {attr0, attr1, attr2, i, xpos, width};
+        if (xpos > -width)
+            drawn[numDrawn++] = p;
+        else
+            off[numOff++] = p;
+    }
+
+    for (bool more = numOff > 0; more;)
+    {
+        more = false;
+        for (int i = 0; i < numOff && !more; i++)
+        {
+            Piece o = off[i];
+            for (int j = 0; j < numDrawn && !more; j++)
             {
-                for (u32 l = start; l < end; l++)
-                    SetLineBit(e.Overflow, l);
-                return;
+                const Piece& c = drawn[j];
+                // the same line (Y) and shape, size, priority and palette
+                if ((o.Attr0 & 0xC0FF) != (c.Attr0 & 0xC0FF) || (o.Attr1 & 0xC000) != (c.Attr1 & 0xC000)
+                    || (o.Attr2 & 0xFC00) != (c.Attr2 & 0xFC00))
+                    continue;
+                for (s32 x : {o.X, o.X + 512, o.X - 512})
+                {
+                    if (x + o.Width != c.X && c.X + c.Width != x)
+                        continue;
+                    o.X = x;
+                    if (!AddInstances(0, start, end, o.Index, o.Attr0, o.Attr1, o.Attr2, x, false))
+                        return;
+                    drawn[numDrawn++] = o;
+                    off[i] = off[--numOff];
+                    more = true;
+                    break;
+                }
             }
+        }
+    }
+}
 
-            Instance inst;
-            inst.X = xpos;
-            inst.Row = (window ? ObjWindowRow : 0) + num * 192 + first;
-            inst.Width = width;
-            inst.Lines = last - first;
-            inst.FirstRow = (first - y) & 0xFF;
-            inst.Attr0 = attr0;
-            inst.Attr1 = attr1;
-            inst.Attr2 = attr2;
-            inst.Index = i;
-            inst.DispCnt = e.RunDispCnt;
-            inst.Flags = num | (window ? 2 : 0);
-            inst.Height = height;
-            (window ? WindowSprites : Sprites).push_back(inst);
+// From PokeDaisy's EXPAND (GPL-3.0): carry a box at the screen's side a few pixels past it and close it with its outline.
+void Shadow2DRecorder::WorkOutCarry(const u32* fb, u32* copy) noexcept
+{
+    constexpr int EdgeBand = 5;         // pixels in from the edge that have to be one color
+    constexpr u8 EdgeSteady = 8;        // game frames a sprite and the edge pixel have to hold
+    constexpr int BoxRun = 3;           // how far a box goes past the edge before its end
+    constexpr int BoxCorner[2] = {2, 1};// how much shorter its first and last two rows are
+
+    // Game frames since the last run; 0 for a second run of the same frame; after a gap the held state starts over.
+    u32 step = Frame - CarryFrame;
+    if (CarryFrame == 0 || step > 2)
+    {
+        memset(EdgeSeen, 0, sizeof(EdgeSeen));
+        memset(EdgeHeld, 0, sizeof(EdgeHeld));
+        ObjHeld.clear();
+        step = 1;
+    }
+    CarryFrame = Frame;
+
+    auto plane0 = [&](int y, int x) { return fb[y * GPU2D::AccelLineWords + x]; };
+    auto carrying = [&](int y)
+    {
+        const u32* b = &copy[y * GPU2D::ShadowStateWords];
+        return (b[W_Flags] & F_Drawn) && !(b[W_Flags] & F_UnitB) && !(b[W_Flags] & (0x3u << F_HiresShift))
+            && (b[W_Wide] & Wide_CarryBoxes);
+    };
+
+    // The battle's 3D over its background (BG0 shown, not under BG3), from the middle line: a sprite behind it is scenery, never carried.
+    const u32* mid = &copy[96 * GPU2D::ShadowStateWords];
+    u32 dispcnt = mid[W_DispCnt];
+    u32 bg0Prio = mid[W_BGCnt01] & 0x3, bg3Prio = (mid[W_BGCnt23] >> 16) & 0x3;
+    bool battle3D = (dispcnt & 0x8) && (dispcnt & 0x100) && bg0Prio <= bg3Prio;
+
+    // Sprites are known by tiles, palette, shape, size and X, not Y (it bobs) nor OAM slot (the game reshuffles it).
+    static constexpr int sizes[3][4][2] = {
+        {{8, 8}, {16, 16}, {32, 32}, {64, 64}}, {{16, 8}, {32, 8}, {32, 16}, {64, 32}}, {{8, 16}, {8, 32}, {16, 32}, {32, 64}},
+    };
+    bool edgeObj[2][192] {};
+    ObjHeldNext.clear();
+    const u16* oam = (const u16*)Engines[0].OAM;
+    for (int i = 0; i < 128; i++)
+    {
+        u16 a0 = oam[i * 4], a1 = oam[i * 4 + 1], a2 = oam[i * 4 + 2];
+        u64 key = (u64)(a0 & 0xC300) | (u64)(a1 & 0xF1FF) << 16 | (u64)a2 << 32;
+        u8 held = 0;
+        for (auto& [k, n] : ObjHeld)
+            if (k == key)
+            {
+                held = (u8)std::min<u32>(255, n + step);
+                break;
+            }
+        ObjHeldNext.emplace_back(key, held);
+        if (!(a0 & 0x100) && (a0 & 0x200))
+            continue;
+        int shape = (a0 >> 14) & 3;
+        if (shape == 3)
+            continue;
+        int w = sizes[shape][(a1 >> 14) & 3][0], h = sizes[shape][(a1 >> 14) & 3][1];
+        if ((a0 & 0x300) == 0x300)
+        {
+            w *= 2;
+            h *= 2;
+        }
+        int x = a1 & 0x1FF, y = a0 & 0xFF;
+        if (x >= 256) x -= 512;
+        if (y >= 192) y -= 256;
+        int prio = (a2 >> 10) & 3;
+        if ((battle3D && prio > (int)bg0Prio) || held < EdgeSteady)
+            continue;
+        bool left = x <= 0 && x + w > 0, right = x < 256 && x + w >= 256;
+        for (int r = std::max(0, y); r < std::min(192, y + h); r++)
+        {
+            edgeObj[0][r] |= left;
+            edgeObj[1][r] |= right;
+        }
+    }
+    ObjHeld.swap(ObjHeldNext);
+
+    for (int side = 0; side < 2; side++)
+    {
+        int ex = side ? 255 : 0;
+        // each row's edge pixel, held give or take a row (a box bobbing a pixel still holds)
+        u32 now[192];
+        for (int y = 0; y < 192; y++)
+            now[y] = plane0(y, ex);
+        for (int y = 0; y < 192; y++)
+        {
+            const u32* was = EdgeSeen[side];
+            bool held = now[y] == was[y] || (y > 0 && now[y] == was[y - 1]) || (y + 1 < 192 && now[y] == was[y + 1]);
+            EdgeHeld[side][y] = held ? (u8)std::min<u32>(255, EdgeHeld[side][y] + step) : 0;
+        }
+        memcpy(EdgeSeen[side], now, sizeof(now));
+
+        // the rows a held sprite shows at the edge on, and the ones of them sure of their color
+        bool covered[192] {}, sure[192] {};
+        for (int y = 0; y < 192; y++)
+        {
+            if (!edgeObj[side][y] || !carrying(y) || !((now[y] >> 24) & 0x90))
+                continue;
+            covered[y] = true;
+            bool band = true;
+            for (int k = 1; k < EdgeBand && band; k++)
+                band = plane0(y, side ? 255 - k : k) == now[y];
+            sure[y] = band && EdgeHeld[side][y] >= EdgeSteady;
+        }
+        // Each covered row takes the nearest sure row of its run, the one above on a tie.
+        int above[192], below[192], carryRow[192];
+        for (int y = 0, last = -1; y < 192; y++)
+        {
+            if (!covered[y])
+                last = -1;
+            else if (sure[y])
+                last = y;
+            above[y] = last;
+        }
+        for (int y = 191, last = -1; y >= 0; y--)
+        {
+            if (!covered[y])
+                last = -1;
+            else if (sure[y])
+                last = y;
+            below[y] = last;
+        }
+        for (int y = 0; y < 192; y++)
+        {
+            int up = above[y], down = below[y];
+            carryRow[y] = !covered[y] ? -1 : up < 0 ? down : down < 0 || y - up <= down - y ? up : down;
+        }
+        // Each run of carried rows ends past BoxRun in its outline: its first row's color, as thick as that line, corners stepped.
+        u32* out = &copy[0];
+        for (int y = 0; y < 192; y++)
+            out[y * GPU2D::ShadowStateWords + (side ? W_CarryRight : W_CarryLeft)] = 0;
+        for (int y = 0; y < 192;)
+        {
+            if (carryRow[y] < 0)
+            {
+                y++;
+                continue;
+            }
+            int r1 = y;
+            while (r1 + 1 < 192 && carryRow[r1 + 1] >= 0)
+                r1++;
+            auto color = [&](int r) { return plane0(carryRow[r], ex); };
+            int t = 1;
+            while (y + t <= r1 && t < 3 && color(y + t) == color(y))
+                t++;
+            for (int r = y; r <= r1; r++)
+            {
+                int k = std::min(r - y, r1 - r);
+                int end = BoxRun + t - (k < 2 ? BoxCorner[k] : 0);
+                out[r * GPU2D::ShadowStateWords + (side ? W_CarryRight : W_CarryLeft)] = Carry_On
+                    | ((u32)carryRow[r] << Carry_RowShift) | ((u32)carryRow[y] << Carry_CapRowShift)
+                    | ((u32)(end - t) << Carry_FillEndShift) | ((u32)end << Carry_CapEndShift);
+            }
+            y = r1 + 1;
         }
     }
 }
@@ -658,23 +898,27 @@ void Shadow2DRecorder::Finalize() noexcept
     }
 }
 
-u32 Shadow2DRecorder::LineReason(const u32* block) const noexcept
+u32 Shadow2DRecorder::LineReason(const u32* block, bool pastMemChange, bool pastRotSprite) const noexcept
 {
     if (block[W_Frame] != Frame || Broken)
         return R_Frame;
 
     u32 flags = block[W_Flags];
     u32 reason = (flags >> F_ReasonShift) & 0x1F;
+    u32 line = (block[W_Lines] >> 16) & 0xFFFF;
+    const Engine& e = Engines[flags & F_UnitB];
+    // An affine sprite's line goes on to the rest, but not one with an affine OBJ window sprite and the OBJ window on.
+    if (pastRotSprite && reason == R_RotSprite && line < 192
+        && !((block[W_DispCnt] & 0x8000) && LineBit(e.SpriteWinRot, line)))
+        reason = R_None;
     if (reason != R_None)
         return reason;
 
-    u32 line = (block[W_Lines] >> 16) & 0xFFFF;
     if (line >= 192)
         return R_Frame;
-    const Engine& e = Engines[flags & F_UnitB];
     if (!LineBit(e.BGNoted, line) || !LineBit(e.SpriteNoted, line))
         return R_Frame;
-    if (line < e.LastChangeBG || line < e.LastChangeOBJ)
+    if (!pastMemChange && (line < e.LastChangeBG || line < e.LastChangeOBJ))
         return R_MemChanged;
     if (LineBit(e.Overflow, line))
         return R_InstanceCap;

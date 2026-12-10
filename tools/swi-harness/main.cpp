@@ -16,17 +16,7 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-// Headless SWI logging harness.
-//
-//   swi-harness <rom.nds> --bios official <dir> | --bios file <dir> | --bios free
-//               --frames N --out <dir> [--shot-every N] [--blob-max BYTES]
-//               [--blob-total BYTES] [--jit]
-//
-// Both BIOS modes use the same generated firmware, the same RTC date and
-// direct boot, so only the BIOS differs between runs. Writes swi.jsonl,
-// outputs.bin (raw output buffers of the memory-writing SWIs), frames.tsv
-// (white/color stats per screenshot), core.log and BMP screenshots of both
-// screens (top above bottom).
+// Headless SWI logging harness; Usage() lists the options.
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -377,6 +367,8 @@ u64 GetUSCount()
 // saves are thrown away so both runs start from the same blank save
 void WriteNDSSave(const u8* savedata, u32 savelen, u32 writeoffset, u32 writelen, void* userdata) {}
 void WriteGBASave(const u8* savedata, u32 savelen, u32 writeoffset, u32 writelen, void* userdata) {}
+void SyncNDSSave(const u8* savedata, u32 savelen, void* userdata) {}
+void SyncGBASave(const u8* savedata, u32 savelen, void* userdata) {}
 void WriteFirmware(const Firmware& firmware, u32 writeoffset, u32 writelen, void* userdata) {}
 void WriteDateTime(int year, int month, int day, int hour, int minute, int second, void* userdata) {}
 
@@ -514,8 +506,7 @@ bool LoadDSiBIOS(const std::string& path, DSiBIOSImage& out)
     return ok;
 }
 
-// opens the NAND like the app's loadNAND, including the touch calibration patch;
-// readonly opens it read-only and skips the patch, so the file is never written
+// Opens the NAND like the app's loadNAND, with the touch calibration patch; readonly skips the patch, so it is never written.
 std::optional<DSi_NAND::NANDImage> LoadNAND(const std::string& path, const DSiBIOSImage& arm7ibios, bool readonly)
 {
     Platform::FileHandle* nandfile = Platform::OpenFile(path,
@@ -887,8 +878,7 @@ int main(int argc, char** argv)
     {
         auto arm9ibios = std::make_unique<DSiBIOSImage>();
         auto arm7ibios = std::make_unique<DSiBIOSImage>();
-        // the NAND is decrypted with the ES key from the official ARM7i BIOS, also when
-        // the emulated DSi BIOS is FreeBIOS (which has no keys): handed over, never inspected
+        // The NAND is decrypted with the ES key from the official ARM7i BIOS, also with FreeBIOS (no keys): handed over, never inspected.
         auto keybios = std::make_unique<DSiBIOSImage>();
         if (!LoadDSiBIOS(dsidir + "/bios7.bin", *keybios))
         {
@@ -1035,8 +1025,7 @@ int main(int argc, char** argv)
     {
         shadowLog = fopen((outdir + "/shadow2d.log").c_str(), "w");
         replay.Log = shadowLog;
-        // needs the blocks, so only with --accel. not with --threaded2d either: line 192 can come
-        // before the 2D thread has drawn the last lines
+        // Needs the blocks, so only with --accel; not with --threaded2d, as line 192 can come before the 2D thread drew the last lines.
         if (accel && !threaded2d)
         {
             nds->GPU.Shadow2D->FrameHook = Shadow2DReplay::Frame;
@@ -1105,8 +1094,7 @@ int main(int argc, char** argv)
 
         if (shadowLog && ((frame + 1) % shadow2d) == 0)
         {
-            // what the recorder would let the compositor draw (its part of the decision), counted at
-            // line 192 of each frame (Shadow2DRecorder::CountFrame)
+            // What the recorder would let the compositor draw, counted at line 192 of each frame.
             Shadow2DRecorder& rec = *nds->GPU.Shadow2D;
             u32 total = 0;
             for (u32 count : rec.ReasonCounts) total += count;

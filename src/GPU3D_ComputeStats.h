@@ -21,14 +21,7 @@
 
 namespace melonDS::ComputePass
 {
-// what the compute renderer's GPU timers tell apart (GPU::ComputeTimers): the passes of
-// ComputeRenderer::RenderFrame, then the GL compositor's parts (GLCompositor::RenderFrame), which
-// the OpenGL renderer's GLTIME splits the same way (GLPass in GPU3D_GLStats.h). Comp is its draw
-// and CompHires the same draw on a frame that shows hi-res captures (the hi-res display); CompExtra
-// is the state setup and CPU work between the parts that follow it: the GPU 2D shadow's uploads and
-// OBJ pass, the screen texture uploads, filtered 2D's map passes, the shadow's composite, the held
-// wings' copy and the hi-res capture pass. the logs print comp as Comp + CompHires and compx as
-// everything from CompExtra on, as they were before the split
+// What the compute GPU timers tell apart: RenderFrame passes, then the GL compositor's parts.
 enum
 {
     Clear, Interp, Bin, Offs, Sort, Rast, Depth, Final,
@@ -61,60 +54,10 @@ enum
 namespace melonDS
 {
 
-// debug builds only, compute renderer: the COMPTIME, COMPSYNC and COMPPEAK logs
-// (debug.melonade.computetimers, computesync and computepeaks, see DebugProperties.h). the renderer
-// makes one at the first RenderFrame with a switch on, so while all are off it costs nothing.
-// emulator thread only, GL context current.
-//
-// COMPTIME, once a second, is GPU time from GL_EXT_disjoint_timer_query. only one
-// GL_TIME_ELAPSED_EXT query can run at a time, so the passes are timed back to back: a pass is its
-// dispatches and the barrier after them. nothing waits for a result. each RenderFrame and each Blit
-// fills a set of queries from a ring, and a set is read once its last query is available, some
-// frames later. while the ring is full, sets go untimed
-//   frames skipped  RenderFrame calls that rendered, and that took the identical-frame skip
-//   clear..final    ms per timed render. clear is ClearCoarseBinMask and ClearIndirectWorkCount,
-//                   rast every variant's dispatch
-//   comp compx      ms per timed Blit: the compositor's draw, and everything else it runs from the
-//                   GPU 2D shadow's OBJ pass on (uploads, filtered 2D, the shadow's composite, the
-//                   held wings, hi-res capture)
-//   total           the sum of those
-//   comp_hd cx_misc cx_sobj cx_up cx_filter cx_shadow cx_wings cx_hicap
-//                   the compositor's parts, at the end of the line, as GLTIME has them (see there):
-//                   ms per timed Blit, 0 for a Blit a part didn't run in, so comp_hd is part of comp
-//                   and the cx_ ones add up to compx. each but cx_misc has an _n, the timed Blits it
-//                   ran in, so ms per run is the value x blits / _n
-//   polys variants  per rendered frame
-//   timed blits     the render and Blit sets read this second, which the averages are over
-//   untimed         sets left out because the ring was full
-//   disjoint        times the GPU reported a disjoint operation, which drops every set not read yet
-//
-// COMPSYNC is the same passes timed on the CPU instead, for drivers whose queries read 0 around
-// compute dispatches (Adreno 640): a glFinish before the first pass and after each one, and a pass
-// is the time between two of them, so its submit plus the GPU finishing it. every render and Blit
-// is timed, and it's much slower than normal. it turns the other two logs off
-//   rastdispatches  Rasterise dispatches per rendered frame, one per variant
-//
-// COMPPEAK, once a second, is the most a frame used of each work buffer:
-//   worktiles a/b   work tiles (polygon and tile pairs) binning wrote, of MaxWorkTiles
-//   wanted          what binning asked for (VariantWorkCount[0].w), anything past b was dropped
-//   overflow        frames where it asked for more than b
-//   bound           the CPU's bounding box estimate of wanted (the direct dispatch sizes)
-//   room            the work tiles the tile memory has room for now (GPU::ComputeGrow, b at most)
-//   pastroom        frames whose work tiles went past the room they had. should stay 0: the room
-//                   grows to the bound first
-//   pastbound       frames where wanted went past bound. should stay 0, the room counts on it
-//   xspans a/b      setup indices, which is one X span each, of the most the polygon setup takes
-//   xroom           the X spans their buffers have room for now (b at most)
-//   yspans a/b      Y span setups, of YSpanSetupLimit (twice with WideMelon's wide list)
-//   variants a/b    of MaxVariants
-//   polys           polygons drawn
-//   cut             frames that dropped polygons because the variants or a span buffer ran out
-// wanted is read back from the GPU every frame, which waits for it, so the two logs don't mix
 struct ComputeStats
 {
     static constexpr int SetCount = 16;
-    // a render uses 8 (Clear..Final), a Blit up to 11 (CompExtra twice, CompShadowObj three times
-    // and each other part once)
+    // A render uses 8 queries and a Blit up to 11.
     static constexpr int SetQueries = 12;
     static_assert(ComputePass::Count <= 32, "the passes a set ran are a u32 mask");
 
@@ -141,7 +84,7 @@ struct ComputeStats
         u32 Overflowed = 0, Cut = 0, PastRoom = 0, PastBound = 0;
     };
 
-    // the switches as they were when this was made. Sync is never on with the other two
+    // the switches as they were when this was made; Sync is never on with the other two
     const bool WantTimers, WantPeaks, Sync;
     // the queries exist. false without the extension
     bool Timers = false;
@@ -208,8 +151,7 @@ struct ComputeStats
         Sec.Cut += cut;
     }
 
-    // what binning asked for, against what the frame had: the most binning writes, the room the tile
-    // memory had and the CPU's bound
+    // What binning asked for against the frame's capacity: the most written, the room, the CPU bound.
     void NoteWorkTiles(u32 wanted, u32 maxWorkTiles, u32 workTileRoom, u32 bound)
     {
         Sec.PeakWanted = std::max(Sec.PeakWanted, wanted);
@@ -322,8 +264,7 @@ private:
     // the passes the open set has run, for Counters::PassSets
     u32 SyncSeen = 0;
 
-    // waits for the GPU to finish everything so far, which ends the pass before and starts this
-    // one (-1 for none). the first of a set has no pass before it, so older work isn't charged
+    // Waits for the GPU so the pass before ends; the first of a set has no pass before it.
     void SyncMark(int pass)
     {
         if (!SyncOpen || (pass < 0 && SyncPass < 0))
@@ -400,8 +341,7 @@ private:
 
             if (!checked)
             {
-                // a disjoint operation (the GPU changing its clock, say) since the flag was last read
-                // makes the times wrong. any set not read yet could have run across it
+                // A disjoint operation (the GPU changing its clock) makes any unread times wrong.
                 GLint disjoint = 0;
                 glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
                 checked = true;

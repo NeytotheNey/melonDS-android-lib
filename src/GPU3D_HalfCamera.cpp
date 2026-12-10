@@ -38,17 +38,11 @@ static constexpr u32 MaxReadbackLoads = 256;
 // a character is one quad, this leaves room for a sprite made of a few
 static constexpr u32 MaxBatchVertices = 32;
 
-// the two cameras have to be close for a lerp of the words to mean anything. a rotation word (4.12) moving
-// by 1/8 is about 7 degrees in one scene, 200 degrees a second, more than any camera in play turns. it also
-// keeps the lerp's shrink, cos^2(angle/2), under 0.4%, about half a native pixel at the screen edge. a
-// translation word (20.12) moving by 64 is 4 tiles of 16 units in one scene. the logs have walking at 2 units a
-// scene and running at 4, and no log has the bike yet. it's a guess, for a cut. the HALFCAM cam lines show real values
+// Cameras must be close for a lerp: a rotation word moving 1/8 (about 7 degrees) or a translation word moving 64 is a cut.
 static constexpr s32 MaxRotationStep = 0x200;
 static constexpr s32 MaxTranslationStep = 0x40000;
 
-// how far a readback load's position can be from what the replay reads back: half the camera's step, worked out
-// per scene, plus half the object's step, which the pairing limits below keep to about 5 units, and a unit spare.
-// anything more isn't what the game read back, and the real position is a far smaller error than a wrong one
+// Readback load tolerance: half the camera step plus half the object step plus a unit spare.
 static constexpr s32 MaxReadbackObjectStep = 6 * 0x1000;
 // words of rounding allowed when checking that a readback load moved exactly like the camera did
 static constexpr s32 MaxReadbackRounding = 8;
@@ -57,14 +51,11 @@ static constexpr s32 MaxReadbackRounding = 8;
 static constexpr s32 MaxNearRotation = 0x200;
 
 static constexpr u32 PairWindow = 8;
-// modes 2 and 3: how far a character can move on screen between two scenes, in native pixels of the 256x192 view.
-// the pixels per unit of a real game haven't been measured
+// Modes 2 and 3: how far a character can move on screen between two scenes, in native pixels.
 static constexpr double MaxPairX = 24.0 / 128.0;
 static constexpr double MaxPairY = 24.0 / 96.0;
 
-// mode 4: what a walking object can do in one scene, in native pixels. known: a tile is 16 units, walking is 2 units a
-// scene and running 4 in the logs. assumed, not measured: about a pixel per unit. no log has the bike, and if it does 8
-// units a scene it's right at this limit. Y is narrower as the tilted camera squeezes it
+// Mode 4: what a walking object can do in one scene in native pixels; about a pixel per unit is assumed, not measured.
 static constexpr double MaxWalkX = 10.0 / 128.0;
 static constexpr double MaxWalkY = 8.0 / 96.0;
 // mode 4: pairs to consider per scene, as all of a scene's moving batches against the last one's
@@ -92,10 +83,6 @@ static s32 HalfWayFromTo(s32 from, s32 to)
     return (s32)(((s64)to - from) >> 1);
 }
 
-// NitroSystem's billboard commands (SBC BB and BBY, in Platinum at 0x020b0d7c and 0x020b1084) send MTX_MODE 0,
-// PUSH, IDENTITY, read CLIPMTX_RESULT on the CPU to get the position matrix, then send POP, MTX_MODE 2 and an
-// MTX_LOAD_4x3 whose translation is that matrix's. this walks those commands, step 5 being the load. the packed
-// write leaves NOPs in between
 static u32 NextReadbackStep(u32 step, u8 command, u32 param)
 {
     if (command == 0x00)
@@ -207,8 +194,7 @@ struct HalfCamera::SceneInfo
         s32 Words[12];
         s32 Load;
         u32 Vertices;
-        // mode 4: what it's drawn with, as of its first vertex. the polygon attributes leave out the alpha, which
-        // can fade. the texture leaves out its VRAM address, which an animation frame changes
+        // Mode 4: what it is drawn with, from its first vertex; attributes omit alpha and texture omits its VRAM address.
         u32 Attr;
         u32 TexFormat;
         u32 TexAddress;
@@ -392,9 +378,7 @@ void HalfCamera::OnSceneStart()
     IsOverflowed = false;
 }
 
-// the matrix a vertex is under comes from a load in this scene, or it isn't counted as any load's. a load
-// sent before the scene (left in the current matrix or on the stack) isn't in the stream, so it can't be
-// replaced, and it has to count against the share
+// A load sent before the scene is not in the stream, so it cannot be replaced and counts against the share.
 void HalfCamera::Analyze(SceneInfo& scene)
 {
     scene.IsValid = false;
@@ -483,8 +467,7 @@ void HalfCamera::Analyze(SceneInfo& scene)
         bool isReadbackLoad = readbackStep == 5 && command == 0x17;
         readbackStep = NextReadbackStep(readbackStep, command, param);
 
-        // the billboard's other two flush paths (Platinum 0x020b0f44) send some other matrix in this load, and
-        // the read back translation in an MTX_MULT_4x3 after it, which is left alone: only counted
+        // The billboard's other flush paths (Platinum 0x020b0f44) send another matrix and are only counted.
         if (isReadbackPending && command != 0x00)
         {
             if (command == 0x19 && isPositionMode)
@@ -550,8 +533,7 @@ void HalfCamera::Analyze(SceneInfo& scene)
         case 0x17:
             if (isPositionMode)
             {
-                // in mode 4 a billboard's load is part of the batch its placement started. that matrix is
-                // what the load is really made from, and it's what gets paired
+                // In mode 4 a billboard's load belongs to the batch its placement started, and that matrix is paired.
                 if (!(isReadbackLoad && Mode >= 4))
                     closeBatch();
                 else if (isBatchOpen)
@@ -663,9 +645,7 @@ void HalfCamera::Analyze(SceneInfo& scene)
             }
             else
                 scene.NoLoadVertices++;
-            // the shape is the primitive type and vertex count, not the scale or the vertex words: an
-            // animation frame can change the size, and replay keeps B's size and vertices anyway. White 2
-            // takes the quad's corners from a table per scene and sizes each actor by its SCALE
+            // The shape is primitive type and vertex count, not scale or vertex words, which animation frames change.
             if (isBatchOpen)
             {
                 if (batch.Vertices == 0)
@@ -731,8 +711,7 @@ void HalfCamera::Analyze(SceneInfo& scene)
     }
 }
 
-// a batch with the same words and shape in the other scene didn't move, and pairing it would let a static
-// prop be moved towards a similar one nearby if something else was culled
+// A batch with the same words and shape in the other scene did not move; pairing it could shift a static prop.
 void HalfCamera::FindMoving(const SceneInfo& current, const SceneInfo& previous)
 {
     if (Mode >= 4)
@@ -762,9 +741,7 @@ void HalfCamera::FindMoving(const SceneInfo& current, const SceneInfo& previous)
     }
 }
 
-// mode 4: by counts, not just presence. of the batches with one key, the ones beyond how many the other scene has
-// are moving: a character arriving on the spot of a tuft that's still there is one more of that key. the earliest
-// ones count as the ones that stayed. returns how many, in the order they were sent
+// Mode 4 matches by counts: batches beyond how many the other scene has are moving, the earliest stayed.
 u32 HalfCamera::FindExtraBatches(const SceneInfo& scene, const SceneInfo& other, u16* moving)
 {
     KeyOrder.resize(scene.NumBatches);
@@ -808,8 +785,7 @@ HalfCamera::Reason HalfCamera::Decide(const SceneInfo& current, const SceneInfo&
         return Reason_NotLocked;
     if (!Main.CurrentRenderer->CanDrawReplayedScene())
         return Reason_Renderer;
-    // the next frame could capture the 3D into VRAM, which is emulated state: the game can read it back
-    // or draw with it, and it's in savestates
+    // The next frame could capture 3D into VRAM, which is emulated state the game can read back.
     if (FramesSinceCapture < CaptureHoldFrames)
         return Reason_Capture;
     if (!current.IsValid || !previous.IsValid)
@@ -861,13 +837,11 @@ void HalfCamera::PatchCamera(const SceneInfo& current, const SceneInfo& previous
 
         if (use.Load != topIndex)
         {
-            // with a camera close to its rotation it would look like another camera load, but FixReadbackLoad
-            // has the real answer for its translation, and its rotation doesn't follow the camera
+            // A camera-like rotation is not another camera load: FixReadbackLoad has the real translation.
             if (Mode >= 4 && load.IsReadback)
                 continue;
 
-            // the same words in both scenes aren't following the camera (a HUD or an effect), and moving
-            // them would shake them. the exception is last scene's camera itself, sent a scene late
+            // Identical words in both scenes are not following the camera (HUD or effect), except last scene's camera itself.
             if (load.Hash != a.Hash && previous.HasLoad(load.Hash))
             {
                 Total.NearStatic++;
@@ -883,8 +857,7 @@ void HalfCamera::PatchCamera(const SceneInfo& current, const SceneInfo& previous
 
 bool HalfCamera::IsNearOnScreen(const s32* clip, const s32* wordsA, const s32* wordsB, double maxX, double maxY) const
 {
-    // where each position ends up: the batch's matrix is the translation in the last 3 words of the
-    // multiply on top of the current clip matrix, so these are the batches' origins in clip space
+    // Batch origins in clip space: the multiply's translation on top of the current clip matrix.
     auto project = [clip](const s32* words, double& x, double& y)
     {
         double px = words[9], py = words[10], pz = words[11];
@@ -905,9 +878,7 @@ bool HalfCamera::IsNearOnScreen(const s32* clip, const s32* wordsA, const s32* w
     return std::abs(ax - bx) <= maxX && std::abs(ay - by) <= maxY;
 }
 
-// mode 4. the matrix each moving batch's multiply goes on top of, by running only the matrix commands. the replay
-// proper starts over after this. a billboard's translation isn't fixed here, but the game sends the camera again
-// before the next placement
+// Mode 4: run only the matrix commands to get each moving batch's base matrix; the replay then restarts.
 void HalfCamera::CaptureBatchClips(const SceneInfo& current)
 {
     GPU3D& shadow = *Shadow;
@@ -935,11 +906,7 @@ void HalfCamera::CaptureBatchClips(const SceneInfo& current)
     }
 }
 
-// mode 4. the order of appearance says nothing: an effect that comes or goes next to a character shifts it, and a
-// grass tuft is the same quad with the same attributes as the character walking through it, so a character would be
-// lerped towards it. so the closest pair goes first, among the ones with the same palette and texture, then the same
-// palette (an animation frame only changes the texture's address), and only then among the ones that differ in the
-// palette. whatever is too far on screen can't take part, so that it doesn't use up a tier
+// Pair the closest first among same palette and texture, then same palette, then the rest; too-far ones never pair.
 void HalfCamera::MatchMoving(const SceneInfo& current, const SceneInfo& previous)
 {
     for (u32 i = 0; i < NumMovingCurrent; i++)
@@ -1021,8 +988,7 @@ void HalfCamera::MatchMoving(const SceneInfo& current, const SceneInfo& previous
     }
 }
 
-// by the time the replay gets here, the clip matrix is the halfway camera and whatever the scene applied
-// on it, which is what the batch's multiply goes on top of. returns whether it found a partner
+// At replay the clip matrix is the halfway camera plus the scene's own transforms; returns whether a partner was found.
 bool HalfCamera::PairBatch(u32 movingIndex, const SceneInfo& current, const SceneInfo& previous)
 {
     const SceneInfo::Batch& b = current.Batches[MovingCurrent[movingIndex]];
@@ -1094,10 +1060,7 @@ bool HalfCamera::PairBatch(u32 movingIndex, const SceneInfo& current, const Scen
     return false;
 }
 
-// mode 4. the game worked out this translation on the CPU, from the position matrix it read back, so the
-// words carry B's camera and everything the scene applied after it. the shadow has that same matrix at this
-// point with the halfway camera and the paired placement, so reading it here gives what the game would have
-// sent. the rotation and the scale that follow stay B's
+// Mode 4: read the translation from the shadow matrix, which has the halfway camera and the paired placement.
 void HalfCamera::FixReadbackLoad(u32 recordIndex)
 {
     const s32* matrix = Shadow->PosMatrix;
@@ -1146,8 +1109,7 @@ void HalfCamera::CountDiagnostics(const SceneInfo& current, const SceneInfo& pre
 
     Total.ReadbackLoads += current.NumReadbackLoads;
 
-    // does a readback load move exactly as the camera did? then it's a world position seen from B's camera.
-    // by order, so a load culled in one of the scenes counts as other
+    // A readback load that moves exactly as the camera did is a world position seen from B's camera.
     const SceneInfo::Load* a = previous.IsValid ? previous.Top() : nullptr;
     const SceneInfo::Load* b = current.Top();
     if (!a || !b || !a->Is4x3 || !b->Is4x3 || a->Hash == b->Hash)
@@ -1186,7 +1148,10 @@ void HalfCamera::ResetShadow()
     // what the scene was built for: it's only updated after this, at the swap
     shadow.ViewWidth = Main.ViewWidth;
     shadow.ViewMargin = Main.ViewMargin;
+    shadow.ViewShiftX = Main.ViewShiftX;
+    shadow.ViewShiftY = Main.ViewShiftY;
     shadow.WideListOn = Main.WideListOn;
+    shadow.PreciseDepthOn = Main.PreciseDepthOn;
     shadow.ZeroDotWLimit = Main.ZeroDotWLimit;
     shadow.ClipMatrixDirty = true;
     shadow.LastStripPolygon = nullptr;
@@ -1211,6 +1176,7 @@ void HalfCamera::ResetShadow()
     shadow.WingNumPolygons = 0;
     shadow.WingNumVertices = 0;
     shadow.WideListOverflow = false;
+    shadow.ResetSceneCameras();
 }
 
 bool HalfCamera::Replay(const SceneInfo& current, const SceneInfo& previous)
@@ -1244,8 +1210,7 @@ bool HalfCamera::Replay(const SceneInfo& current, const SceneInfo& previous)
     u32 nextReadback = 0;
     u32 nextReadbackIndex = Mode >= 4 && current.NumReadbackLoads ? current.ReadbackLoads[0].Index : UINT32_MAX;
     u32 submitted = 0;
-    // a moving billboard with no partner keeps its placement from B. the halfway camera on that placement
-    // would put an object the camera follows half a step off, while the sent words have it steady in view
+    // An unpaired moving billboard keeps B's placement, as the halfway camera would offset a followed object.
     u32 keepReadbackUntil = 0;
 
     u32 i = 0;
@@ -1299,8 +1264,7 @@ bool HalfCamera::Replay(const SceneInfo& current, const SceneInfo& previous)
     Total.ReplayVertices += submitted;
     Total.ReplayPolygons += shadow.NumPolygons;
 
-    // a hole in the in-between scene would be worse than not having it. bit 13 is the RAM overflow flag,
-    // and with WideMelon's wide list on, which bit 13 doesn't cover, WideListOverflow the wide list's
+    // A hole in the in-between scene is worse than none: bit 13 and WideListOverflow block it.
     return shadow.NumPolygons > 0 && !(shadow.DispCnt & (1 << 13)) && !shadow.WideListOverflow;
 }
 
@@ -1311,6 +1275,8 @@ bool HalfCamera::ShowReplayedScene()
 
     RealList = Main.RenderPolygonRAM;
     RealNumPolygons = Main.RenderNumPolygons;
+    Main.RealRenderCamera = Main.RenderCamera;
+    Main.RealRenderCameras = Main.RenderCameras;
 
     // the same steps as GPU3D::VBlank: translucent polygons after the opaque ones, then Y-sorting
     auto& list = Main.RenderPolygonRAM;
@@ -1327,18 +1293,18 @@ bool HalfCamera::ShowReplayedScene()
         [](const Polygon* a, const Polygon* b) { return a->SortKey < b->SortKey; });
 
     Main.RenderNumPolygons = shadow.NumPolygons;
+    // its polygons' Camera are the shadow's, and index its cameras
+    Main.RenderCamera = shadow.PickSceneCamera();
+    Main.RenderCameras = shadow.SceneCameraTable();
 
-    // GPU::ComputeOpt bit 5: when this swap's scene was copied (GPU3D::VBlank just did, or the
-    // copy isn't valid), the in-between scene is compared with it. the same list by value draws
-    // the same picture, so the real one is shown: a frame like any other, which can then be left
-    // out as identical, and so can the one after it. anything else is an in-between frame as
-    // before, which is always drawn. only the compute renderer keeps the copy (SceneRepeatCheck), so
-    // with OpenGL every in-between scene is shown
+    // With ComputeOpt bit 5, an in-between scene equal to the copied swap scene shows the real one; only compute keeps the copy.
     if (Main.MatchRenderScene(false))
     {
         Main.MidScenesSame++;
         Main.RenderPolygonRAM = RealList;
         Main.RenderNumPolygons = RealNumPolygons;
+        Main.RenderCamera = Main.RealRenderCamera;
+        Main.RenderCameras = Main.RealRenderCameras;
         return false;
     }
 
@@ -1352,9 +1318,13 @@ bool HalfCamera::ShowReplayedScene()
 void HalfCamera::RestoreRealScene()
 {
     Main.RenderPolygonRAM = RealList;
-    // unless something else set the count since (SetEnabled turning rendering off clears it)
+    // unless something else set the count since (SetEnabled turning rendering off clears it, and the camera)
     if (Main.RenderNumPolygons == MidNumPolygons)
+    {
         Main.RenderNumPolygons = RealNumPolygons;
+        Main.RenderCamera = Main.RealRenderCamera;
+        Main.RenderCameras = Main.RealRenderCameras;
+    }
     IsMidActive = false;
 }
 
@@ -1376,21 +1346,6 @@ void HalfCamera::BeforeRender()
     Total.Skipped[Reason_Capture]++;
 }
 
-// GPU::ComputePace 2 (GPU::ComputeOpt bit 6): whether the render at line 215 can be left out for
-// pacing. nothing here reads the picture, so what a missing render can break is what's on screen
-// around an in-between frame: the in-between scene itself, the real scene that has to replace it
-// the frame after (or after a load, IsMidPictureStale), and the real scene before it, which the
-// in-between one is halfway from. the first two are this frame's. for the third, an in-between
-// scene needs the swaps on every other frame for 8 VBlanks (Decide), so the frame before one
-// always has 7 of those behind it: while the last 7 VBlanks alternate, nothing is left out, and
-// the picture going into an in-between frame is the scene before it. that also keeps a game that
-// runs at 30 waiting instead of skipping, as before, in-between scenes or not. a game that swaps
-// every frame, or never, can skip as it does without HalfCamera. paused, anything can be left out
-// whatever History says (it keeps running, so the lock can be there the moment it's on again):
-// pausing went through Invalidate and nothing is recorded meanwhile, so the first swap after it
-// has no stream (Analyze, HasStart) and the second has none to go from (Reason_Stream). an
-// in-between scene takes a third, and the frame before that one is no longer paused, so it falls
-// under the rule above
 bool HalfCamera::CanSkipRender() const noexcept
 {
     if (IsMidActive || IsAfterMid || IsMidPictureStale)
@@ -1441,8 +1396,7 @@ void HalfCamera::Invalidate()
     {
         RestoreRealScene();
         Main.MarkRenderFrameChanged();
-        // the renderer's output can still be the in-between picture, which a capture armed in a loaded
-        // state would read back. it isn't drawn here, as this isn't always where GL can be used
+        // The renderer's output may still be the in-between picture; it is not redrawn here as GL may be unusable.
         IsMidPictureStale = true;
     }
 
@@ -1506,8 +1460,7 @@ void HalfCamera::LogScene(const SceneInfo& current, const SceneInfo& previous, R
         (u32)top->Hash, share, ReasonNames[reason]);
 }
 
-// mode 5: one line per in-between scene with anything moving, so that a minute of walking fits the log's budgets. see
-// the header for how to read it
+// Mode 5: one line per in-between scene with anything moving, to fit the log budgets.
 void HalfCamera::LogPairs(const SceneInfo& current, const SceneInfo& previous) const
 {
     if (NumMovingCurrent == 0 && NumMovingPrevious == 0)

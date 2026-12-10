@@ -17,6 +17,7 @@
 */
 
 #include <stdio.h>
+#include <string.h>
 #include "NDS.h"
 #include "DSi.h"
 #include "DMA.h"
@@ -81,7 +82,9 @@ void DMA::Reset()
     Executing = false;
     InProgress = false;
     MRAMBurstCount = 0;
-    MRAMBurstTable = DMATiming::MRAMDummy;
+    MRAMBurstTablePtr = DMATiming::MRAMDummy.data();
+    if (CPU == 0)
+        NDS.SetARM9GXFIFODMA(Num, false);
 }
 
 void DMA::DoSavestate(Savestate* file)
@@ -95,6 +98,8 @@ void DMA::DoSavestate(Savestate* file)
     file->Var32(&Cnt);
 
     file->Var32(&StartMode);
+    if (!file->Saving && CPU == 0)
+        NDS.SetARM9GXFIFODMA(Num, StartMode == 0x07 && (Cnt & 0x80000000));
     file->Var32(&CurSrcAddr);
     file->Var32(&CurDstAddr);
     file->Var32(&RemCount);
@@ -109,7 +114,30 @@ void DMA::DoSavestate(Savestate* file)
     file->Bool32(&Executing);
     file->Bool32(&Stall);
 
-    file->VarArray(MRAMBurstTable.data(), sizeof(MRAMBurstTable));
+    if (file->Saving)
+    {
+        if (MRAMBurstTablePtr != SavedMRAMBurstTable.data())
+            memcpy(SavedMRAMBurstTable.data(), MRAMBurstTablePtr, sizeof(SavedMRAMBurstTable));
+        file->VarArray(SavedMRAMBurstTable.data(), sizeof(SavedMRAMBurstTable));
+    }
+    else
+    {
+        file->VarArray(SavedMRAMBurstTable.data(), sizeof(SavedMRAMBurstTable));
+        // Ensure a terminator and valid index for untrusted savestate data.
+        SavedMRAMBurstTable[255] = 0;
+        if (MRAMBurstCount >= 256) MRAMBurstCount = 0;
+        MRAMBurstTablePtr = SavedMRAMBurstTable.data();
+    }
+}
+
+void DMA::StopIfNeeded(u32 mode)
+{
+    if (mode == StartMode)
+    {
+        Cnt &= ~0x80000000;
+        if (CPU == 0)
+            NDS.SetARM9GXFIFODMA(Num, false);
+    }
 }
 
 void DMA::WriteCnt(u32 val)
@@ -139,7 +167,10 @@ void DMA::WriteCnt(u32 val)
         }
 
         if (CPU == 0)
+        {
             StartMode = (Cnt >> 27) & 0x7;
+            NDS.SetARM9GXFIFODMA(Num, StartMode == 0x07);
+        }
         else
             StartMode = ((Cnt >> 28) & 0x3) | 0x10;
 
@@ -152,6 +183,10 @@ void DMA::WriteCnt(u32 val)
 
         if (StartMode==0x06 || StartMode==0x13)
             Log(LogLevel::Warn, "UNIMPLEMENTED ARM%d DMA%d START MODE %02X, %08X->%08X\n", CPU?7:9, Num, StartMode, SrcAddr, DstAddr);
+    }
+    else if (CPU == 0)
+    {
+        NDS.SetARM9GXFIFODMA(Num, StartMode == 0x07 && (Cnt & 0x80000000));
     }
 }
 
@@ -196,7 +231,7 @@ void DMA::Start()
     Running = 2;
 
     // safety measure
-    MRAMBurstTable = DMATiming::MRAMDummy;
+    MRAMBurstTablePtr = DMATiming::MRAMDummy.data();
 
     InProgress = true;
     NDS.StopCPU(CPU, 1<<Num);
@@ -223,22 +258,22 @@ u32 DMA::UnitTimings9_16(bool burststart)
 
         if (SrcAddrInc > 0)
         {
-            if (burststart || MRAMBurstTable[MRAMBurstCount] == 0)
+            if (burststart || MRAMBurstTablePtr[MRAMBurstCount] == 0)
             {
                 MRAMBurstCount = 0;
 
                 if (dst_rgn == Mem9_GBAROM)
                 {
                     if (dst_s == 4)
-                        MRAMBurstTable = DMATiming::MRAMRead16Bursts[1];
+                        MRAMBurstTablePtr = DMATiming::MRAMRead16Bursts[1].data();
                     else
-                        MRAMBurstTable = DMATiming::MRAMRead16Bursts[2];
+                        MRAMBurstTablePtr = DMATiming::MRAMRead16Bursts[2].data();
                 }
                 else
-                    MRAMBurstTable = DMATiming::MRAMRead16Bursts[0];
+                    MRAMBurstTablePtr = DMATiming::MRAMRead16Bursts[0].data();
             }
 
-            u32 ret = MRAMBurstTable[MRAMBurstCount++];
+            u32 ret = MRAMBurstTablePtr[MRAMBurstCount++];
             return ret;
         }
         else
@@ -252,22 +287,22 @@ u32 DMA::UnitTimings9_16(bool burststart)
     {
         if (DstAddrInc > 0)
         {
-            if (burststart || MRAMBurstTable[MRAMBurstCount] == 0)
+            if (burststart || MRAMBurstTablePtr[MRAMBurstCount] == 0)
             {
                 MRAMBurstCount = 0;
 
                 if (src_rgn == Mem9_GBAROM)
                 {
                     if (src_s == 4)
-                        MRAMBurstTable = DMATiming::MRAMWrite16Bursts[1];
+                        MRAMBurstTablePtr = DMATiming::MRAMWrite16Bursts[1].data();
                     else
-                        MRAMBurstTable = DMATiming::MRAMWrite16Bursts[2];
+                        MRAMBurstTablePtr = DMATiming::MRAMWrite16Bursts[2].data();
                 }
                 else
-                    MRAMBurstTable = DMATiming::MRAMWrite16Bursts[0];
+                    MRAMBurstTablePtr = DMATiming::MRAMWrite16Bursts[0].data();
             }
 
-            u32 ret = MRAMBurstTable[MRAMBurstCount++];
+            u32 ret = MRAMBurstTablePtr[MRAMBurstCount++];
             return ret;
         }
         else
@@ -309,24 +344,24 @@ u32 DMA::UnitTimings9_32(bool burststart)
 
         if (SrcAddrInc > 0)
         {
-            if (burststart || MRAMBurstTable[MRAMBurstCount] == 0)
+            if (burststart || MRAMBurstTablePtr[MRAMBurstCount] == 0)
             {
                 MRAMBurstCount = 0;
 
                 if (dst_rgn == Mem9_GBAROM)
                 {
                     if (dst_s == 8)
-                        MRAMBurstTable = DMATiming::MRAMRead32Bursts[2];
+                        MRAMBurstTablePtr = DMATiming::MRAMRead32Bursts[2].data();
                     else
-                        MRAMBurstTable = DMATiming::MRAMRead32Bursts[3];
+                        MRAMBurstTablePtr = DMATiming::MRAMRead32Bursts[3].data();
                 }
                 else if (dst_n == 2)
-                    MRAMBurstTable = DMATiming::MRAMRead32Bursts[0];
+                    MRAMBurstTablePtr = DMATiming::MRAMRead32Bursts[0].data();
                 else
-                    MRAMBurstTable = DMATiming::MRAMRead32Bursts[1];
+                    MRAMBurstTablePtr = DMATiming::MRAMRead32Bursts[1].data();
             }
 
-            u32 ret = MRAMBurstTable[MRAMBurstCount++];
+            u32 ret = MRAMBurstTablePtr[MRAMBurstCount++];
             return ret;
         }
         else
@@ -340,24 +375,24 @@ u32 DMA::UnitTimings9_32(bool burststart)
     {
         if (DstAddrInc > 0)
         {
-            if (burststart || MRAMBurstTable[MRAMBurstCount] == 0)
+            if (burststart || MRAMBurstTablePtr[MRAMBurstCount] == 0)
             {
                 MRAMBurstCount = 0;
 
                 if (src_rgn == Mem9_GBAROM)
                 {
                     if (src_s == 8)
-                        MRAMBurstTable = DMATiming::MRAMWrite32Bursts[2];
+                        MRAMBurstTablePtr = DMATiming::MRAMWrite32Bursts[2].data();
                     else
-                        MRAMBurstTable = DMATiming::MRAMWrite32Bursts[3];
+                        MRAMBurstTablePtr = DMATiming::MRAMWrite32Bursts[3].data();
                 }
                 else if (src_n == 2)
-                    MRAMBurstTable = DMATiming::MRAMWrite32Bursts[0];
+                    MRAMBurstTablePtr = DMATiming::MRAMWrite32Bursts[0].data();
                 else
-                    MRAMBurstTable = DMATiming::MRAMWrite32Bursts[1];
+                    MRAMBurstTablePtr = DMATiming::MRAMWrite32Bursts[1].data();
             }
 
-            u32 ret = MRAMBurstTable[MRAMBurstCount++];
+            u32 ret = MRAMBurstTablePtr[MRAMBurstCount++];
             return ret;
         }
         else
@@ -401,22 +436,22 @@ u32 DMA::UnitTimings7_16(bool burststart)
 
         if (SrcAddrInc > 0)
         {
-            if (burststart || MRAMBurstTable[MRAMBurstCount] == 0)
+            if (burststart || MRAMBurstTablePtr[MRAMBurstCount] == 0)
             {
                 MRAMBurstCount = 0;
 
                 if (dst_rgn == Mem7_GBAROM || dst_rgn == Mem7_Wifi0 || dst_rgn == Mem7_Wifi1)
                 {
                     if (dst_s == 4)
-                        MRAMBurstTable = DMATiming::MRAMRead16Bursts[1];
+                        MRAMBurstTablePtr = DMATiming::MRAMRead16Bursts[1].data();
                     else
-                        MRAMBurstTable = DMATiming::MRAMRead16Bursts[2];
+                        MRAMBurstTablePtr = DMATiming::MRAMRead16Bursts[2].data();
                 }
                 else
-                    MRAMBurstTable = DMATiming::MRAMRead16Bursts[0];
+                    MRAMBurstTablePtr = DMATiming::MRAMRead16Bursts[0].data();
             }
 
-            u32 ret = MRAMBurstTable[MRAMBurstCount++];
+            u32 ret = MRAMBurstTablePtr[MRAMBurstCount++];
             return ret;
         }
         else
@@ -430,22 +465,22 @@ u32 DMA::UnitTimings7_16(bool burststart)
     {
         if (DstAddrInc > 0)
         {
-            if (burststart || MRAMBurstTable[MRAMBurstCount] == 0)
+            if (burststart || MRAMBurstTablePtr[MRAMBurstCount] == 0)
             {
                 MRAMBurstCount = 0;
 
                 if (src_rgn == Mem7_GBAROM || src_rgn == Mem7_Wifi0 || src_rgn == Mem7_Wifi1)
                 {
                     if (src_s == 4)
-                        MRAMBurstTable = DMATiming::MRAMWrite16Bursts[1];
+                        MRAMBurstTablePtr = DMATiming::MRAMWrite16Bursts[1].data();
                     else
-                        MRAMBurstTable = DMATiming::MRAMWrite16Bursts[2];
+                        MRAMBurstTablePtr = DMATiming::MRAMWrite16Bursts[2].data();
                 }
                 else
-                    MRAMBurstTable = DMATiming::MRAMWrite16Bursts[0];
+                    MRAMBurstTablePtr = DMATiming::MRAMWrite16Bursts[0].data();
             }
 
-            u32 ret = MRAMBurstTable[MRAMBurstCount++];
+            u32 ret = MRAMBurstTablePtr[MRAMBurstCount++];
             return ret;
         }
         else
@@ -487,24 +522,24 @@ u32 DMA::UnitTimings7_32(bool burststart)
 
         if (SrcAddrInc > 0)
         {
-            if (burststart || MRAMBurstTable[MRAMBurstCount] == 0)
+            if (burststart || MRAMBurstTablePtr[MRAMBurstCount] == 0)
             {
                 MRAMBurstCount = 0;
 
                 if (dst_rgn == Mem7_GBAROM || dst_rgn == Mem7_Wifi0 || dst_rgn == Mem7_Wifi1)
                 {
                     if (dst_s == 8)
-                        MRAMBurstTable = DMATiming::MRAMRead32Bursts[2];
+                        MRAMBurstTablePtr = DMATiming::MRAMRead32Bursts[2].data();
                     else
-                        MRAMBurstTable = DMATiming::MRAMRead32Bursts[3];
+                        MRAMBurstTablePtr = DMATiming::MRAMRead32Bursts[3].data();
                 }
                 else if (dst_n == 2)
-                    MRAMBurstTable = DMATiming::MRAMRead32Bursts[0];
+                    MRAMBurstTablePtr = DMATiming::MRAMRead32Bursts[0].data();
                 else
-                    MRAMBurstTable = DMATiming::MRAMRead32Bursts[1];
+                    MRAMBurstTablePtr = DMATiming::MRAMRead32Bursts[1].data();
             }
 
-            u32 ret = MRAMBurstTable[MRAMBurstCount++];
+            u32 ret = MRAMBurstTablePtr[MRAMBurstCount++];
             return ret;
         }
         else
@@ -518,24 +553,24 @@ u32 DMA::UnitTimings7_32(bool burststart)
     {
         if (DstAddrInc > 0)
         {
-            if (burststart || MRAMBurstTable[MRAMBurstCount] == 0)
+            if (burststart || MRAMBurstTablePtr[MRAMBurstCount] == 0)
             {
                 MRAMBurstCount = 0;
 
                 if (src_rgn == Mem7_GBAROM || src_rgn == Mem7_Wifi0 || src_rgn == Mem7_Wifi1)
                 {
                     if (src_s == 8)
-                        MRAMBurstTable = DMATiming::MRAMWrite32Bursts[2];
+                        MRAMBurstTablePtr = DMATiming::MRAMWrite32Bursts[2].data();
                     else
-                        MRAMBurstTable = DMATiming::MRAMWrite32Bursts[3];
+                        MRAMBurstTablePtr = DMATiming::MRAMWrite32Bursts[3].data();
                 }
                 else if (src_n == 2)
-                    MRAMBurstTable = DMATiming::MRAMWrite32Bursts[0];
+                    MRAMBurstTablePtr = DMATiming::MRAMWrite32Bursts[0].data();
                 else
-                    MRAMBurstTable = DMATiming::MRAMWrite32Bursts[1];
+                    MRAMBurstTablePtr = DMATiming::MRAMWrite32Bursts[1].data();
             }
 
-            u32 ret = MRAMBurstTable[MRAMBurstCount++];
+            u32 ret = MRAMBurstTablePtr[MRAMBurstCount++];
             return ret;
         }
         else
@@ -589,19 +624,95 @@ void DMA::Run9()
     }
     else
     {
-        while (IterCount > 0 && !Stall)
+        u32 dstAligned = CurDstAddr & ~3u;
+        u32 srcAligned = CurSrcAddr & ~3u;
+        if (IterCount > 0 && !Stall &&
+            DstAddrInc == 0 && SrcAddrInc == 1 &&
+            dstAligned >= 0x04000400u && dstAligned < 0x04000440u &&
+            NDS.GPU.GPU3D.IsGeometryEnabled() &&
+            (srcAligned & 0xFF000000u) == 0x02000000u &&
+            ((u64)srcAligned + (u64)(IterCount - 1) * 4ull) <= 0x02FFFFFFull &&
+            NDS.ARM9Regions[srcAligned >> 14] == Mem9_MainRAM &&
+            (NDS.ConsoleType != 1 || !(srcAligned <= 0x02FE71B0u && (srcAligned + (IterCount - 1) * 4u) >= 0x02FE71B0u)))
         {
-            NDS.ARM9Timestamp += (UnitTimings9_32(burststart) << NDS.ARM9ClockShift);
-            burststart = false;
+            const u8* const burstTab = (NDS.ARM9MemTimings[dstAligned >> 14][6] == 2)
+                ? DMATiming::MRAMRead32Bursts[0].data()
+                : DMATiming::MRAMRead32Bursts[1].data();
 
-            NDS.ARM9Write32(CurDstAddr, NDS.ARM9Read32(CurSrcAddr));
+            const bool origBurstStart = burststart;
+            const u8* const origPtr = MRAMBurstTablePtr;
+            const u32 origCnt = MRAMBurstCount;
+            const u64 origTs = NDS.ARM9Timestamp;
 
-            CurSrcAddr += SrcAddrInc<<2;
-            CurDstAddr += DstAddrInc<<2;
-            IterCount--;
-            RemCount--;
+            bool bstart = origBurstStart;
+            const u8* bptr = origPtr;
+            u32 bcnt = origCnt;
+            u64 ts = origTs;
+            u32 maxWords = 0;
+            while (maxWords < IterCount)
+            {
+                if (bstart || bptr[bcnt] == 0)
+                {
+                    bcnt = 0;
+                    bptr = burstTab;
+                }
+                u32 step = bptr[bcnt++];
+                bstart = false;
+                ts += (u64)step << NDS.ARM9ClockShift;
+                maxWords++;
+                if (ts >= NDS.ARM9Target) break;
+            }
 
-            if (NDS.ARM9Timestamp >= NDS.ARM9Target) break;
+            bool stalled = false;
+            u32 done = NDS.GPU.GPU3D.WriteToGXFIFOBurst(NDS.MainRAM, NDS.MainRAMMask, CurSrcAddr, maxWords, stalled);
+            if (!stalled || done == maxWords)
+            {
+                NDS.ARM9Timestamp = ts;
+                MRAMBurstTablePtr = bptr;
+                MRAMBurstCount = bcnt;
+            }
+            else
+            {
+                bstart = origBurstStart;
+                bptr = origPtr;
+                bcnt = origCnt;
+                ts = origTs;
+                for (u32 i = 0; i < done; i++)
+                {
+                    if (bstart || bptr[bcnt] == 0)
+                    {
+                        bcnt = 0;
+                        bptr = burstTab;
+                    }
+                    u32 step = bptr[bcnt++];
+                    bstart = false;
+                    ts += (u64)step << NDS.ARM9ClockShift;
+                }
+                NDS.ARM9Timestamp = ts;
+                MRAMBurstTablePtr = bptr;
+                MRAMBurstCount = bcnt;
+            }
+
+            CurSrcAddr += done << 2;
+            IterCount -= done;
+            RemCount -= done;
+        }
+        else
+        {
+            while (IterCount > 0 && !Stall)
+            {
+                NDS.ARM9Timestamp += (UnitTimings9_32(burststart) << NDS.ARM9ClockShift);
+                burststart = false;
+
+                NDS.ARM9Write32(CurDstAddr, NDS.ARM9Read32(CurSrcAddr));
+
+                CurSrcAddr += SrcAddrInc<<2;
+                CurDstAddr += DstAddrInc<<2;
+                IterCount--;
+                RemCount--;
+
+                if (NDS.ARM9Timestamp >= NDS.ARM9Target) break;
+            }
         }
     }
 
@@ -623,7 +734,10 @@ void DMA::Run9()
     }
 
     if (!(Cnt & (1<<25)))
+    {
         Cnt &= ~(1<<31);
+        NDS.SetARM9GXFIFODMA(Num, false);
+    }
 
     if (Cnt & (1<<30))
         NDS.SetIRQ(0, IRQ_DMA0 + Num);

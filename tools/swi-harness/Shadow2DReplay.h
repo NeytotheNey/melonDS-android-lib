@@ -35,10 +35,7 @@ struct Shadow2DReplay
     melonDS::u64 MemMismatches = 0; // MemTex words the incremental uploads left stale
     melonDS::u64 AffineLines = 0;   // of the lines compared, those with an affine BG
     melonDS::u64 ExtLines = 0;      // and with a tiled extended BG
-    // the affine composite (lines with a rotated or scaled BG, Shadow2D::HiresBGs, as at 2x and up):
-    // its planes at each native pixel's first sub-pixel, which have to be the planes pass's, and over
-    // every sub-pixel at SubScale on every 8th frame, how many differ from the native pixel's (the
-    // sharpness hi-res adds, only counted)
+    // The affine composite's counts: planes at each native pixel's first sub-pixel must match the planes pass.
     melonDS::u64 HiresLines = 0;
     melonDS::u64 AffineRuns = 0;    // the affine composite's draws (runs of lines sharing constants)
     melonDS::u64 PerLineRuns = 0;   // of them, runs whose fragments read each line's constants

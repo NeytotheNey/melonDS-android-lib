@@ -70,6 +70,8 @@ struct Polygon
     s32 FinalZ[10];
     s32 FinalW[10];
     bool WBuffer;
+    // FinalZ is GPU::PreciseDepth's (Z-buffer only), for the OpenGL vertex packing; not in savestates.
+    bool PreciseDepth;
 
     u32 Attr;
     u32 TexParam;
@@ -91,6 +93,9 @@ struct Polygon
 
     u32 SortKey;
 
+    // The scene camera this polygon was built under, NoSceneCamera if the table was full or it came from a savestate.
+    u8 Camera;
+
     void DoSavestate(Savestate* file) noexcept;
 };
 
@@ -110,6 +115,7 @@ public:
     void DoSavestate(Savestate* file) noexcept;
 
     void SetEnabled(bool geometry, bool rendering) noexcept;
+    [[nodiscard]] bool IsGeometryEnabled() const noexcept { return GeometryEnabled; }
 
     void ExecuteCommand() noexcept;
 
@@ -128,32 +134,25 @@ public:
     void SetRenderXPos(u16 xpos) noexcept;
     [[nodiscard]] u16 GetRenderXPos() const noexcept { return RenderXPos; }
 
-    // width of the 3D view in native pixels (256 = stock DS) that geometry is being built for.
-    // it follows the renderer's GetViewWidth(), latched when the polygon RAM is swapped (or at
-    // VBlank while the geometry engine is off)
+    // Width of the 3D view in native pixels (256 = stock DS), latched at the polygon RAM swap.
     [[nodiscard]] int GetViewWidth() const noexcept { return ViewWidth; }
-    // and the vertical margin, the 3D rows above and below the 192 (0 unless the width is wide),
-    // latched with it from the renderer's GetViewMargin() (0 with GPU::WideY off)
+    // The vertical margin, 3D rows above and below the 192, latched with the width.
     [[nodiscard]] int GetViewMargin() const noexcept { return ViewMargin; }
+    // and the view shift, latched with them (see ViewShiftX)
+    [[nodiscard]] int GetViewShiftX() const noexcept { return ViewShiftX; }
+    [[nodiscard]] int GetViewShiftY() const noexcept { return ViewShiftY; }
     u32* GetLine(int line) noexcept { return GetLine(line, RenderXPos, AbortFrame); }
-    // with the X scroll and abort state a line had when it was built, for a display capture
-    // line that is drawn later (see GPU::Begin2DJob)
+    // The X scroll and abort state a line had when built, for a display capture line drawn later.
     u32* GetLine(int line, u16 xpos, bool abort) noexcept;
 
     void WriteToGXFIFO(u32 val) noexcept;
+    u32 WriteToGXFIFOBurst(const u8* mainRAM, u32 mainRAMMask, u32 curSrc, u32 maxWords, bool& stalled) noexcept;
 
     [[nodiscard]] bool IsRendererAccelerated() const noexcept;
     // the accelerated 2D line format (planes + control word): the GL renderers, or the wide check
     [[nodiscard]] bool UsesAccelLines() const noexcept { return IsRendererAccelerated() || WideCheck; }
 
-    // the PC wide check (tools/swi-harness --wide-check), 0 = off, as everywhere else. geometry is
-    // built for this width whatever the renderer says (256 = wide off), 2D writes the accelerated
-    // line format (with the wings bits above 256), and GetLine hands display capture a fixed
-    // pattern, since software 3D can't draw the wide middle like the GL renderers. polygons are
-    // timed alike (unless not WideCheckEqualTiming) and box tests answered as stock (unless
-    // WideCheckSqueezeBoxTest), as both are
-    // game-visible by design (see SubmitPolygon, BoxTest). set it before SetRenderer3D, which
-    // sizes the framebuffers. the counts are for its report
+    // The PC wide check (tools/swi-harness --wide-check): 0 is off; set it before SetRenderer3D.
     int WideCheck = 0;
     bool WideCheckSqueezeBoxTest = false;
     // false: polygons timed as WideMelon times them (by the native view), not alike in both runs
@@ -179,14 +178,56 @@ public:
     void Write32(u32 addr, u32 val) noexcept;
     void Blit(const GPU& gpu) noexcept;
 
-    // debug only: logs VERTEXID lines (see GPU3D_VertexId.h). 0 is off, 1 a line per second, 2 a line
-    // per scene as well. set before the game runs
+    // Debug only: logs VERTEXID lines; 0 off, 1 a line per second, 2 per scene too; set before the game runs.
     void SetVertexIdLogging(int mode) noexcept;
     [[nodiscard]] int GetVertexIdLogging() const noexcept { return VertexIdLog ? VertexIdLog->GetMode() : 0; }
 
-    // polygons dropped because the polygon or vertex RAM was full, since the last reset, and of those,
-    // with WideMelon on, the ones the native view would still have had room for, so the wide view cost
-    // them (an estimate, see SubmitPolygon), and the ones only the wide view kept (wing). not serialized
+    // A scene's cameras: each projection and viewport its polygons were built under, with counts; a polygon's Camera indexes it.
+    static constexpr u32 MaxSceneCameras = 16;
+    static constexpr u8 NoSceneCamera = 0xFF;
+    struct CameraCount
+    {
+        s32 Proj[16];
+        u32 Viewport[6];
+        u32 Polygons;
+    };
+    // the camera picked for a scene at the swap (PickSceneCamera): the one with the most polygons, raw as the DS has it
+    struct SceneCamera
+    {
+        s32 Proj[16] {};
+        u32 Viewport[6] {};
+        // its index in the scene's cameras (Polygon::Camera), NoSceneCamera for a scene with none
+        u8 Index = NoSceneCamera;
+        // Whether positions can be rebuilt from the depth: Z-buffered, perspective, at least half the polygons, all counted.
+        bool Valid = false;
+    };
+    // The render list's camera, picked at latch time, or HalfCamera's in-between scene's while shown.
+    SceneCamera RenderCamera {};
+    // A scene's counted cameras, so a renderer can look up a polygon's projection by its Camera.
+    struct CameraTable
+    {
+        std::array<CameraCount, MaxSceneCameras> Cameras {};
+        u32 Count = 0;
+    };
+    CameraTable RenderCameras {};
+
+    // debug only: each scene's cameras as they were counted, for the desktop's --camera-dump. costs a null check per swap while off
+    struct CameraLog
+    {
+        std::array<CameraCount, MaxSceneCameras> Cameras {};
+        u32 NumCameras = 0;
+        // polygons built while the table was full, and the scene's polygons
+        u32 Other = 0, Polygons = 0;
+        // what the swap picked from them (RenderCamera then)
+        SceneCamera Pick {};
+        // swaps latched since the logging went on, so a reader can tell a new scene
+        u32 Swaps = 0;
+    };
+    // set before the game runs
+    void SetCameraLogging(bool enable) noexcept { CameraLogData = enable ? std::make_unique<CameraLog>() : nullptr; }
+    [[nodiscard]] const CameraLog* GetCameraLog() const noexcept { return CameraLogData.get(); }
+
+    // Polygons dropped for full polygon or vertex RAM since reset, split into wide-view cost and wing; not serialized.
     u32 DroppedPolygons = 0, DroppedNativeFit = 0, DroppedWing = 0;
     // the polygon and vertex RAM counts the native view would have so far, with WideMelon on (for the wide check)
     [[nodiscard]] u32 GetNativeNumPolygons() const noexcept { return NativeNumPolygons; }
@@ -195,20 +236,16 @@ public:
     void SetWideDropLogging(bool enable) noexcept { WideDrops = {}; WideDrops.Enabled = enable; }
     [[nodiscard]] bool GetWideDropLogging() const noexcept { return WideDrops.Enabled; }
 
-    // the debug switch for an in-between 3D scene from a halfway camera (see GPU3D_HalfCamera.h). 0 is
-    // off, 1 the camera only, 2 characters too, 3 logs the camera per scene as well, 4 also moves
-    // billboards with the camera, 5 also logs every pair. set before the game runs
+    // Debug switch for HalfCamera in-between scenes: 0 off, 1 camera, 2 characters, 3 logs, 4 billboards, 5 pairs.
     void SetHalfCamera(int mode) noexcept;
-    // the setting: the behavior of mode 4 with no logging, between frames at any time. nothing is
-    // allocated until the first time it's on, and after that off only pauses it. not with the debug switch
+    // The setting: mode 4 without logging, changeable between frames; nothing is allocated until first on.
     void SetHalfCameraSmoothing(bool isEnabled) noexcept;
     [[nodiscard]] int GetHalfCamera() const noexcept { return HalfCam ? HalfCam->GetMode() : 0; }
     // from GPU::StartScanline
     void NoteDisplayCapture(u32 captureCnt) noexcept { if (HalfCam) HalfCam->NoteCapture(captureCnt); }
     [[nodiscard]] bool NeedsRealSceneRedraw() const noexcept { return HalfCam && HalfCam->NeedsRedraw(); }
     void RedrawRealScene(GPU& gpu) noexcept { HalfCam->Redraw(gpu); }
-    // GPU::ComputePace 2: whether leaving this frame's render out can't disturb HalfCamera (see
-    // HalfCamera::CanSkipRender). true without one
+    // ComputePace 2: whether leaving this frame's render out cannot disturb HalfCamera; true without one.
     [[nodiscard]] bool CanHalfCameraSkipRender() const noexcept { return !HalfCam || HalfCam->CanSkipRender(); }
 private:
     friend class HalfCamera;
@@ -227,17 +264,12 @@ private:
 
     void UpdateClipMatrix() noexcept;
     void ResetRenderingState() noexcept;
-    // the latched state (the Render fields) was replaced outside of VBlank: by a reset, a loaded
-    // state or the rendering engine going off. the image the renderers hold isn't of it, so the
-    // frame isn't identical until one VBlank has gone by with it (RenderStateReplaced), and the
-    // scene copy of MatchRenderScene isn't the last latched scene any more
+    // The latched state was replaced outside VBlank, so the frame is not identical until one VBlank has passed.
     void MarkRenderStateReplaced() noexcept;
     bool RenderStateReplaced = true;
-    // line 215 ran since the last VBlank (VCount215). not serialized: a loaded state marks the
-    // latched state replaced anyway, and a wrong value here only costs one render or one match
+    // Line 215 ran since the last VBlank; not serialized, a wrong value costs one render or match.
     bool RenderedSinceVBlank = false;
-    // MatchRenderScene's copy of the last swap's scene: the view width, the polygon count, then
-    // each polygon's fields and its vertices'. SceneCopy only grows, SceneCopyWords is what's used
+    // MatchRenderScene's copy of the last swap's scene; SceneCopy only grows, SceneCopyWords is what is used.
     std::vector<u32> SceneCopy;
     size_t SceneCopyWords = 0;
     bool SceneCopyValid = false;
@@ -250,7 +282,9 @@ private:
     void BoxTest(const u32* params) noexcept;
     void PosTest() noexcept;
     void VecTest(u32 param) noexcept;
+    bool CmdFIFOWriteInline(const CmdFIFOEntry& entry) noexcept;
     void CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept;
+    CmdFIFOEntry CmdFIFOReadInline() noexcept;
     CmdFIFOEntry CmdFIFORead() noexcept;
     void RunCommand(CmdFIFOEntry entry) noexcept;
     // one FIFO word of a replayed scene. only for the shadow, it does what ExecuteCommand does without the FIFO
@@ -294,37 +328,34 @@ private:
     u16 RenderXPos = 0;
     int ViewWidth = 256;
     int RendererViewWidth() const noexcept;
-    // WideMelon camera stage 2: the margin, 0..128 rows above and below the 192, so the view is
-    // 192 + 2 * ViewMargin rows tall (ViewHeight). only with ViewWidth wide, latched with it
+    // WideMelon camera stage 2: the margin, 0..128 rows above and below, so the view is 192 + 2 * ViewMargin tall.
     int ViewMargin = 0;
     int RendererViewMargin() const noexcept;
     [[nodiscard]] int ViewHeight() const noexcept { return 192 + 2 * ViewMargin; }
-    // WideMelon's wide list (GPU::WidePolys): with the view wider than 256, a bank holds up to
-    // PolygonRAMSize polygons and VertexRAMSize vertices, the native view's counts take the DS's limits
-    // and only they set DISP3DCNT bit 13 and feed the count registers, and the polygons only the wide view
-    // keeps get a budget of their own (WingNumPolygons). latched with ViewWidth (LatchViewWidth), but kept
-    // through a renderer switch mid-scene, and a state's GP3W brings its scene's. off, everything is as before
+    // The view shift: where native column 0 and line 0 sit in the view, latched with the width.
+    int ViewShiftX = 0;
+    int ViewShiftY = 0;
+    int RendererViewShiftX() const noexcept;
+    int RendererViewShiftY() const noexcept;
+    // WideMelon's wide list: banks hold PolygonRAMSize polygons and the native view's counts keep the DS limits.
     bool WideListOn = false;
+    // GPU::PreciseDepth for the scene being built, latched with ViewWidth (LatchViewWidth)
+    bool PreciseDepthOn = false;
     void LatchViewWidth() noexcept;
 
-    // WideMelon: the polygon and vertex RAM counts the native view would have (NumPolygons and NumVertices
-    // without the wide view), see NativeClipVertices. derived again on a state load, not serialized
+    // The polygon and vertex RAM counts the native view would have; derived on a state load.
     u32 NativeNumPolygons = 0, NativeNumVertices = 0;
-    // and its last strip polygon, as LastStripPolygon is for the real one: its vertex count (0 = none) and
-    // which of its vertices clipping made (bit per vertex), for whether the next one shares two vertices
+    // The native view's last strip polygon: vertex count and clipped-vertex bits, for strip sharing.
     u32 NativeStripVerts = 0, NativeStripClipped = 0;
     int NativeClipVertices(int sentverts, int wideverts, const Vertex* wideclipped, u32& clippedmask) noexcept;
     bool NativeZeroDot(int sentverts) noexcept;
-    // whether the last NativeClipVertices came out as the squeezed view's clip (no native X plane in the way),
-    // and if not, the polygon it clipped, for NativeZeroDot
+    // Whether the last NativeClipVertices matched the squeezed view's clip, else the polygon it clipped.
     bool NativeClipSame = false;
     ClipPosition NativeClipped[10];
     int NativeClippedCount = 0;
-    // the wide list: the polygons in it the native view doesn't keep (clipped away, or zero-dot there), and
-    // their vertices, of NativePolygonRAMSize and NativeVertexRAMSize. in the GP3W section of a savestate
+    // Wide-list polygons and vertices the native view does not keep; in the GP3W section.
     u32 WingNumPolygons = 0, WingNumVertices = 0;
-    // a polygon was dropped because the wide list or the wing budget was full, which bit 13 doesn't
-    // show (HalfCamera::Replay). not serialized
+    // A polygon was dropped for a full wide list or wing budget, which bit 13 does not show; not serialized.
     bool WideListOverflow = false;
     // the GP3W section: what GP3D's upstream layout can't hold (see DoSavestate)
     void DoWideSavestate(Savestate* file, const RenderList* renderList, u32 renderNumPolygons) noexcept;
@@ -347,8 +378,23 @@ private:
     SceneStatsCounters SceneStatsSec {};
     void NoteSceneStats(const GPU& gpu) noexcept;
 
+    // The scene being built's cameras; not serialized, CurSceneCamera is refreshed when SceneCameraDirty is set.
+    std::array<CameraCount, MaxSceneCameras> SceneCameras {};
+    u32 NumSceneCameras = 0;
+    u32 OtherCameraPolygons = 0;
+    u8 CurSceneCamera = NoSceneCamera;
+    bool SceneCameraDirty = true;
+    void NoteSceneCamera() noexcept;
+    void ResetSceneCameras() noexcept;
+    [[nodiscard]] SceneCamera PickSceneCamera() const noexcept;
+    [[nodiscard]] CameraTable SceneCameraTable() const noexcept;
+    // HalfCamera's copy of the real scene's RenderCamera and RenderCameras while its in-between scene is shown.
+    SceneCamera RealRenderCamera {};
+    CameraTable RealRenderCameras {};
+
     // only allocated while the logging is on, not serialized
     std::unique_ptr<VertexIdLogger> VertexIdLog;
+    std::unique_ptr<CameraLog> CameraLogData;
     std::unique_ptr<HalfCamera> HalfCam;
 
 public:
@@ -432,10 +478,7 @@ public:
     u32 RenderClearAttr2 = 0;
 
     bool RenderFrameIdentical = false; // not part of the hardware state, don't serialize
-    // debug only, for the compute renderer's COMPWHY log (GPU::ComputeWhy), not serialized: what
-    // the last VBlank found, which is 0 when it left RenderFrameIdentical alone. with
-    // SceneHashLogging a swap also hashes what the renderers draw the scene from, and one that
-    // brought the same scene as the swap before, with the same registers, gets FrameChange_FlushSame
+    // Debug only, for COMPWHY: what the last VBlank found; FrameChange_FlushSame marks a repeated scene.
     enum : u8
     {
         FrameChange_Flush = 1 << 0,
@@ -449,31 +492,23 @@ public:
     [[nodiscard]] bool RenderRegsSame() const noexcept;
     [[nodiscard]] u64 HashRenderScene() const noexcept;
 
-    // the compute renderer's (GPU::ComputeOpt bit 5), not serialized. RenderFrameIdentical is
-    // false for every swap, as upstream has it and as the other renderers count on. with
-    // SceneRepeatCheck, which the compute renderer sets at each RenderFrame and a renderer switch
-    // clears, a swap whose registers are the last latch's also compares its scene with a copy of
-    // the last swap's, by value (MatchRenderScene), and RenderSceneRepeated is set from VBlank to
-    // VBlank when that swap changed nothing a render reads. it then means what
-    // RenderFrameIdentical does, and everything that clears that one outside of VBlank clears both
-    // (MarkRenderFrameChanged)
+    // SceneRepeatCheck (ComputeOpt bit 5): RenderSceneRepeated means what RenderFrameIdentical does; not serialized.
     bool SceneRepeatCheck = false;
     bool RenderSceneRepeated = false;
-    // for the COMPWHY log: HalfCamera's in-between scenes that came out as the real one and
-    // weren't shown (HalfCamera::ShowReplayedScene), since the start
+    // For COMPWHY: HalfCamera in-between scenes that matched the real one and were not shown.
     u32 MidScenesSame = 0;
     void MarkRenderFrameChanged() noexcept
     {
         RenderFrameIdentical = false;
         RenderSceneRepeated = false;
     }
-    // whether RenderPolygonRAM and RenderViewWidth are what the copy has, field by field with the
-    // vertices by value. with save the copy becomes this scene, without it nothing changes
+    // Whether RenderPolygonRAM and RenderViewWidth match the copy; with save the copy becomes this scene.
     bool MatchRenderScene(bool save) noexcept;
     int RenderViewWidth = 256; // the view width RenderPolygonRAM was built for, not serialized either
     int RenderViewMargin = 0;  // and its margin
-    // and whether it was built into WideMelon's wide list (WideListOn at the swap), for the renderers'
-    // list sizes. derived on a state load
+    int RenderViewShiftX = 0;  // and its shift
+    int RenderViewShiftY = 0;
+    // Whether the scene was built into the wide list, for the renderers' list sizes; derived on a state load.
     bool RenderWideList = false;
 
     bool AbortFrame = false;
@@ -509,8 +544,7 @@ public:
     s16 VecTestResult[3] {};
 
     Vertex TempVertexBuffer[4] {};
-    // the clip space X and Y of each of them before WideMelon's squeeze (the same with it off). derived
-    // again on a state load, or from GP3W
+    // Clip space X and Y before WideMelon's squeeze; derived on a state load or from GP3W.
     s32 TempVertexNativeX[4] {};
     s32 TempVertexNativeY[4] {};
     u32 VertexNum = 0;
@@ -537,29 +571,87 @@ public:
     u32 ScrolledLine[256]; // not part of the hardware state, don't serialize
 };
 
-// GPU::Comp1x (experiment K2c): what the compositor drew into an output texture. HalvesAt1x bit h
-// (0 the top screen, 1 the bottom one) is a half drawn at 1x: its image is the first ViewWidth x 192
-// texels from the half's first row (h * 194 * Scale, the rows the full draw starts it at), and the
-// rest of the half's rows hold whatever they held before. Scale is the output's
-//
-// HalfScale (experiment K3) is the scale those halves were drawn at: 1, or with filtered 2D the
-// filter map's, which Scale is then a multiple of. Their image is then the first
-// ViewWidth * HalfScale x 192 * HalfScale texels from the same first row, shown nearest-upscaled by
-// Scale / HalfScale. Every half in HalvesAt1x has the same one, since the filter is on or off for
-// the whole frame
+struct DepthFocus
+{
+    bool Found = false;
+    bool WBuffer = false;
+    u32 Depth = 0;
+    u32 Scene = 0;
+};
+
+struct DepthCamera
+{
+    // The projection most polygons were built under, in OpenGL's column-major order, as real numbers.
+    std::array<float, 16> Proj {};
+    // its viewport: left, top, width and height in DS pixels
+    std::array<float, 4> Viewport {};
+    // False when W-buffered, orthographic, under half the polygons use it, or no depth; Proj and Viewport still hold the pick.
+    bool Valid = false;
+    // the scene's focus, which goes with its camera whether or not that's Valid (only the OpenGL renderer finds one)
+    DepthFocus Focus {};
+};
+
+// Sun shadows: while On, the OpenGL renderer draws each polygon a second time flattened away from the sun.
+struct SunShadows
+{
+    bool On = false;
+    std::array<float, 3> Direction {};
+    std::array<float, 3> Up {};
+
+    bool operator==(const SunShadows& other) const noexcept
+    {
+        return On == other.On && Direction == other.Direction && Up == other.Up;
+    }
+    bool operator!=(const SunShadows& other) const noexcept { return !(*this == other); }
+};
+
+// a frontend's hidden textures (Renderer3D::SetHiddenTextures) hold at most this many hashes
+constexpr u32 MaxHiddenTextures = 64;
+// and its light textures (Renderer3D::SetLightTextures) as many
+constexpr u32 MaxLightTextures = 64;
+// and its UI textures (Renderer3D::SetUiTextures) as many
+constexpr u32 MaxUiTextures = 64;
+// and its focus textures (Renderer3D::SetFocusTextures) as many
+constexpr u32 MaxFocusTextures = 64;
+
+// Debug: the textures of the last frame, one entry per TexParam and TexPalette, with hash, box and flags.
+struct TextureListEntry
+{
+    u32 Hash;
+    u32 TexParam;
+    u32 TexPalette;
+    u32 Polygons;
+    u32 Translucent;
+    s32 Box[4];
+    u8 Alpha;
+    u8 PolygonId;
+    bool Hidden;
+    bool Light;
+    bool Ui;
+    bool Focus;
+};
+struct TextureList
+{
+    // the frames listed so far, so a frontend can tell a new listing
+    u32 Frames = 0;
+    std::vector<TextureListEntry> Entries;
+    // the textures past this many in a frame aren't listed
+    static constexpr size_t MaxEntries = 1024;
+};
+
 struct OutputLayout
 {
     int HalvesAt1x = 0;
+    // bit 0 top, bit 1 bottom: which halves the compositor drew in this frame
+    int DrawnHalves = 3;
     int Scale = 1;
     int HalfScale = 1;
-    // WideMelon camera: the top screen's lines with 3D wings, its own (control word bit 18) or
-    // held from an earlier frame by the dual-screen wing hold
+    // WideMelon camera: the top screen's lines with 3D wings, own or held from an earlier frame.
     int TopWingLines = 0;
-    // WideMelon camera stage 2: the output's vertical margin (Renderer3D::GetOutputMargin when it
-    // was drawn). the top half is (192 + 2 * TopMargin) * Scale rows, then 2 * Scale padding rows,
-    // then the bottom screen's 192 * Scale, and the top screen's DS line y is at row
-    // (y + TopMargin) * Scale. 0 is the old 386-row layout
     int TopMargin = 0;
+    // Whether the depth texture holds this draw's top-half depth, and the camera it was drawn with.
+    bool HasDepth = false;
+    DepthCamera Camera {};
 };
 
 class Renderer3D
@@ -586,75 +678,72 @@ public:
 
     virtual void SetupAccelFrame() {}
     virtual void PrepareCaptureFrame() {}
-    // submits the queued GPU work without waiting for it, so the GPU starts on what display
-    // capture will read back (see GPU::StartHBlank at line 215 and SoftRenderer::VBlankEnd)
+    // Submits queued GPU work without waiting, so the GPU starts on what display capture will read back.
     virtual void FlushCommands() {}
-    // whether RenderFrame can be given polygons from HalfCamera's buffers: it only reads them during the
-    // call, on the emulator thread, so they can change after it returns
+    // Whether RenderFrame can take polygons from HalfCamera's buffers, which it reads only during the call.
     [[nodiscard]] virtual bool CanDrawReplayedScene() const noexcept { return false; }
-    // whether GPU::BlitFlushCapture flushes right after the line-192 Blit in capture frames. only
-    // the compute renderer gains from it; with classic OpenGL it cost ~9% more GPU cycles for no fps
+    // Whether BlitFlushCapture flushes after the line-192 Blit; only the compute renderer gains from it.
     virtual bool FlushAfterCaptureBlit() const { return false; }
-    // GPU::BlitAfterReadback, which only runs with a renderer that has these. at line 215, before
-    // RenderFrame: true when the render can keep the 3D frame it replaces for the Blit after it
-    // (SetupAccelFrame binds that one until the Blit is done), false when the Blit has to go first
+    // BlitAfterReadback: true when the render can keep the 3D frame it replaces for the Blit after it.
     [[nodiscard]] virtual bool SupportsBlitAfterRender() const noexcept { return false; }
     virtual bool KeepFrameForBlit(const GPU& gpu) { return false; }
-    // PrepareCaptureFrame right after the render at line 215, for the next frame's capture, into a
-    // buffer of its own. at line 0, with use set (where PrepareCaptureFrame would run), the take
-    // makes it the one GetLine maps and returns true, if it still holds what PrepareCaptureFrame
-    // would read back (nothing drew into the 3D frame or resized it since). either way it's dropped,
-    // and one that isn't used leaves GetLine's buffer as the old path would
+    // Early capture readback after the line-215 render, taken at line 0 if nothing drew into the 3D frame since.
     virtual void PrepareEarlyCaptureFrame() {}
     virtual bool TakeEarlyCaptureFrame(bool use) { return false; }
     virtual void SetOutputTexture(int buffer, u32 texture) {}
     virtual void BindOutputTexture(int buffer) {}
-    // GPU::Comp1x (experiment K2c): how the compositor last drew into output buffer [buffer]. true,
-    // with [layout], the first time it's asked after a draw into the buffer, false when nothing drew
-    // into it since then (or since SetOutputTexture gave it a texture), so the texture still holds
-    // whatever it held, and the layout that went with that
+    // A frontend post-effect depth texture for output buffer [buffer], or 0 for none; only OpenGL has one.
+    virtual void SetOutputDepthTexture(int buffer, u32 texture) {}
+    // Binds the 3D depth for the compositor's depth pass with its camera in [camera]; false if none.
+    virtual bool SetupAccelDepth(DepthCamera& camera) { return false; }
+    // the frontend's sun shadows (see SunShadows), given before each frame like the depth texture. only the OpenGL renderer draws them
+    virtual void SetSunShadows(const SunShadows& sun) {}
+    // Hidden textures by content hash: the OpenGL renderer skips their polygons; 0 shows all.
+    virtual void SetHiddenTextures(const u32* hashes, u32 count) {}
+    // Light textures by content hash: their pixels get flag 32 in the depth's flags; only OpenGL marks them.
+    virtual void SetLightTextures(const u32* hashes, u32 count) {}
+    // UI textures by content hash: the depth hands their pixels over as 2D on top; only OpenGL marks them.
+    virtual void SetUiTextures(const u32* hashes, u32 count) {}
+    // Focus textures by content hash: the biggest such polygon per scene goes out as the depth's focus.
+    virtual void SetFocusTextures(const u32* hashes, u32 count) {}
+    // debug: while on, the OpenGL renderer lists each frame's textures it draws (TextureList), nullptr from the others or while off
+    virtual void SetTextureListing(bool on) {}
+    [[nodiscard]] virtual const TextureList* GetTextureList() const { return nullptr; }
+    // Comp1x (K2c): how the compositor last drew into output buffer [buffer]; false if nothing drew since.
     virtual bool TakeOutputLayout(int buffer, OutputLayout& layout) { return false; }
     // after a savestate is loaded, for what the renderer keeps from earlier frames' output
     virtual void SavestateLoaded() {}
 
-    // WideMelon, in native pixels: the width new geometry should be built for, and the width of
-    // the output right now (it can lag behind for the polygons still being drawn).
-    // only the GL and compute renderers go wider than 256
+    // WideMelon, in native pixels: the width new geometry is built for and the output's current width.
     [[nodiscard]] virtual int GetViewWidth() const noexcept { return 256; }
     [[nodiscard]] virtual int GetOutputWidth() const noexcept { return 256; }
-    // and the vertical margin (camera stage 2): the 3D rows above and below the top screen's 192
-    // new geometry is built for, and the margin of the output right now, which lags like the width.
-    // 0 unless the width is wide
+    // The vertical margin new geometry is built for and the output's current margin; 0 unless wide.
     [[nodiscard]] virtual int GetViewMargin() const noexcept { return 0; }
     [[nodiscard]] virtual int GetOutputMargin() const noexcept { return 0; }
+    // The view shift for new geometry and the output; only the GL renderer shifts.
+    [[nodiscard]] virtual int GetViewShiftX() const noexcept { return 0; }
+    [[nodiscard]] virtual int GetViewShiftY() const noexcept { return 0; }
+    [[nodiscard]] virtual int GetOutputShiftX() const noexcept { return 0; }
+    [[nodiscard]] virtual int GetOutputShiftY() const noexcept { return 0; }
 
-    // hi-res display capture (GPU::HiresCapture): whether the GL compositor's capture pass would
-    // run with this frame's capture (GLCompositor::RunsHiresCapture). off without a compositor
+    // Whether the GL compositor's hi-res capture pass would run with this frame's capture; off without one.
     [[nodiscard]] virtual bool RunsHiresCapture(int debug) const noexcept { return false; }
 
-    // debug only (GPU::ComputeTimers and ComputeSync): the GL compositor times its passes
-    // (ComputePass) through these, with the compute renderer's timers. a begin ends the pass before it
+    // Debug only: the GL compositor times its passes through these; a begin ends the previous pass.
     virtual void BeginGPUTimer(int pass) {}
     virtual void EndGPUTimer() {}
 
-    // debug only (GPU::Hash3DLogging), right after RenderFrame at line 215: logs, now or some frames
-    // later, a HASH3D line with a checksum of the 3D image this render left (LogHash3D, in GetLine's
-    // pixel format, at native resolution), as frame, the HASH2D frame that shows it. nothing may wait
-    // on the GPU for it. without an override no line is logged
+    // Debug only (Hash3DLogging): after RenderFrame at line 215, log a HASH3D checksum of the 3D image, never waiting.
     virtual void QueueHash3D(GPU& gpu, u32 frame) {}
+    // and GPU::Hash3DFullLogging's HASH3DF line, of the image at full resolution (compute only)
+    virtual void QueueHash3DFull(GPU& gpu, u32 frame) {}
 
-    // GPU::ComputePace 2: the last render was left out to let the GPU catch up, so the 3D image
-    // is older than the scene. GPU then has it drawn after all (RedrawSkippedFrame) at line 0
-    // before a display capture reads it back, and before the 3D state it's drawn from is cleared.
-    // the redraw is the render that was left out: same latched state, same textures
+    // The last render was left out, so GPU has it redrawn at line 0 before a display capture reads it.
     [[nodiscard]] virtual bool NeedsCaptureRedraw() const noexcept { return false; }
     virtual void RedrawSkippedFrame(GPU& gpu) {}
 
 #ifdef MELONADE_DEBUG_TOOLS
-    // debug builds only, for the frontend's CAPWAIT log, compute renderer only: summed over the
-    // capture readback maps since the frontend last zeroed them. the wait is the time in
-    // glMapBufferRange, the spin the CaptureSpinUs poll before it, and the span the time from
-    // RenderFrame's start to the map's return
+    // Debug builds only: capture readback map waits summed for the CAPWAIT log (wait, spin, span).
     s64 CaptureMapCount = 0;
     s64 CaptureMapWaitNs = 0;
     s64 CaptureSpinNs = 0;

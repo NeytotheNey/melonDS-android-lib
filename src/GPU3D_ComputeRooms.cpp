@@ -50,8 +50,7 @@ constexpr u32 RoomsVersion = 1;
 constexpr u32 RoomsMaxEntries = 512;
 // magic, version, count, 0, clock, checksum of the entries
 constexpr size_t RoomsHeaderBytes = 4 * 4 + 8 + 8;
-// how far behind the clock a found entry's stamp may be before it's written back. the clock moves
-// one a find or grow, so a game started within the last 32 or so isn't
+// How far a found entry's stamp may lag before write-back; the clock moves one per find or grow.
 constexpr u64 RoomsStaleStamps = 32;
 
 std::mutex RoomsMutex;
@@ -188,8 +187,7 @@ bool Find(const Key& key, int& workTiles, int& spans)
     spans = (int)entry->Spans;
     bool stale = RoomsClock - entry->LastUsed > RoomsStaleStamps;
     entry->LastUsed = ++RoomsClock;
-    // at the targets' setup, which is a hitch already (a compile or the first frame), and only
-    // once a game was left alone for a while, so not at every start
+    // Written at the targets' setup, which hitches anyway, and only after a game sat for a while.
     if (stale)
         Save();
     return true;
@@ -197,8 +195,7 @@ bool Find(const Key& key, int& workTiles, int& spans)
 
 void Remember(const Key& key, int workTiles, int spans)
 {
-    // each on its own: a buffer whose allocation failed has 0, which is never stored, but the
-    // other one's room still is
+    // Each buffer on its own: a failed allocation has 0 and is never stored.
     u32 tiles = (u32)std::max(workTiles, 0);
     u32 spanRoom = (u32)std::max(spans, 0);
     if (tiles == 0 && spanRoom == 0)
@@ -211,8 +208,7 @@ void Remember(const Key& key, int workTiles, int spans)
     if (entry && entry->WorkTiles >= tiles && entry->Spans >= spanRoom)
         return;
 
-    // a new entry without one of them gets a single step, below where the renderer starts, so
-    // that buffer starts as it always does
+    // A new entry missing one buffer gets a single step, below the renderer's start.
     Entry grown { key, std::max(tiles, key.MaxWorkTiles / 16), std::max(spanRoom, key.MaxSpans / 64), RoomsClock + 1 };
     if (entry)
     {

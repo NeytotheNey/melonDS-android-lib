@@ -51,9 +51,7 @@ std::string GLCompositor::CompositorFS()
     return std::string(kCompositorFS_Nearest_Head) + kCompositePixelFS + kCompositorFS_Nearest_Main + kCompositorFS_Nearest_Entry;
 }
 
-// GPU::OutputCap: the program with the DOWN3D entry point (see kCompositorFS_Down3D_Entry), in
-// GPU::OutputCap3D mode [mode], for the 256 view or, with WIDE, a wide one, and with FILTER2D for
-// filtered 2D
+// The OutputCap program with the DOWN3D entry point in OutputCap3D mode, for the 256 or wide view, filtered or not.
 std::string GLCompositor::Down3DFS(int mode, bool wide, bool filter)
 {
     std::string fs = std::string(kCompositorFS_Nearest_Head) + kCompositePixelFS + kCompositorFS_Nearest_Main
@@ -91,8 +89,7 @@ std::string GLCompositor::HiresCaptureFS()
     return std::string(kHiresCaptureFS_Head) + kCompositePixelFS + kHiresCaptureFS_Main;
 }
 
-// GPU::OutputCap: the capture program with DOWN3D defined (see kHiresCaptureFS_Main), in
-// GPU::OutputCap3D mode [mode]
+// The OutputCap capture program with DOWN3D defined, in OutputCap3D mode [mode].
 std::string GLCompositor::HiresCaptureDown3DFS(int mode)
 {
     std::string fs = std::string(kHiresCaptureFS_Head) + kCompositePixelFS + kDown3DTapsFS + kHiresCaptureFS_Main;
@@ -131,9 +128,7 @@ void GLCompositor::SetupCompShader() noexcept
     glUniform1i(glGetUniformLocation(CompShader, "HiresStreamTex"), HiresStreamUnit);
 }
 
-// CompShader again, with highp floats for a scale above 8 or the mediump one New makes below it
-// (see CompShaderForHighScale). when the build fails the program in use stays, and it isn't tried
-// again until the scale goes back across 8. the bound program is put back
+// CompShader again with highp floats above scale 8; a failed build keeps the old program and isn't retried until the scale crosses 8.
 void GLCompositor::BuildCompShader(bool highScale) noexcept
 {
     CompShaderForHighScale = highScale;
@@ -163,8 +158,8 @@ void GLCompositor::BuildCompShader(bool highScale) noexcept
     glUseProgram(wasBound ? CompShader : (GLuint)bound);
 }
 
-// the main draw's two quads (CompVertices 0-11) for an output with [margin] (see SetRenderSettings)
-void GLCompositor::SetupCompVertices(int margin) noexcept
+// the main draw's two quads (CompVertices 0-11) for an output with [margin] and [shiftY] (see SetRenderSettings)
+void GLCompositor::SetupCompVertices(int margin, int shiftY) noexcept
 {
     if (margin == 0)
     {
@@ -196,12 +191,11 @@ void GLCompositor::SetupCompVertices(int margin) noexcept
         return;
     }
 
-    // half 1 (texture rows 192-384) over the output's last 192 rows, half 0 (-margin to 192 + margin)
-    // over its first 192 + 2 x margin, in clip space of the whole (384 + 2 + 2 x margin) rows
+    // Half 1 over the output's last 192 rows, half 0 over its first 192 + 2 x margin, in clip space of all rows.
     const float rows = 384.f + 2.f + 2.f * margin;
     const float half1Bottom = 1.f - 2.f * 192.f / rows;
     const float half0Top = -1.f + 2.f * (192.f + 2.f * margin) / rows;
-    const float top0 = 192.f + margin, bottom0 = -(float)margin;
+    const float top0 = 192.f + (margin - shiftY), bottom0 = -(float)(margin + shiftY);
     auto set = [this](int i, float x, float y, float v)
     {
         CompVertices[i].Position = {x, y};
@@ -224,9 +218,12 @@ void GLCompositor::SetupCompVertices(int margin) noexcept
 
 GLCompositor::GLCompositor(GLuint compShader) noexcept : CompShader(compShader)
 {
+    const char* glRenderer = (const char*)glGetString(GL_RENDERER);
+    IsTegra = glRenderer && strstr(glRenderer, "Tegra") != nullptr;
+
     SetupCompShader();
 
-    SetupCompVertices(0);
+    SetupCompVertices(0, 0);
 
     // GPU::Comp1x: each half over a whole viewport, in the same order (see DrawHalfAt1x)
     for (int half = 0; half < 2; half++)
@@ -278,10 +275,12 @@ GLCompositor::~GLCompositor()
     glDeleteFramebuffers(1, &HeldWingsFB);
     glDeleteTextures(1, &HeldWingsTex);
     glDeleteTextures(1, &WingPlanesTex);
+    glDeleteTextures(1, &WideWeatherTex);
     FreeHiresCapture();
     FreeFilter2D();
     FreeShadow2D();
     FreeComp1xCheck();
+    FreeDepthOut();
 
     glDeleteVertexArrays(1, &CompVertexArrayID);
     glDeleteBuffers(1, &CompVertexBufferID);
@@ -302,11 +301,14 @@ GLCompositor::GLCompositor(GLCompositor&& other) noexcept :
     Scale3D(other.Scale3D),
     ViewWidth(other.ViewWidth),
     Margin(other.Margin),
+    ShiftX(other.ShiftX),
+    ShiftY(other.ShiftY),
     ScreenH(other.ScreenH),
     ScreenW(other.ScreenW),
     CompScaleLoc(other.CompScaleLoc),
     CompHiresCapLoc(other.CompHiresCapLoc),
     CompShaderForHighScale(other.CompShaderForHighScale),
+    IsTegra(other.IsTegra),
     Down3D(other.Down3D),
     Down3DMode(other.Down3DMode),
     Down3DHiresCapture(other.Down3DHiresCapture),
@@ -321,7 +323,11 @@ GLCompositor::GLCompositor(GLCompositor&& other) noexcept :
     CompWideOffsetLoc(other.CompWideOffsetLoc),
     CompWideHiresCapLoc(other.CompWideHiresCapLoc),
     CompWideMarginLoc(other.CompWideMarginLoc),
+    CompWideShiftLoc(other.CompWideShiftLoc),
+    CompWideTopLoc(other.CompWideTopLoc),
+    CompWideWeatherLoc(other.CompWideWeatherLoc),
     WingPlanesTex(other.WingPlanesTex),
+    WideWeatherTex(other.WideWeatherTex),
     WingHold(other.WingHold),
     WingCopy(other.WingCopy),
     WingHoldLines(other.WingHoldLines),
@@ -333,6 +339,8 @@ GLCompositor::GLCompositor(GLCompositor&& other) noexcept :
     Filter2D(std::move(other.Filter2D)),
     Shadow(std::move(other.Shadow)),
     OneX(other.OneX),
+    WideField(std::move(other.WideField)),
+    DepthOut(other.DepthOut),
     CompVertices(other.CompVertices),
     CompShader(other.CompShader),
     CompVertexBufferID(other.CompVertexBufferID),
@@ -347,10 +355,13 @@ GLCompositor::GLCompositor(GLCompositor&& other) noexcept :
     other.HeldWingsTex = {};
     other.HeldWingsFB = {};
     other.WingPlanesTex = {};
+    other.WideWeatherTex = {};
     other.HiresCap = {};
     other.Filter2D = {};
     other.Shadow = {};
     other.OneX = {};
+    other.WideField = {};
+    other.DepthOut = {};
     other.CompScreenOutputFB = {};
     other.CompScreenInputTex = {};
     other.CompScreenOutputTex = {};
@@ -374,11 +385,14 @@ GLCompositor& GLCompositor::operator=(GLCompositor&& other) noexcept
         Scale3D = other.Scale3D;
         ViewWidth = other.ViewWidth;
         Margin = other.Margin;
+        ShiftX = other.ShiftX;
+        ShiftY = other.ShiftY;
         ScreenH = other.ScreenH;
         ScreenW = other.ScreenW;
         CompScaleLoc = other.CompScaleLoc;
         CompHiresCapLoc = other.CompHiresCapLoc;
         CompShaderForHighScale = other.CompShaderForHighScale;
+        IsTegra = other.IsTegra;
         Down3DMode = other.Down3DMode;
         Down3DHiresCapture = other.Down3DHiresCapture;
         Down3DFilter2D = other.Down3DFilter2D;
@@ -390,6 +404,9 @@ GLCompositor& GLCompositor::operator=(GLCompositor&& other) noexcept
         CompWideOffsetLoc = other.CompWideOffsetLoc;
         CompWideHiresCapLoc = other.CompWideHiresCapLoc;
         CompWideMarginLoc = other.CompWideMarginLoc;
+        CompWideShiftLoc = other.CompWideShiftLoc;
+        CompWideTopLoc = other.CompWideTopLoc;
+        CompWideWeatherLoc = other.CompWideWeatherLoc;
         WingHold = other.WingHold;
         WingCopy = other.WingCopy;
         WingHoldLines = other.WingHoldLines;
@@ -441,6 +458,9 @@ GLCompositor& GLCompositor::operator=(GLCompositor&& other) noexcept
         glDeleteTextures(1, &WingPlanesTex);
         WingPlanesTex = other.WingPlanesTex;
 
+        glDeleteTextures(1, &WideWeatherTex);
+        WideWeatherTex = other.WideWeatherTex;
+
         FreeHiresCapture();
         HiresCap = other.HiresCap;
 
@@ -453,13 +473,21 @@ GLCompositor& GLCompositor::operator=(GLCompositor&& other) noexcept
         FreeComp1xCheck();
         OneX = other.OneX;
 
+        WideField = std::move(other.WideField);
+
+        FreeDepthOut();
+        DepthOut = other.DepthOut;
+
+        other.DepthOut = {};
         other.HeldWingsTex = {};
         other.HeldWingsFB = {};
         other.WingPlanesTex = {};
+        other.WideWeatherTex = {};
         other.HiresCap = {};
         other.Filter2D = {};
         other.Shadow = {};
         other.OneX = {};
+        other.WideField = {};
         other.CompScreenOutputFB = {};
         other.CompScreenInputTex = {};
         other.CompScreenOutputTex = {};
@@ -506,6 +534,9 @@ bool GLCompositor::PrepareWide() noexcept
     CompWideOffsetLoc = glGetUniformLocation(CompShaderWide, "uWideOffset");
     CompWideHiresCapLoc = glGetUniformLocation(CompShaderWide, "uHiresCap");
     CompWideMarginLoc = glGetUniformLocation(CompShaderWide, "uWideMargin");
+    CompWideShiftLoc = glGetUniformLocation(CompShaderWide, "uWideShiftX");
+    CompWideTopLoc = glGetUniformLocation(CompShaderWide, "uWideTop");
+    CompWideWeatherLoc = glGetUniformLocation(CompShaderWide, "uWideWeather");
 
     glUseProgram(CompShaderWide);
     glUniform1i(glGetUniformLocation(CompShaderWide, "ScreenTex"), 0);
@@ -514,6 +545,7 @@ bool GLCompositor::PrepareWide() noexcept
     glUniform1i(glGetUniformLocation(CompShaderWide, "WingPlanesTex"), WingPlanesUnit);
     glUniform1i(glGetUniformLocation(CompShaderWide, "HiresBankTex"), HiresBankUnit);
     glUniform1i(glGetUniformLocation(CompShaderWide, "HiresStreamTex"), HiresStreamUnit);
+    glUniform1i(glGetUniformLocation(CompShaderWide, "WideWeatherTex"), WideWeatherUnit);
 
     glGenTextures(1, &WingPlanesTex);
     glActiveTexture(GL_TEXTURE0 + WingPlanesUnit);
@@ -570,6 +602,9 @@ bool GLCompositor::PrepareDown3D(bool wide, int mode, bool filter) noexcept
         program.WideRatioLoc = glGetUniformLocation(shader, "uWideRatio");
         program.WideOffsetLoc = glGetUniformLocation(shader, "uWideOffset");
         program.WideMarginLoc = glGetUniformLocation(shader, "uWideMargin");
+        program.WideShiftLoc = glGetUniformLocation(shader, "uWideShiftX");
+        program.WideTopLoc = glGetUniformLocation(shader, "uWideTop");
+        program.WideWeatherLoc = glGetUniformLocation(shader, "uWideWeather");
     }
     if (filter)
     {
@@ -590,6 +625,7 @@ bool GLCompositor::PrepareDown3D(bool wide, int mode, bool filter) noexcept
         // as PrepareWide's, which made the wing planes' texture before the view got wide
         glUniform1i(glGetUniformLocation(shader, "HeldWingsTex"), 2);
         glUniform1i(glGetUniformLocation(shader, "WingPlanesTex"), WingPlanesUnit);
+        glUniform1i(glGetUniformLocation(shader, "WideWeatherTex"), WideWeatherUnit);
     }
     if (filter)
         glUniform1i(glGetUniformLocation(shader, "FilterMapTex"), Filter2DMapUnit);
@@ -600,8 +636,7 @@ bool GLCompositor::PrepareDown3D(bool wide, int mode, bool filter) noexcept
     return true;
 }
 
-// modes 1 and 3's bilinear taps. a block never reaches past the 3D's edge (see Average3D in
-// kCompositorFS_Down3D_Entry), so the wrap mode doesn't matter
+// Bilinear taps for modes 1 and 3; a block never reaches past the 3D's edge, so the wrap mode doesn't matter.
 void GLCompositor::MakeDown3DSampler() noexcept
 {
     if (Down3DSampler)
@@ -630,9 +665,7 @@ void GLCompositor::SetOutputCap3D(const GPU& gpu) noexcept
 {
     int mode = std::clamp(gpu.OutputCap3D, 0, 3);
     bool hiresCapture = gpu.HiresCapture;
-    // the identity mode (3) is never capped (OutputNeed), so it needs nothing here, and a filter that
-    // can't run (a program or target that failed, Filter2DState::Failed) draws unfiltered, so the cap
-    // doesn't wait on its capped program either
+    // Identity mode (3) is never capped, and a failed filter draws unfiltered, so the cap needn't wait on its program.
     bool filter2D = gpu.Filter2D != 0 && gpu.Filter2D != 3 && !Filter2D.Failed;
     if (mode == Down3DMode && hiresCapture == Down3DHiresCapture && filter2D == Down3DFilter2D)
         return;
@@ -640,11 +673,9 @@ void GLCompositor::SetOutputCap3D(const GPU& gpu) noexcept
     Down3DMode = mode;
     Down3DHiresCapture = hiresCapture;
     Down3DFilter2D = filter2D;
-    // a capped output draws with them from the next frame: SetRenderSettings builds them for the cap
-    // asked for, or drops it while filtered 2D's don't build (and caps again once the filter's off).
-    // otherwise the next cap builds them
+    // A capped output draws with them from the next frame; SetRenderSettings builds them, or drops the cap while filtered 2D's don't build.
     if (AskedScale != Scale3D)
-        SetRenderSettings(AskedScale, Scale3D, ViewWidth, Margin);
+        SetRenderSettings(AskedScale, Scale3D, ViewWidth, Margin, ShiftX, ShiftY);
 }
 
 void GLCompositor::LogOutputCap(const GPU& gpu, int frontendNeed) noexcept
@@ -664,13 +695,12 @@ void GLCompositor::LogOutputCap(const GPU& gpu, int frontendNeed) noexcept
     line.HiresCapture = gpu.HiresCapture ? 1 : 0;
     line.Filter2D = gpu.Filter2D;
     bool anyRatio = OutputAnyRatio(gpu, &line.Ratios);
-    // the first reason, in the order they're checked: OutputNeed's, then CappedScale's, then
-    // SetRenderSettings'
+    // The first reason, in check order: OutputNeed's, then CappedScale's, then SetRenderSettings'.
     if ((gpu.OutputCap & 1) == 0)
         line.Reason = "switch off";
     else if (gpu.Filter2D == 3)
         line.Reason = "filtered 2D identity mode";
-    else if (gpu.Shadow2D && !Shadow.Failed)
+    else if (gpu.Shadow2D && !Shadow.Failed && gpu.Shadow2D->MayDraw())
         line.Reason = "GPU 2D shadow";
     else if (line.Need <= 0)
         line.Reason = "need 0";
@@ -730,9 +760,7 @@ int GLCompositor::CappedScale(int scale, int need, bool anyRatio) noexcept
 {
     if (need <= 0)
         return scale;
-    // the smallest output scale that's at least the need, at a whole ratio up to 4 (the largest d up to 4
-    // that divides scale and leaves scale / d >= need, as before) or, with [anyRatio], at one below 2,
-    // where an output pixel covers 2 or 3 3D pixels a side
+    // The smallest output scale that's at least the need, at a whole ratio up to 4 or, with anyRatio, one below 2.
     for (int s = need; s < scale; s++)
     {
         if ((scale % s == 0 && scale / s <= 4) || (anyRatio && 2 * s > scale))
@@ -741,47 +769,39 @@ int GLCompositor::CappedScale(int scale, int need, bool anyRatio) noexcept
     return scale;
 }
 
-bool GLCompositor::OutputAnyRatio(const GPU& gpu, const char** why) noexcept
+bool GLCompositor::OutputAnyRatio(const GPU& gpu, const char** why) const noexcept
 {
     // the OUTCAP line's words: "any" or "whole", and why
-    bool any = (gpu.OutputCap & 2) != 0 || ((gpu.OutputCap & 4) == 0 && gpu.OutputCapDeband);
+    bool any = (gpu.OutputCap & 2) != 0 || ((gpu.OutputCap & 4) == 0 && gpu.OutputCapDeband && !IsTegra);
     const char* reason = (gpu.OutputCap & 2) != 0 ? "any (forced, outcap bit 2)"
                        : (gpu.OutputCap & 4) != 0 ? "whole (forced, outcap bit 4)"
+                       : (gpu.OutputCapDeband && IsTegra) ? "whole (Tegra)"
                        : gpu.OutputCapDeband ? "any (deband on)" : "whole (deband off)";
     if (why)
         *why = reason;
     return any;
 }
 
-// GPU::OutputCap: what the DOWN3D programs can't draw is decided here, so the output stays at the
-// 3D's scale while any of it is on: the GPU 2D shadow's composite (gpu2dwide's too), which draws at
-// the output's scale with programs of its own, and filtered 2D's identity mode (Filter2D 3), whose
-// 256 view repeats the plain program's mediump maths. the frontend sets them between frames, before it
-// calls the renderer's SetOutputNeed, so the output is back at the 3D's scale in the first frame that
-// runs them. hi-res capture has a capped pass (HiresCaptureDown3DFS), with its copies at the output's
-// scale, and filtered 2D capped programs (FILTER2D with DOWN3D), with the map at the 3D's scale
+// What the DOWN3D programs can't draw (GPU 2D shadow composite, filtered 2D identity mode) keeps the output at the 3D's scale.
 int GLCompositor::OutputNeed(const GPU& gpu, int frontendNeed) const noexcept
 {
-    // a shadow whose programs didn't build (Shadow2DState::Failed) draws nothing, so it doesn't hold the cap off
-    if ((gpu.OutputCap & 1) == 0 || gpu.Filter2D == 3 || (gpu.Shadow2D && !Shadow.Failed))
+    // A shadow that failed to build, or in mode 3 with no layer past the edge, doesn't hold the cap off.
+    if ((gpu.OutputCap & 1) == 0 || gpu.Filter2D == 3 || (gpu.Shadow2D && !Shadow.Failed && gpu.Shadow2D->MayDraw()))
         return 0;
     return gpu.OutputCapNeed > 0 ? gpu.OutputCapNeed : frontendNeed;
 }
 
 void GLCompositor::SetScaleFactor(int scale) noexcept
 {
-    SetRenderSettings(scale, scale, ViewWidth, Margin);
+    SetRenderSettings(scale, scale, ViewWidth, Margin, ShiftX, ShiftY);
 }
 
-void GLCompositor::SetRenderSettings(int scale, int scale3D, int viewWidth, int margin) noexcept
+void GLCompositor::SetRenderSettings(int scale, int scale3D, int viewWidth, int margin, int shiftX, int shiftY) noexcept
 {
     // what's asked, which SetOutputCap3D asks for again when what a cap needs changes
     AskedScale = scale;
 
-    // GPU::OutputCap: the view's DOWN3D programs, for whole ratios up to 4 and ratios between 1 and 2
-    // (CappedScale). GPU::OutputCap3D's (and the capture pass's for it) alongside the exact one, which
-    // the draw falls back to if it doesn't build. with filtered 2D on, its own too (PrepareCappedFilter):
-    // without one the output stays at the 3D's scale
+    // The view's DOWN3D programs for whole ratios up to 4 and ratios between 1 and 2, beside the exact one used as fallback.
     bool wide = viewWidth != 256;
     bool ratioFits = scale >= 1 && scale < scale3D
                      && ((scale3D % scale == 0 && scale3D / scale <= 4) || 2 * scale > scale3D);
@@ -794,15 +814,16 @@ void GLCompositor::SetRenderSettings(int scale, int scale3D, int viewWidth, int 
             scale = scale3D;
     }
 
-    if (scale == Scale && scale3D == Scale3D && viewWidth == ViewWidth && margin == Margin)
+    // the shift within the view, as the renderer gives it
+    shiftX = std::clamp(shiftX, -(viewWidth - 256) / 2, (viewWidth - 256) / 2);
+    shiftY = std::clamp(shiftY, -margin, margin);
+    if (scale == Scale && scale3D == Scale3D && viewWidth == ViewWidth && margin == Margin && shiftX == ShiftX && shiftY == ShiftY)
         return;
 
     if (scale != scale3D || Scale != Scale3D)
         Log(LogLevel::Info, "compositor: output at %dx, 3D at %dx\n", scale, scale3D);
 
-    // the hi-res capture copies are at the scale, a view width change keeps them. the filtered 2D
-    // map is at the 3D's (PrepareFilter2D), so it stays while only the output's scale changes, as on a
-    // fold or unfold with the cap on (PrepareFilter2D remakes it if the map's own scale changes)
+    // Hi-res capture copies are at the output scale; the filtered 2D map is at the 3D's, so it stays when only the output scale changes.
     if (scale != Scale)
         FreeHiresBanks();
     if (scale3D != Scale3D)
@@ -814,11 +835,13 @@ void GLCompositor::SetRenderSettings(int scale, int scale3D, int viewWidth, int 
     Scale = scale;
     Scale3D = scale3D;
     ViewWidth = viewWidth;
+    ShiftX = shiftX;
     ScreenW = viewWidth * scale;
-    if (margin != Margin)
+    if (margin != Margin || shiftY != ShiftY)
     {
         Margin = margin;
-        SetupCompVertices(margin);
+        ShiftY = shiftY;
+        SetupCompVertices(margin, shiftY);
         // the renderer's own buffer stays bound (a margin change is rare, so the glGet is fine)
         GLint arrayBuffer = 0;
         glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &arrayBuffer);
@@ -831,9 +854,7 @@ void GLCompositor::SetRenderSettings(int scale, int scale3D, int viewWidth, int 
     // held wings are only reused at the width, margin and scale they were made at
     ResetWingHold();
 
-    // a frontend's textures are at the old size, so the buffers go back to the compositor's own
-    // until it passes new ones. those are only made, or resized, once a frame is drawn into them
-    // (PrepareOutput)
+    // A frontend's textures are at the old size, so the buffers revert to the compositor's own until it passes new ones.
     for (int i = 0; i < 2; i++)
     {
         if (!OutputExternal[i])
@@ -847,8 +868,7 @@ void GLCompositor::SetRenderSettings(int scale, int scale3D, int viewWidth, int 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-// before a frame is drawn into a buffer: without a frontend texture (SetOutputTexture) it gets
-// the compositor's own, made here at the output's size, so the framebuffer is complete either way
+// Before drawing into a buffer: without a frontend texture, make the compositor's own at the output's size.
 void GLCompositor::PrepareOutput(int buf) noexcept
 {
     if (OutputExternal[buf] || (OutputTexW[buf] == ScreenW && OutputTexH[buf] == ScreenH))
@@ -888,8 +908,7 @@ void GLCompositor::PrepareOutput(int buf) noexcept
 
 void GLCompositor::Stop(const GPU& gpu) noexcept
 {
-    // a buffer that was never drawn into has no texture, so there's nothing to clear (and its
-    // framebuffer isn't complete)
+    // A buffer never drawn into has no texture to clear, and its framebuffer isn't complete.
     bool hasOutput = OutputExternal[gpu.FrontBuffer] || CompScreenOutputTex[gpu.FrontBuffer];
     for (int i = 0; hasOutput && i < 2; i++)
     {
@@ -926,8 +945,7 @@ void GLCompositor::ResetHiresCapture() noexcept
     HiresCap.StreamMissed = false;
 }
 
-// the map only depends on what UpdateFilter2DKeys compares, so a new scene would remake it anyway
-// once its keys differ. this is so nothing from before can be reused, whatever the keys
+// Drop the map so nothing from before can be reused, whatever the keys.
 void GLCompositor::ResetFilter2D() noexcept
 {
     Filter2D.MapPasses = 0;
@@ -938,16 +956,6 @@ void GLCompositor::ResetShadow2D() noexcept
     Shadow.MemGeneration = 0;
 }
 
-// decides, from the control words of the frame being composited, which wing lines are held
-// (WingHoldLines, and for the shader WingHeldBit in WingCtrl) and which halves get copied after
-// drawing (WingCopy).
-// a half is held while unit A's 3D is in the other half this frame (control word bit 22, the
-// game moved unit A over), it had its own in a copy made at most 2 frames ago, and it hasn't
-// been held for 2 frames in a row yet. only lines that had 3D wings (bit 18) in the copy and
-// would be black now are held, so 2D-only lines and white lines stay as they are. bit 22 is
-// set whatever the windows do, so a window that hides the wings on every line of unit A's
-// screen still counts as unit A being there. games with 3D on one screen never have unit A's
-// 3D in both halves, so they never copy or hold
 int GLCompositor::PrepareWingHold(const GPU& gpu, int backbuf) noexcept
 {
     int topWingLines = 0;
@@ -981,8 +989,7 @@ int GLCompositor::PrepareWingHold(const GPU& gpu, int backbuf) noexcept
     WingCopy[1] = live[1] && WingHold[0].SinceLive <= 2;
 
     // with a margin, the output's size, as the margin rows are kept full width (CopyHeldWings)
-    int wingW = (ViewWidth - 256) / 2 * Scale;
-    int heldW = Margin ? ScreenW : wingW * 2;
+    int heldW = Margin ? ScreenW : (WingLeft() + WingRight()) * Scale;
     if ((WingCopy[0] || WingCopy[1]) && (HeldWingsW != heldW || HeldWingsH != ScreenH))
     {
         if (!HeldWingsTex)
@@ -1026,9 +1033,7 @@ int GLCompositor::PrepareWingHold(const GPU& gpu, int backbuf) noexcept
             WingHoldLines[half * 6 + i] = hold.CopyLines[i] & blackLines[half][i];
     }
 
-    // the shader reads the held flag from the control words, so RenderFrame uploads this copy
-    // of them over the frame's. the bit is cleared everywhere else, as a game can write any
-    // value to MASTER_BRIGHT
+    // The shader reads the held flag from the control words, so RenderFrame uploads this copy over them; the bit is cleared elsewhere.
     for (int half = 0; half < 2; half++)
     {
         const u32* fb = gpu.Framebuffer[backbuf][half].get();
@@ -1047,20 +1052,16 @@ int GLCompositor::PrepareWingHold(const GPU& gpu, int backbuf) noexcept
         if (WingCopy[half])
             WingHold[half].CopyLines = liveLines[half];
     }
-    // held lines show 3D wings too (only black lines are held, so they're never counted twice),
-    // which keeps a dual-screen 3D game's top screen counted on the frames unit A is away
+    // Held lines show 3D wings too (only black lines are held, so no double count), keeping a dual-screen 3D game's top screen counted.
     for (int i = 0; i < 6; i++)
         topWingLines += __builtin_popcount(WingHoldLines[i]);
     return topWingLines;
 }
 
-// copies the wings of the halves PrepareWingHold picked from the output just drawn. the
-// wings are the output's first and last wingW columns, and its halves are 192 lines each
-// with the 2 padding lines between them. with a margin they're copied where they are, and the
-// top half's margin rows too, full width: a margin is held on the frames its edge line is
+// Copies the wings of the halves PrepareWingHold picked from the output just drawn (first WingLeft() and last WingRight() columns).
 void GLCompositor::CopyHeldWings(int backbuf) noexcept
 {
-    int wingW = (ViewWidth - 256) / 2 * Scale;
+    int leftW = WingLeft() * Scale, rightW = WingRight() * Scale;
     glBindFramebuffer(GL_READ_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, HeldWingsFB);
 
@@ -1071,15 +1072,15 @@ void GLCompositor::CopyHeldWings(int backbuf) noexcept
 
         int y0 = HalfLineRow(half) * Scale;
         int y1 = y0 + 192 * Scale;
-        int rightX = Margin ? ScreenW - wingW : wingW;
-        glBlitFramebuffer(0, y0, wingW, y1, 0, y0, wingW, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glBlitFramebuffer(ScreenW - wingW, y0, ScreenW, y1, rightX, y0, rightX + wingW, y1,
+        int rightX = Margin ? ScreenW - rightW : leftW;
+        glBlitFramebuffer(0, y0, leftW, y1, 0, y0, leftW, y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBlitFramebuffer(ScreenW - rightW, y0, ScreenW, y1, rightX, y0, rightX + rightW, y1,
                           GL_COLOR_BUFFER_BIT, GL_NEAREST);
         if (half == 0 && Margin)
         {
-            int m = Margin * Scale, bottom = (192 + Margin) * Scale;
-            glBlitFramebuffer(0, 0, ScreenW, m, 0, 0, ScreenW, m, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-            glBlitFramebuffer(0, bottom, ScreenW, bottom + m, 0, bottom, ScreenW, bottom + m,
+            int top = RowsAbove() * Scale, bottom = (192 + RowsAbove()) * Scale, end = TopRows() * Scale;
+            glBlitFramebuffer(0, 0, ScreenW, top, 0, 0, ScreenW, top, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glBlitFramebuffer(0, bottom, ScreenW, end, 0, bottom, ScreenW, end,
                               GL_COLOR_BUFFER_BIT, GL_NEAREST);
         }
         WingHold[half].SinceCopy = 0;
@@ -1089,29 +1090,126 @@ void GLCompositor::CopyHeldWings(int backbuf) noexcept
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
 }
 
+// The frame's weather layer, from the top screen's buffer where unit A stayed all frame (WideWeatherFrame set at the Blit).
+bool GLCompositor::PrepareWideWeather(const GPU& gpu, int backbuf) noexcept
+{
+    if (!gpu.WideWeatherFrame)
+        return false;
+
+    glActiveTexture(GL_TEXTURE0 + WideWeatherUnit);
+    if (!WideWeatherTex)
+    {
+        glGenTextures(1, &WideWeatherTex);
+        glBindTexture(GL_TEXTURE_2D, WideWeatherTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8UI, 256, 192, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, NULL);
+    }
+    else
+        glBindTexture(GL_TEXTURE_2D, WideWeatherTex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 192, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE,
+                    &gpu.Framebuffer[backbuf][0][GPU2D::AccelWeatherStart]);
+    glActiveTexture(GL_TEXTURE0);
+    return true;
+}
+
+// GPU::WideField 4: checks the field edge carry after the middle and wings are drawn and before the held wings are copied
+void GLCompositor::RunWideFieldCheck(int backbuf) noexcept
+{
+    WideFieldState& wf = WideField;
+    wf.Rows = {};
+    u32 left = 0, right = 0;
+    for (int row = 0; row < 384; row++)
+    {
+        u32 ctrl = CtrlWords[row];
+        if (ctrl & (1u << 19))
+        {
+            wf.Rows[row >> 5] |= 1u << (row & 31);
+            left++;
+        }
+        if (ctrl & (1u << 20))
+        {
+            wf.Rows[12 + (row >> 5)] |= 1u << (row & 31);
+            right++;
+        }
+    }
+    if (left || right)
+        CheckWideField(backbuf);
+    LogWideField(left, right);
+}
+
+// GPU::WideField 4: a WIDEFIELD line every 60 frames with the carried frames and rows, and the check's totals
+void GLCompositor::LogWideField(u32 left, u32 right) noexcept
+{
+    WideFieldState& wf = WideField;
+    wf.Frames++;
+    wf.LeftRows += left;
+    wf.RightRows += right;
+    if (left || right)
+        wf.CarriedFrames++;
+    if (wf.Frames < 60)
+        return;
+    Log(LogLevel::Info, "WIDEFIELD frames=%u carried=%u leftrows=%u rightrows=%u checks=%u mismatches=%u\n",
+        wf.Frames, wf.CarriedFrames, wf.LeftRows, wf.RightRows, wf.Checks, wf.Mismatches);
+    wf.Frames = wf.CarriedFrames = wf.LeftRows = wf.RightRows = wf.Checks = wf.Mismatches = 0;
+}
+
+// GPU::WideField 4: reads the output back and compares each flagged row's wing pixels with the edge pixel the carry should have put there
+void GLCompositor::CheckWideField(int backbuf) noexcept
+{
+    WideFieldState& wf = WideField;
+    wf.Readback.resize((size_t)ScreenW * ScreenH * 4);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, ScreenW, ScreenH, GL_RGBA, GL_UNSIGNED_BYTE, wf.Readback.data());
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+
+    const u32* pixels = (const u32*)wf.Readback.data();
+    const int wingLeft = WingLeft(), x0 = wingLeft * Scale, x1 = x0 + 256 * Scale;
+    u32 mismatches = 0, pixelsChecked = 0;
+    for (int row = 0; row < 384; row++)
+    {
+        int native = row < 192 ? RowsAbove() + row : HalfLineRow(1) + row - 192;
+        for (int side = 0; side < 2; side++)
+        {
+            if (!((wf.Rows[side * 12 + (row >> 5)] >> (row & 31)) & 1))
+                continue;
+            for (int sub = 0; sub < Scale; sub++)
+            {
+                const u32* line = &pixels[(size_t)(native * Scale + sub) * ScreenW];
+                for (int x = side ? x1 : 0; x < (side ? ScreenW : x0); x++)
+                {
+                    int nx = x / Scale - wingLeft;
+                    int column = side ? 254 + (nx & 1) : (nx & 1);
+                    u32 expected = line[(wingLeft + column) * Scale + x % Scale];
+                    pixelsChecked++;
+                    if (line[x] == expected)
+                        continue;
+                    if (mismatches++ < 4)
+                        Log(LogLevel::Info, "WIDEFIELD mismatch row=%d side=%d sub=%d x=%d got=%08X expected=%08X\n",
+                            row, side, sub, x, line[x], expected);
+                }
+            }
+        }
+    }
+    wf.Checks++;
+    wf.Mismatches += mismatches;
+    Log(LogLevel::Info, "WIDEFIELD check pixels=%u mismatches=%u\n", pixelsChecked, mismatches);
+}
+
 void GLCompositor::BeginGPUTimer(int pass) noexcept
 {
     if (GPUTimers)
         GPUTimers->BeginGPUTimer(pass);
 }
 
-// GPU::CompClear (experiment K2a, docs/plan-gpu-discovery.md): starts the output's render pass
-// without its old contents, so a tiled GPU needn't load every tile from memory first. called
-// with the output bound, right before RenderFrame's main draw: everything that draws elsewhere
-// (the filter's pre-passes, the shadow's OBJ pass) is done by then, and nothing has drawn into the
-// output yet. nothing reads the old contents either: that draw covers every pixel of both
-// screens (CompVertices, full width, and no compositor program discards), in every frame,
-// including those without the frame's lines; the shadow pass, the held wings' copy and the
-// hi-res capture come after it and only see this frame's draw. the padding rows are the only
-// pixels it leaves, and they're 0 in both kinds of output (PrepareOutput, and the frontend's
-// textures start cleared), which both modes keep. (a half GPU::Comp1x draws at 1x leaves the rest
-// of its rows, which nothing shows, so there they end up 0 or undefined.) 1 clears the whole
-// target to 0, with the scissor test off (it already is here) and the color mask on (RenderFrame
-// set it); 2 invalidates it and clears only the padding rows to 0
+// Starts the output's render pass without its old contents; the main draw covers every pixel except the padding rows.
 void GLCompositor::ClearOutput(int mode) noexcept
 {
-    // glClearBuffer instead of glClear, so the clear color stays what others set (the desktop
-    // presenter's is opaque black, which Stop's glClear then uses)
+    // glClearBuffer, not glClear, so the clear color other code set stays (the desktop presenter's is opaque black).
     const GLfloat zero[4] = {0.f, 0.f, 0.f, 0.f};
     GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
     if (mode == 2)
@@ -1138,21 +1236,7 @@ void GLCompositor::ClearOutput(int mode) noexcept
         glEnable(GL_SCISSOR_TEST);
 }
 
-// GPU::Comp1x (experiment K2c): the halves (bit 0 the top one) whose full draw is a nearest upscale
-// of what the 1x draw makes, from the control words as the shader gets them (CtrlWords when
-// ctrlCopied). at 1x every pixel's texture coordinate is the center of its native pixel, and a pixel
-// that only reads its native pixel's planes and control word composites as each of its sub-pixels
-// does in the full draw. a half is plain when nothing on its lines reads finer than that:
-// - no line shows a hi-res capture image (bit 7, once PrepareHiresDisplay rewrote the words);
-// - in a wide view: no line has unit A's 3D (bit 22, set whatever the windows do with it), so no 3D
-//   pixel in the middle and no 3D wings (bit 18 only comes with it), no line takes held wings
-//   (WingHeldBit), and the half's wings aren't copied this frame (only a half with bit 22's are). the
-//   wings left are black or white, from the control word alone. (the words are CtrlWords here: the
-//   wing hold runs in every wide frame with lines, and only those get this far);
-// - in the 256 view, which has no bit 22: no pixel of a display mode 1 line composites the 3D layer
-//   (compmode 0-4 in plane 3's top byte, the shader's test).
-// a screen that's off (GPU2D::SoftRenderer::FillScreensOff) is black whatever its 3D is; the wide
-// view counts it as plain since it clears bit 22, the 256 view doesn't, which only costs the saving
+// GPU::Comp1x: the halves whose full draw is a nearest upscale of the 1x draw, because no line on them reads finer than its native pixel
 int GLCompositor::PlainHalves(const GPU& gpu, int backbuf, bool wingHold, bool hiresDisplay, bool ctrlCopied) const noexcept
 {
     int halves = 0;
@@ -1167,7 +1251,7 @@ int GLCompositor::PlainHalves(const GPU& gpu, int backbuf, bool wingHold, bool h
             if (hiresDisplay && (ctrl & HiresDisplayFlag))
                 plain = false;
             else if (ViewWidth != 256)
-                plain = !(ctrl & ((1u << 22) | (1u << 18) | WingHeldBit));
+                plain = !(ctrl & ((1u << 22) | (1u << 18) | (3u << 19) | WingHeldBit));
             else if (((ctrl >> 16) & 0x3) == 1)
             {
                 for (int x = 0; x < 256; x++)
@@ -1186,11 +1270,7 @@ int GLCompositor::PlainHalves(const GPU& gpu, int backbuf, bool wingHold, bool h
     return halves;
 }
 
-// GPU::Comp1x: half [half] at 1x (or, filtered, at the map's scale: draw.DrawScale), ViewWidth x 192
-// at that scale from row y of what's bound to draw into, with the main draw's program, uniforms and
-// textures. the filter's program works out its sub-pixel from gl_FragCoord, so it's told how far
-// the half's rows are from where they'd start in an output at the draw's scale. EndHalvesAt1x puts
-// the uniforms and the viewport back
+// Draws half at 1x (or the map's scale when filtered), ViewWidth x 192, from row y, with the main draw's program.
 void GLCompositor::DrawHalfAt1x(int half, int y, const SmallHalfDraw& draw) noexcept
 {
     glUniform1ui(draw.ScaleLoc, draw.DrawScale);
@@ -1208,9 +1288,7 @@ void GLCompositor::EndHalvesAt1x(const SmallHalfDraw& draw) noexcept
     glViewport(0, 0, ScreenW, ScreenH);
 }
 
-// GPU::Comp1x 3: right after the full draw, draws [halves] at 1x (filtered: at the map's scale) into
-// the check target and reads both back: every pixel of each half's full draw should equal the pixel
-// it upscales from there. counted for the COMP1X line, with the first few that don't logged
+// Comp1x 3: after the full draw, draw halves at 1x into the check target and compare each pixel with its upscale source.
 void GLCompositor::CheckComp1x(int backbuf, int halves, const SmallHalfDraw& draw) noexcept
 {
     if (OneX.CheckFailed)
@@ -1295,11 +1373,7 @@ void GLCompositor::CheckComp1x(int backbuf, int halves, const SmallHalfDraw& dra
     glViewport(0, 0, ScreenW, ScreenH);
 }
 
-// GPU::Comp1x, with GPU::SceneStats or GPU::GLTimers on, or in the check mode: once a second, the
-// frames composited, how many had only the top half at 1x, only the bottom one or both (in the check
-// mode, how many had them plain), why the others couldn't (Comp1xOff; a frame left out of both had no
-// plain half), and the check mode's checks, the pixels they compared and how many of those differed,
-// and in how many native pixels
+// Comp1x stats once a second: frames per half at 1x, why others couldn't (Comp1xOff), and the check mode's mismatches.
 void GLCompositor::LogComp1x(const GPU& gpu) noexcept
 {
     s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1343,10 +1417,13 @@ bool GLCompositor::TakeOutputLayout(int buf, OutputLayout& layout) noexcept
         return false;
     OneX.Drawn[buf] = false;
     layout.HalvesAt1x = OneX.Halves[buf];
+    layout.DrawnHalves = OneX.DrawnHalves[buf];
     layout.Scale = OneX.Scale[buf];
     layout.HalfScale = OneX.HalfScale[buf];
     layout.TopWingLines = OneX.TopWingLines[buf];
     layout.TopMargin = OneX.TopMargin[buf];
+    layout.HasDepth = OneX.HasDepth[buf];
+    layout.Camera = OneX.HasDepth[buf] ? OneX.Camera[buf] : DepthCamera {};
     return true;
 }
 
@@ -1358,9 +1435,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     // nothing to do while the frontend passes its own output texture
     PrepareOutput(backbuf);
 
-    // hi-res capture: a bank written since the last Blit loses its copy. GPU clears the write
-    // masks right after this (GPU::HiresCaptureBlitDone), so they're folded in every frame, whether
-    // or not a pass runs: otherwise a write in a frame that doesn't capture would be forgotten
+    // Hi-res capture: a bank written since the last Blit loses its copy; folded in every frame so no write is forgotten.
     for (int bank = 0; bank < 4; bank++)
     {
         if (gpu.HiresCapWrites & (1 << bank))
@@ -1381,9 +1456,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     // before the output is bound too, as this can set up the filter's framebuffers
     int filterPasses = PrepareFilter2D(gpu, hasFramebuffers);
     const Filter2DProgram& filterComp = Filter2D.Comp[ViewWidth != 256];
-    // GPU::OutputCap: a capped output's program, the view's in its GPU::OutputCap3D mode, filtered 2D's
-    // with the filter. SetRenderSettings only caps once that one's built; without it (a frame where the
-    // filter turned on and SetOutputNeed hasn't seen it) the frame is drawn unfiltered
+    // OutputCap: a capped output's program; without the filter's (it turned on this frame) the frame draws unfiltered.
     const bool capped = Scale3D != Scale;
     if (capped && filterPasses > 0 && !Filter2D.Down3D[ViewWidth != 256][Down3DFilterVariant()].Program)
         filterPasses = 0;
@@ -1394,36 +1467,23 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     // the control words the shader reads are CtrlWords instead of the frame's when either rewrote them
     bool ctrlCopied = wingHold || hiresDisplay;
 
-    // the GPU 2D shadow renderer: which lines it draws, what they read and the OBJ pass, before the
-    // output is bound too (it has targets of its own). its composite pass comes after the draw below.
-    // debug only: with the compute or OpenGL renderer's timers on, everything from here on is timed,
-    // each part as its own pass (ComputePass, from Comp on) and the rest as CompExtra
+    // The GPU 2D shadow renderer's passes run before the output is bound; with timers on, each part is its own pass.
     const bool timers = gpu.ComputeTimers || gpu.ComputeSync || gpu.GLTimers;
     GPUTimers = timers ? &renderer : nullptr;
     BeginGPUTimer(ComputePass::CompExtra);
     int shadowLines = PrepareShadow2D(gpu, backbuf, hasFramebuffers, hiresDisplay, ctrlCopied);
 
-    // GPU::Comp1x (experiment K2c): the plain halves (see PlainHalves) are drawn at 1x into the first
-    // ViewWidth x 192 texels of their own rows, and the frontend shows them from there (see
-    // TakeOutputLayout), so a half costs 1/Scale^2 of its full draw. only in frames that draw nothing
-    // over the output (the shadow) or with another program (the filter), with the frame's own lines,
-    // and above 1x. 1 only in a wide view: its program is highp, so the 1x pixel is exactly what each
-    // full-draw sub-pixel gets, where the 256 view's mediump coordinates can round a sub-pixel into the
-    // next native pixel on an fp16 GPU. the check mode (3) finds the plain halves the same way (both
-    // views, whatever the frontend can do), draws them in full and compares (CheckComp1x).
-    // with filtered 2D (experiment K3), a plain half is drawn with the filter's program at the map's
-    // scale M instead: there a sub-pixel s at scale S reads map texel (2s+1)M/(2S), which is s/(S/M)
-    // when S is a multiple of M, and native pixel s/S, which is that over M, and nothing else it reads
-    // depends on s, so its full draw is a nearest upscale by S/M of what the draw at M makes. that
-    // program reads gl_FragCoord rather than its varying (except Filter2D 3, whose varying is
-    // mediump in the 256 view), so this holds in the 256 view too.
-    // capped (GPU::OutputCap), the filter's program is the capped one, which keeps its ratio: at a draw
-    // scale D it reads the map at sub-pixel s of scale D * ratio, (2s + 1) M / (2 D ratio), which is
-    // s / ratio at D = M: the pixel's own texel, as the uncapped program at M reads it. a plain half
-    // reads no 3D, so the 3D's scale doesn't matter there. the filtered halves need an output above the
-    // map's scale, so at 4x with the 4x map (16x 3D on the Fold's cover screen) they're drawn in full.
-    // that needs a whole ratio too: at another one (GPU::OutputCap bit 2, 8x 3D at 6x) the draw at M
-    // would read the map at M * Scale3D / Scale, which isn't a scale, so they're drawn in full there
+    int drawHalves = (gpu.CompSkipHidden && (gpu.CompShownHalves & 3) != 0) ? (gpu.CompShownHalves & 3) : 3;
+    // Check modes compare full output against reference, and CopyHeldWings saves newly drawn wings
+    if (gpu.Comp1x == 3 || (gpu.Shadow2D && gpu.Shadow2D->Check) || (gpu.WideField & 4) != 0)
+        drawHalves = 3;
+    if (wingHold)
+    {
+        if (WingCopy[0]) drawHalves |= 1;
+        if (WingCopy[1]) drawHalves |= 2;
+    }
+
+    // GPU::Comp1x: plain halves (see PlainHalves) are drawn at 1x into the first ViewWidth x 192 texels of their rows
     int halvesAt1x = 0, checkHalves = 0;
     SmallHalfDraw smallDraw;
     if (filterPasses > 0)
@@ -1454,7 +1514,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 
         if (off == Comp1xOn)
         {
-            int plain = PlainHalves(gpu, backbuf, wingHold, hiresDisplay, ctrlCopied);
+            int plain = PlainHalves(gpu, backbuf, wingHold, hiresDisplay, ctrlCopied) & drawHalves;
             if (check)
                 checkHalves = plain;
             else
@@ -1480,6 +1540,8 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 
     glViewport(0, 0, ScreenW, ScreenH);
 
+    // GPU::SetWideWeather: the main draw's program's switch for the weather in its wings, set with the upload below
+    GLint weatherLoc = -1;
     // TODO: select more shaders (filtering, etc)
     if (capped)
     {
@@ -1493,8 +1555,11 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
         if (ViewWidth != 256)
         {
             glUniform1f(capProgram.WideRatioLoc, ViewWidth / 256.0f);
-            glUniform1i(capProgram.WideOffsetLoc, (ViewWidth - 256) / 2);
+            glUniform1i(capProgram.WideOffsetLoc, WingLeft());
             glUniform1i(capProgram.WideMarginLoc, Margin);
+            glUniform1i(capProgram.WideShiftLoc, ShiftX);
+            glUniform1i(capProgram.WideTopLoc, RowsAbove());
+            weatherLoc = capProgram.WideWeatherLoc;
         }
         if (filterPasses > 0)
         {
@@ -1513,8 +1578,11 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
         if (ViewWidth != 256)
         {
             glUniform1f(filterComp.RatioLoc, ViewWidth / 256.0f);
-            glUniform1i(filterComp.OffsetLoc, (ViewWidth - 256) / 2);
+            glUniform1i(filterComp.OffsetLoc, WingLeft());
             glUniform1i(filterComp.MarginLoc, Margin);
+            glUniform1i(filterComp.ShiftLoc, ShiftX);
+            glUniform1i(filterComp.TopLoc, RowsAbove());
+            weatherLoc = filterComp.WideWeatherLoc;
         }
     }
     else if (ViewWidth == 256)
@@ -1528,12 +1596,19 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
         glUseProgram(CompShaderWide);
         glUniform1ui(CompWideScaleLoc, Scale);
         glUniform1f(CompWideRatioLoc, ViewWidth / 256.0f);
-        glUniform1i(CompWideOffsetLoc, (ViewWidth - 256) / 2);
+        glUniform1i(CompWideOffsetLoc, WingLeft());
         glUniform1i(CompWideHiresCapLoc, hiresDisplay);
         glUniform1i(CompWideMarginLoc, Margin);
+        glUniform1i(CompWideShiftLoc, ShiftX);
+        glUniform1i(CompWideTopLoc, RowsAbove());
+        weatherLoc = CompWideWeatherLoc;
     }
 
     // the frame's wing planes, screen planes and control words
+    int uploadHalves = (filterPasses > 0 || shadowLines > 0)
+        ? 3
+        : (drawHalves | (DepthOut.Tex[backbuf] != 0 ? 1 : 0));
+
     if (hasFramebuffers)
         BeginGPUTimer(ComputePass::CompUpload);
 
@@ -1548,10 +1623,16 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
         if (hasFramebuffers)
         {
             for (int half = 0; half < 2; half++)
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, half * 192, GPU2D::WingPlanesWords, 192, GL_RGBA_INTEGER,
-                                GL_UNSIGNED_BYTE, &gpu.Framebuffer[backbuf][half][GPU2D::AccelWingPlanesStart]);
+            {
+                if (uploadHalves & (1 << half))
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, half * 192, GPU2D::WingPlanesWords, 192, GL_RGBA_INTEGER,
+                                    GL_UNSIGNED_BYTE, &gpu.Framebuffer[backbuf][half][GPU2D::AccelWingPlanesStart]);
+            }
         }
     }
+    // and the weather layer, in frames that have it
+    WideWeatherShown = ViewWidth != 256 && hasFramebuffers && PrepareWideWeather(gpu, backbuf);
+    glUniform1i(weatherLoc, WideWeatherShown);
 
     if (hiresDisplay && HiresCap.ShowBank >= 0)
     {
@@ -1568,18 +1649,28 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, CompScreenInputTex);
 
-    // the control words again, with the held lines flagged (see PrepareWingHold) and the
-    // hi-res capture flag only on the lines that show an image (see PrepareHiresDisplay)
+    // The control words again, with held lines flagged and the hi-res capture flag only on lines that show an image.
     if (hasFramebuffers)
     {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256*3 + 1, 192, GL_RGBA_INTEGER,
-                        GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][0].get());
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 192, 256*3 + 1, 192, GL_RGBA_INTEGER,
-                        GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][1].get());
+        if (uploadHalves & 1)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256*3 + 1, 192, GL_RGBA_INTEGER,
+                            GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][0].get());
+        if (uploadHalves & 2)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 192, 256*3 + 1, 192, GL_RGBA_INTEGER,
+                            GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][1].get());
 
         if (ctrlCopied)
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 0, 1, 384, GL_RGBA_INTEGER,
-                            GL_UNSIGNED_BYTE, CtrlWords.data());
+        {
+            if (uploadHalves == 3)
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 0, 1, 384, GL_RGBA_INTEGER,
+                                GL_UNSIGNED_BYTE, CtrlWords.data());
+            else if (uploadHalves == 1)
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 0, 1, 192, GL_RGBA_INTEGER,
+                                GL_UNSIGNED_BYTE, CtrlWords.data());
+            else if (uploadHalves == 2)
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 192, 1, 192, GL_RGBA_INTEGER,
+                                GL_UNSIGNED_BYTE, CtrlWords.data() + 192);
+        }
     }
 
     // after the upload: the pre-pass reads the frame's planes and the final control words
@@ -1603,23 +1694,26 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     // in the draw's timer, so an A/B of Comp includes what the clear costs
     if (gpu.CompClear != 0)
         ClearOutput(gpu.CompClear);
-    if (halvesAt1x == 0)
+    if (drawHalves == 3 && halvesAt1x == 0)
     {
         glDrawArrays(GL_TRIANGLES, 0, 4*3);
     }
     else
     {
-        // the full halves (vertices 0-5 are half 1's), then the others at 1x (or the map's scale)
-        if (!(halvesAt1x & 2))
+        // the full halves (vertices 0-5 are half 1's, 6-11 are half 0's), then any at 1x (or the map's scale)
+        if ((drawHalves & 2) && !(halvesAt1x & 2))
             glDrawArrays(GL_TRIANGLES, 0, 6);
-        if (!(halvesAt1x & 1))
+        if ((drawHalves & 1) && !(halvesAt1x & 1))
             glDrawArrays(GL_TRIANGLES, 6, 6);
-        for (int half = 0; half < 2; half++)
+        if (halvesAt1x != 0)
         {
-            if (halvesAt1x & (1 << half))
-                DrawHalfAt1x(half, half * 194 * Scale, smallDraw);
+            for (int half = 0; half < 2; half++)
+            {
+                if (halvesAt1x & (1 << half))
+                    DrawHalfAt1x(half, half * 194 * Scale, smallDraw);
+            }
+            EndHalvesAt1x(smallDraw);
         }
-        EndHalvesAt1x(smallDraw);
     }
     if (down3DLinear)
         glBindSampler(1, 0);
@@ -1627,6 +1721,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 
     // what's in the output now, for the frontend (TakeOutputLayout)
     OneX.Halves[backbuf] = halvesAt1x;
+    OneX.DrawnHalves[backbuf] = drawHalves;
     OneX.Scale[backbuf] = Scale;
     OneX.HalfScale[backbuf] = halvesAt1x != 0 ? smallDraw.DrawScale : 1;
     OneX.Drawn[backbuf] = true;
@@ -1641,6 +1736,10 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     if (shadowLines > 0)
         RunShadow2D(backbuf);
 
+    // over the finished middle and wings, before the held wings are copied; wingHold frames only
+    if (wingHold && (gpu.WideField & 4) != 0)
+        RunWideFieldCheck(backbuf);
+
     if (wingHold && (WingCopy[0] || WingCopy[1]))
     {
         BeginGPUTimer(ComputePass::CompWings);
@@ -1650,6 +1749,8 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     // after the draw, which shows the copies as they were before this frame's capture
     if (gpu.HiresCapture)
         RunHiresCapture(gpu, backbuf);
+
+    OneX.HasDepth[backbuf] = DepthOut.Tex[backbuf] != 0 && RenderDepth(renderer, backbuf, hiresDisplay, halvesAt1x);
     if (timers)
         renderer.EndGPUTimer();
     GPUTimers = nullptr;
@@ -1669,12 +1770,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     }
 }
 
-// filtered 2D: how many MMPX passes this frame gets, 0 for none, and everything they need is made.
-// there's nothing to filter at scale 1, and without the frame's lines the screen texture is stale
-// the map is at the scale the full-scale draw would use, by the 3D's scale: a capped output
-// (GPU::OutputCap) filters what the full-scale draw would, so its capped draw stays a box filter of
-// that one's. it can be above the output's scale (the 4x map at 2x), and the capped program reads it
-// at the 3D's scale
+// How many MMPX passes this frame gets (0 for none) and everything they need; the map is at the full-scale draw's scale.
 int GLCompositor::PrepareFilter2D(const GPU& gpu, bool hasFramebuffers) noexcept
 {
     if (gpu.Filter2D == 0 || Scale3D < 2)
@@ -1770,10 +1866,13 @@ bool GLCompositor::PrepareFilter2DShaders(bool wide) noexcept
         comp.RatioLoc = glGetUniformLocation(shader, "uWideRatio");
         comp.OffsetLoc = glGetUniformLocation(shader, "uWideOffset");
         comp.MarginLoc = glGetUniformLocation(shader, "uWideMargin");
+        comp.ShiftLoc = glGetUniformLocation(shader, "uWideShiftX");
+        comp.TopLoc = glGetUniformLocation(shader, "uWideTop");
         comp.HiresCapLoc = glGetUniformLocation(shader, "uHiresCap");
         comp.MapScaleLoc = glGetUniformLocation(shader, "uFilterMapScale");
         comp.IdentityLoc = glGetUniformLocation(shader, "uFilterIdentity");
         comp.RowOffsetLoc = glGetUniformLocation(shader, "uFilterRowOffset");
+        comp.WideWeatherLoc = glGetUniformLocation(shader, "uWideWeather");
 
         glUseProgram(shader);
         glUniform1i(glGetUniformLocation(shader, "ScreenTex"), 0);
@@ -1783,6 +1882,7 @@ bool GLCompositor::PrepareFilter2DShaders(bool wide) noexcept
         glUniform1i(glGetUniformLocation(shader, "HiresBankTex"), HiresBankUnit);
         glUniform1i(glGetUniformLocation(shader, "HiresStreamTex"), HiresStreamUnit);
         glUniform1i(glGetUniformLocation(shader, "FilterMapTex"), Filter2DMapUnit);
+        glUniform1i(glGetUniformLocation(shader, "WideWeatherTex"), WideWeatherUnit);
     }
 
     return true;
@@ -1800,13 +1900,7 @@ bool GLCompositor::MakeFilter2DTarget(GLuint& texture, GLuint& fb, GLenum format
     return glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 }
 
-// filtered 2D: the key the pre-pass (kFilter2DKeyFS) gives each native pixel, from the same planes
-// and control words it reads, into Filter2D.Keys. returns how many lines have a key that changed,
-// and marks them in Filter2D.LineChanged.
-// these keys aren't the shader's, but two of them are equal exactly when the shader's are: the
-// pixel's 6-bit color, with bit 31 for a 3D slot, and on a line that stays as it is one value no
-// color has (the shader's key there is the pixel's position, the same every frame). the passes
-// only read their keys, so a map made from equal keys by the same passes is the one they'd make
+// Gives each native pixel its pre-pass key into Filter2D.Keys; returns how many lines changed and marks them.
 int GLCompositor::UpdateFilter2DKeys(const GPU& gpu, int backbuf, bool hiresDisplay, bool ctrlCopied) noexcept
 {
     constexpr u32 colorMask = 0x3F3F3F;
@@ -1847,8 +1941,7 @@ int GLCompositor::UpdateFilter2DKeys(const GPU& gpu, int backbuf, bool hiresDisp
             }
             else
             {
-                // plane 1 for the compmodes that show 3D (0-4), plane 0 for the others. both are
-                // read either way, so the compiler can vectorize the loop
+                // Plane 1 for the compmodes that show 3D (0-4), plane 0 for the others; both are read so the loop vectorizes.
                 for (int i = 0; i < 256; i++)
                 {
                     u32 key2D = planes[i] & colorMask;
@@ -1868,12 +1961,7 @@ int GLCompositor::UpdateFilter2DKeys(const GPU& gpu, int backbuf, bool hiresDisp
     return changedLines;
 }
 
-// GPU::Filter2DRows: the rows of a pass's target that can change when the rows [src] of the target it
-// reads did (runs in order, none overlapping). an MMPX texel at row y reads source rows y/2 - 3 to
-// y/2 + 3 (src()'s offsets in kFilter2DMmpxFS), clamped to its screen's rows, so with source rows
-// a-b changed, the rows that can change are those whose y/2 is in a-3 to b+3, kept in the screens
-// a and b are in. [screenH] is a screen's rows in the source. runs that touch are merged, also over
-// the gap between the screens: redrawing a row that doesn't change only costs the time
+// Rows of a pass's target that can change when source rows [src] did: an MMPX texel at y reads source rows y/2 - 3 to y/2 + 3.
 static void WidenFilter2DRuns(const std::vector<GLCompositor::Filter2DRowRun>& src, int screenH,
                               std::vector<GLCompositor::Filter2DRowRun>& dst) noexcept
 {
@@ -1891,14 +1979,7 @@ static void WidenFilter2DRuns(const std::vector<GLCompositor::Filter2DRowRun>& s
     }
 }
 
-// filtered 2D: fills the map the compositor reads planes 0-2 through, from the planes and control
-// words just uploaded. a key per native pixel, then MMPX to 2x, then at scale 4 and up to 4x. all
-// of it is the frame's own data, so a full redraw doesn't need what a target held before, and
-// tiled GPUs are told so. each pass leaves its texture for the next one on the map's unit, and the
-// last leaves the map. RenderFrame's state is back afterwards except for the program, which it sets.
-// most frames of a 2D scene have the keys of the one before, and then the map from the last run
-// is bound as it is. with GPU::Filter2DRows, a frame whose keys changed on some lines redraws only
-// the rows those can reach and keeps the rest, which the same passes made from the same keys
+// Fills the filtered 2D map (key pass, MMPX to 2x, 4x at scale 4 and up), or reuses the last map when keys are unchanged.
 void GLCompositor::RunFilter2D(const GPU& gpu, int backbuf, bool hiresDisplay, bool ctrlCopied, int passes) noexcept
 {
     auto nowNs = []
@@ -1913,12 +1994,10 @@ void GLCompositor::RunFilter2D(const GPU& gpu, int backbuf, bool hiresDisplay, b
     // the targets hold what these passes made from the last keys
     bool mapValid = Filter2D.MapPasses == passes && Filter2D.MapIdentity == identity;
     bool reuse = changedLines == 0 && mapValid;
-    // GPU::Filter2DRows (experiment K3): otherwise only the rows the changed lines reach are redrawn,
-    // over targets that hold the rest. everything is redrawn when they don't hold this mode's map
+    // Filter2DRows: redraw only the rows the changed lines reach, unless the targets don't hold this mode's map.
     bool full = !mapValid || gpu.Filter2DRows == 0;
 
-    // the rows each pass draws: a key per native pixel, so the changed lines; then each MMPX pass
-    // widens them (WidenFilter2DRuns)
+    // Rows each pass draws: the changed lines for the key pass, widened by each MMPX pass.
     std::array<std::vector<Filter2DRowRun>, 3>& runs = Filter2D.Runs;
     if (!reuse)
     {
@@ -1999,10 +2078,7 @@ void GLCompositor::RunFilter2D(const GPU& gpu, int backbuf, bool hiresDisplay, b
     Filter2D.MapIdentity = identity;
 }
 
-// RunFilter2D's passes, over the rows in Filter2D.Runs. a full redraw covers every texel of each
-// target, so tiled GPUs are told their old contents don't matter; a partial one keeps them, as it
-// only draws the rows that can change, scissored to them. leaves the map's unit active, with the
-// last pass's source on it
+// RunFilter2D's passes over Filter2D.Runs; a full redraw tells tiled GPUs old contents don't matter, a partial one scissors.
 void GLCompositor::DrawFilter2DPasses(bool hiresDisplay, bool identity, int passes, bool full) noexcept
 {
     const GLenum attachment = GL_COLOR_ATTACHMENT0;
@@ -2065,9 +2141,7 @@ void GLCompositor::DrawFilter2DPasses(bool hiresDisplay, bool identity, int pass
     }
 }
 
-// GPU::Filter2DRows 2: right after a partial redraw, reads back every target, draws them all again in
-// full, reads them back again and counts the texels that differ (the FILTER2D line's rowmismatches),
-// logging the first few. the full draw is the map as it should be, so the frame shows that one
+// Filter2DRows 2: after a partial redraw, redraw all in full and count differing texels; the frame shows the full draw.
 void GLCompositor::CheckFilter2DRows(bool hiresDisplay, bool identity, int passes) noexcept
 {
     struct Target { GLuint FB; int W, H; };
@@ -2156,13 +2230,7 @@ void GLCompositor::FreeFilter2D() noexcept
     Filter2D.Down3D = {};
 }
 
-// debug only (GPU::Filter2DLogging): the mode, the scale and how many passes frames run, once a second.
-// of the frames, ran made the map and skipped reused it. changedlines is how many lines' keys changed
-// and checkus how long UpdateFilter2DKeys took, on average over those two, and checkmaxus its longest.
-// rows is GPU::Filter2DRows, partial how many of the frames that ran redrew only some rows, passrows
-// the rows each pass drew (key, first MMPX pass, second; of 384, 768 and 1536) on average over the
-// frames that ran, and rowchecks and rowmismatches the Filter2DRows 2 checks and the texels they found
-// differ
+// Debug only: once a second, the filtered 2D mode, scale, passes, frames that ran or reused the map, and row stats.
 void GLCompositor::LogFilter2D(const GPU& gpu, int passes) noexcept
 {
     s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -2194,32 +2262,11 @@ void GLCompositor::LogFilter2D(const GPU& gpu, int passes) noexcept
     Filter2D.LogRowChecks = Filter2D.LogRowMismatches = 0;
 }
 
-// hi-res display capture: decides which VRAM display lines show a hi-res bank copy. the 2D
-// renderer flags the candidates (control word bit 7, the bank in bits 5-6), and the flag is
-// cleared on the lines that fail any of:
-// - the bank's copy is valid and covers the line's row (VRAM display line L shows bank row L);
-// - no earlier capture wrote the bank without a pass redoing it (the record's StaleMask);
-// - this frame doesn't capture into the bank at a non-zero offset. at offset 0, display line L
-//   reads row L before capture line L writes it, so it sees the last pass's copy, as native does.
-// one copy is bound (unit 3), the bank of the first candidate line: other banks stay native.
-// bits 5-7 are cleared on every other line too, in case stale ones got through. bits 5-6 are
-// cleared on the lines that stay too, as the shader reads bit 5 as the stream flag.
-// regular display lines can then show a hi-res image as well (see PrepareHiresStream).
-// a game with 3D on both screens can send one captured image to a screen twice in a row: by VRAM
-// display, then, once the screens swapped, on unit B some way the stream can't see (a scaled BG,
-// say). if regular display lines don't match a stream, the VRAM display lines of a frame that
-// swapped stay native too, or a screen would alternate between hi-res and native. a frame whose
-// regular display lines are all one color says nothing, so it goes by the last one that did: with
-// one screen black, unit B has nothing to match every other frame, and the other screen still
-// needs the same answer on both. without a swap the other frame shows that screen the same way,
-// so there's no reason to give the hi-res image up.
-// returns whether any line shows a hi-res image, and then CtrlWords is what the shader gets
 bool GLCompositor::PrepareHiresDisplay(const GPU& gpu, int backbuf, bool ctrlCopied) noexcept
 {
     HiresCap.ShowBank = -1;
     HiresCap.StreamSource = -1;
-    // without the pass no copy is valid (they're dropped on a scale change), and the 2D renderer
-    // flags no lines (GPU::Start2DJob)
+    // Without the pass no copy is valid, and the 2D renderer flags no lines (GPU::Start2DJob).
     if (!gpu.HiresCapture || !RunsHiresCapture(gpu.HiresCaptureDebug))
         return false;
 
@@ -2294,13 +2341,7 @@ bool GLCompositor::PrepareHiresDisplay(const GPU& gpu, int backbuf, bool ctrlCop
     return HiresCap.ShowBank >= 0 || HiresCap.StreamSource >= 0;
 }
 
-// hi-res display capture, regular display lines: a line that's byte for byte a row of a capture
-// shows that capture's hi-res image, however the pixels got there (see GPU_HiresStream.h). what
-// matches is one image per frame, the one most lines match, its row L on line L only, and the lines
-// that don't stay native.
-// the images are the banks' copies and the scratch one, the capture before them: as the pass runs
-// after the draw, frame F sees captures F-1 and F-2 of a bank that's captured into every frame.
-// CtrlWords has the frame's control words, with bits 5-7 already rewritten for VRAM display
+// Regular display lines byte-identical to a capture row show its hi-res image: one image per frame, the one most lines match.
 void GLCompositor::PrepareHiresStream(const GPU& gpu, int backbuf) noexcept
 {
     auto source = [](const HiresNativeRows& native, GLuint tex) -> HiresStream::Source
@@ -2341,12 +2382,7 @@ void GLCompositor::PrepareHiresStream(const GPU& gpu, int backbuf) noexcept
     }
 }
 
-// the capture pass: redoes this frame's display capture at the 3D scale, from the record the 2D
-// renderer made (GPU::HiresCapRecord), the hi-res 3D frame (still bound on unit 1 by
-// SetupAccelFrame: the next 3D frame only replaces it at line 215, after this in GL command order,
-// or with GPU::BlitAfterReadback draws into the other color buffer while this reads the kept one)
-// and the source B copy, into the destination bank's copy. the copies of the banks this frame
-// captured into are dropped first, so a capture that can't be redone leaves its destination native
+// The capture pass: redoes this frame's display capture at the 3D scale into the destination bank's copy, dropping old copies first.
 void GLCompositor::RunHiresCapture(const GPU& gpu, int backbuf) noexcept
 {
     const HiresCaptureRecord* record = gpu.HiresCapRecord.get();
@@ -2376,12 +2412,10 @@ void GLCompositor::RunHiresCapture(const GPU& gpu, int backbuf) noexcept
 
     if (gpu.HiresCapWritesInCapture & (1 << dst))
         skip |= HiresCapSkip_Written;
-    // the check mode runs the pass at 1x too, to compare it with the native capture. GPU records
-    // nothing at 1x otherwise (RunsHiresCapture), so this only catches lines held across a change
+    // The check mode runs the pass at 1x to compare with native capture; it only catches lines held across a change.
     if (Scale == 1 && gpu.HiresCaptureDebug < 2)
         skip |= HiresCapSkip_Native1x;
-    // GPU::OutputCap: a capped output's pass reads the 3D at its own scale, in the main draw's mode
-    // (or the exact one's if that mode's program didn't build)
+    // OutputCap: a capped output's pass reads the 3D at its own scale, in the main draw's mode.
     int capMode = Down3DVariant();
     if (!skip && Scale3D != Scale)
     {
@@ -2393,12 +2427,7 @@ void GLCompositor::RunHiresCapture(const GPU& gpu, int backbuf) noexcept
     else if (!skip && !PrepareHiresCaptureShader())
         skip |= HiresCapSkip_Shader;
 
-    // where each line's source B comes from, decided with the copies as they were before this
-    // pass: the source bank's copy if it's valid over the row read, no earlier capture wrote the
-    // bank without a pass, and, for the destination bank itself, the row read is the row written
-    // (capture line L reads it before writing it, so it reads the last pass's copy). one source B
-    // copy is bound, the first one a line can use. otherwise the native words, and always those
-    // for the display FIFO
+    // Source B for each line comes from the bank's copy if valid over the row, else the native words (always for the display FIFO).
     int bankB = -1;
     bool anyPlanes = false, anyNativeB = false;
     u8 hiresBanksB = 0, nativeBanksB = 0; // debug only, see GPU_CaptureReads.h
@@ -2483,15 +2512,13 @@ void GLCompositor::RunHiresCapture(const GPU& gpu, int backbuf) noexcept
 
     glActiveTexture(GL_TEXTURE6);
     glBindTexture(GL_TEXTURE_2D, bankB >= 0 ? HiresCap.BankTex[bankB] : 0);
-    // units 3 and 8 can still have the scratch texture from an earlier frame's draw. the capture
-    // program doesn't read them, but no texture the pass draws into stays bound
+    // Units 3 and 8 can still hold the scratch texture from an earlier draw; no texture the pass draws into stays bound.
     glActiveTexture(GL_TEXTURE0 + HiresBankUnit);
     glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0 + HiresStreamUnit);
     glBindTexture(GL_TEXTURE_2D, 0);
 
-    // the captured rows only, with the viewport: classic GL leaves the scissor test off and
-    // calls glScissor assuming it is
+    // The captured rows only, with the viewport; classic GL leaves the scissor test off, so glScissor assumes it is.
     GLenum fbassign[] = {GL_COLOR_ATTACHMENT0};
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, HiresCap.PassFB);
     glFramebufferTexture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, HiresCap.ScratchTex, 0);
@@ -2503,8 +2530,8 @@ void GLCompositor::RunHiresCapture(const GPU& gpu, int backbuf) noexcept
         const HiresCaptureState::Down3DShader& shader = HiresCap.Down3D[capMode];
         glUseProgram(shader.Program);
         glUniform1i(shader.ScaleLoc, Scale);
-        glUniform1i(shader.WideOffsetLoc, (ViewWidth - 256) / 2);
-        glUniform1i(shader.WideMarginLoc, Margin);
+        glUniform1i(shader.WideOffsetLoc, WingLeft());
+        glUniform1i(shader.WideTopLoc, RowsAbove());
         glUniform1i(shader.DstRowLoc, dstRow);
         int ratioP, ratioQ;
         Down3DRatio(ratioP, ratioQ);
@@ -2521,17 +2548,13 @@ void GLCompositor::RunHiresCapture(const GPU& gpu, int backbuf) noexcept
     {
         glUseProgram(HiresCap.Shader);
         glUniform1i(HiresCap.ScaleLoc, Scale);
-        glUniform1i(HiresCap.WideOffsetLoc, (ViewWidth - 256) / 2);
-        glUniform1i(HiresCap.WideMarginLoc, Margin);
+        glUniform1i(HiresCap.WideOffsetLoc, WingLeft());
+        glUniform1i(HiresCap.WideTopLoc, RowsAbove());
         glUniform1i(HiresCap.DstRowLoc, dstRow);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
-    // the destination's old image becomes the scratch one, and stays usable for the next frame's
-    // stream with the rows it covered, until the next pass draws over it. the native capture is
-    // finished: every capture line is drawn before the Blit (GPU::StartScanline at line 192), and
-    // a write to the bank during it skipped this pass (HiresCapSkip_Written). a Blit that waited
-    // for line 215 (GPU::BlitAfterReadback) reads the bank as line 192 left it
+    // The destination's old image becomes the scratch one for the next frame's stream; the Blit reads the bank as line 192 left it.
     const u8* dstNative = record->DstNativeKept ? (const u8*)record->DstNative : gpu.VRAM[dst];
     std::swap(HiresCap.BankTex[dst], HiresCap.ScratchTex);
     std::swap(HiresCap.BankNative[dst], HiresCap.ScratchNative);
@@ -2546,14 +2569,12 @@ void GLCompositor::RunHiresCapture(const GPU& gpu, int backbuf) noexcept
     HiresCap.Passes++;
 
 #ifdef MELONADE_DEBUG_TOOLS
-    // not while capped (GPU::OutputCap): the copy is then made from the 3D at its own scale, which
-    // the native capture never matches
+    // Not while capped: the copy comes from the 3D at its own scale, which native capture never matches.
     if (gpu.HiresCaptureDebug >= 2 && Scale == 1 && Scale3D == Scale && (HiresCap.CheckCount++ % 30) == 0)
         CheckHiresCapture(dstNative, dst, dstRow, rows);
 #endif
 
-    // back to what RenderFrame leaves bound, like CopyHeldWings. the viewport too, which
-    // CopyHeldWings never changes
+    // Back to what RenderFrame leaves bound, viewport included.
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
     glViewport(0, 0, ScreenW, ScreenH);
@@ -2579,7 +2600,7 @@ bool GLCompositor::PrepareHiresCaptureShader() noexcept
     HiresCap.Shader = shader;
     HiresCap.ScaleLoc = glGetUniformLocation(shader, "uScale");
     HiresCap.WideOffsetLoc = glGetUniformLocation(shader, "uWideOffset");
-    HiresCap.WideMarginLoc = glGetUniformLocation(shader, "uWideMargin");
+    HiresCap.WideTopLoc = glGetUniformLocation(shader, "uWideTop");
     HiresCap.DstRowLoc = glGetUniformLocation(shader, "uDstRow");
 
     glUseProgram(shader);
@@ -2590,8 +2611,7 @@ bool GLCompositor::PrepareHiresCaptureShader() noexcept
     return true;
 }
 
-// GPU::OutputCap: the capped pass's program in GPU::OutputCap3D mode [mode], tried once. the bound
-// program is put back, as it can be built outside the pass (PrepareCapped)
+// OutputCap: the capped pass's program in OutputCap3D mode [mode], tried once; the bound program is put back.
 bool GLCompositor::PrepareHiresCaptureDown3D(int mode) noexcept
 {
     HiresCaptureState::Down3DShader& shader = HiresCap.Down3D[mode];
@@ -2614,7 +2634,7 @@ bool GLCompositor::PrepareHiresCaptureDown3D(int mode) noexcept
     shader.Program = program;
     shader.ScaleLoc = glGetUniformLocation(program, "uScale");
     shader.WideOffsetLoc = glGetUniformLocation(program, "uWideOffset");
-    shader.WideMarginLoc = glGetUniformLocation(program, "uWideMargin");
+    shader.WideTopLoc = glGetUniformLocation(program, "uWideTop");
     shader.DstRowLoc = glGetUniformLocation(program, "uDstRow");
     shader.RatioLoc = glGetUniformLocation(program, "u3DRatio");
 
@@ -2676,10 +2696,7 @@ void GLCompositor::FreeHiresCapture() noexcept
     HiresCap.Down3D = {};
 }
 
-// debug only (GPU::HiresCaptureDebug): once a second, how many captures there were and passes
-// ran, how many VRAM display lines were candidates and showed a copy, how many regular display
-// lines showed a stream image, how many VRAM display lines a screen swap kept native, how many
-// capture lines took source B from a copy or the native words, and why captures were skipped
+// Debug only: once a second, captures, passes, lines showing copies or streams, source B origins and skip reasons.
 void GLCompositor::LogHiresCapture() noexcept
 {
     static_assert(HiresCapSkipCount == HiresCapSkip_Count);
@@ -2708,13 +2725,10 @@ void GLCompositor::LogHiresCapture() noexcept
 }
 
 #ifdef MELONADE_DEBUG_TOOLS
-// check mode (GPU::HiresCaptureDebug 2, at 1x): reads the copy the pass just made back and
-// compares it with the native capture (the bank's VRAM, or its copy from line 192), which it
-// should match word for word
+// Check mode (HiresCaptureDebug 2, at 1x): reads the copy back and compares it word for word with native capture.
 void GLCompositor::CheckHiresCapture(const u8* bankNative, int bank, int rowStart, int rows) noexcept
 {
-    // R16UI reads back as GL_RGBA_INTEGER/GL_UNSIGNED_INT, which GLES 3 always allows for it.
-    // the pass framebuffer still has the copy attached
+    // R16UI reads back as GL_RGBA_INTEGER/GL_UNSIGNED_INT, which GLES 3 always allows; the pass framebuffer still has the copy.
     std::vector<u32> texels(256 * rows * 4);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, HiresCap.PassFB);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
@@ -2748,15 +2762,6 @@ void GLCompositor::CheckHiresCapture(const u8* bankNative, int bank, int rowStar
 }
 #endif
 
-// GPU 2D shadow renderer (GPU_Shadow2D.h): which lines it draws this frame, from each line's block and
-// what the compositor knows. a line is drawn if the recorder can vouch for it (feature-eligible, this
-// frame's, not before a real mid-frame change of its unit's memory, its sprites fit), it doesn't show
-// a hi-res capture image, its wings aren't held, and the mode wants it: mode 1 only where it gains
-// something, a line with a rotated or scaled BG at 2x and up (Shadow2D::HiresBGs) or whose 2D the
-// wide config sends into a wide view's wings. up to MaxSharpAffineScale, those BGs are sampled at
-// the output's sub-pixels (F_HiresShift). the decisions go into the uploaded copy of the block
-// (F_Drawn), never a uniform mask (the Adreno gotcha in MODS.md). then the drawn lines' memory and sprites are uploaded and the
-// OBJ pass and the planes pass run. returns how many lines are drawn
 int GLCompositor::PrepareShadow2D(const GPU& gpu, int backbuf, bool hasFramebuffers, bool hiresDisplay, bool ctrlCopied) noexcept
 {
     using namespace Shadow2D;
@@ -2778,11 +2783,7 @@ int GLCompositor::PrepareShadow2D(const GPU& gpu, int backbuf, bool hasFramebuff
     const bool wideView = ViewWidth != 256;
     Shadow.State.resize(384 * GPU2D::ShadowStateWords);
     Shadow.AffineDebug = rec->AffineDebug;
-    // the affine composite only up to MaxSharpAffineScale (debug.melonade.gpu2daffine -1 lifts it):
-    // above it, the lines it would draw are drawn as gpu2daffine 2 draws them, their hires bits
-    // cleared so the planes pass works those BGs out at the native pixel and the plain composite
-    // shows them, which is what every frame at 1x does. StackTex stays a target and is still drawn
-    // (as at 1x), so a resize back under the cap finds it as fresh as any frame's
+    // Affine composite only up to MaxSharpAffineScale (gpu2daffine -1 lifts it); above it lines draw as gpu2daffine 2 does.
     const bool sharp = rec->AffineDebug < 2 && (Scale <= MaxSharpAffineScale || rec->AffineDebug < 0);
     int drawn = 0, hiresLines = 0;
     for (int half = 0; half < 2; half++)
@@ -2797,18 +2798,31 @@ int GLCompositor::PrepareShadow2D(const GPU& gpu, int backbuf, bool hasFramebuff
 
             u32 ctrl = ctrlCopied ? CtrlWords[outLine] : fb[line * (256*3 + 1) + 256*3];
             u32 reason = Shadow.Failed ? (u32)R_Failed : rec->LineReason(block);
-            if (reason == R_None && hiresDisplay && (ctrl & HiresDisplayFlag))
+            bool hiresShown = hiresDisplay && (ctrl & HiresDisplayFlag);
+            bool held = ((WingHoldLines[outLine >> 5] >> (outLine & 31)) & 1) != 0;
+            if (reason == R_None && hiresShown)
                 reason = R_Hires;
-            if (reason == R_None && ((WingHoldLines[outLine >> 5] >> (outLine & 31)) & 1))
+            if (reason == R_None && held)
                 reason = R_Held;
-            u32 hires = Scale >= 2 ? HiresBGs(block) : 0;
+            // A wide line before a memory change, or with an affine sprite, draws wings only, so a Gen 4 battle background doesn't blink.
+            bool wingsOnly = (reason == R_MemChanged || reason == R_RotSprite) && wideView && (block[W_Flags] & F_Wide)
+                && !held && !hiresShown && !Shadow.Failed && rec->LineReason(block, true, true) == R_None;
+            if (wingsOnly)
+                reason = R_None;
+            u32 hires = Scale >= 2 && !wingsOnly ? HiresBGs(block) : 0;
             if (reason == R_None && rec->Mode == 1 && !hires && !(wideView && (block[W_Flags] & F_Wide)))
                 reason = R_Policy;
-            if (reason != R_None || !sharp)
+            // Mode 3 draws just the lines with a layer past the edge, rotated BGs at native pixels as the CPU has them.
+            if (reason == R_None && rec->Mode == 3 && !(wideView && (block[W_Flags] & F_Wide)))
+                reason = R_Policy;
+            if (reason != R_None || !sharp || rec->Mode == 3)
                 hires = 0;
 
-            copy[W_Flags] = (copy[W_Flags] & ~(F_Drawn | (0x3u << F_HiresShift)))
-                | (reason == R_None ? F_Drawn : 0) | (hires << F_HiresShift);
+            copy[W_Flags] = (copy[W_Flags] & ~(F_Drawn | F_WingsOnly | (0x3u << F_HiresShift)))
+                | (reason == R_None ? F_Drawn : 0) | (wingsOnly ? F_WingsOnly : 0) | (hires << F_HiresShift);
+            // the compositor's own words over ones it doesn't read (WorkOutCarry fills them in)
+            copy[W_CarryLeft] = 0;
+            copy[W_CarryRight] = 0;
             if (rec->Logging)
                 Shadow.LogReasons[reason]++;
             drawn += reason == R_None;
@@ -2819,6 +2833,18 @@ int GLCompositor::PrepareShadow2D(const GPU& gpu, int backbuf, bool hasFramebuff
     // nothing to draw: the dirty pages wait for a frame that draws something
     if (!drawn)
         return 0;
+
+    // the boxes carried past the edge, on unit A's screen when its lines ask for it (Wide_CarryBoxes)
+    if (wideView)
+    {
+        for (int half = 0; half < 2; half++)
+        {
+            u32* copy = &Shadow.State[half * 192 * GPU2D::ShadowStateWords];
+            const u32* mid = &copy[96 * GPU2D::ShadowStateWords];
+            if (!(mid[W_Flags] & F_UnitB) && (mid[W_Wide] & Wide_CarryBoxes))
+                rec->WorkOutCarry(gpu.Framebuffer[backbuf][half].get(), copy);
+        }
+    }
     if (!PrepareShadow2DResources() || !PrepareShadow2DProgram(wideView ? Shadow2DCompWide : Shadow2DComp)
         || !PrepareShadow2DProgram(wideView ? Shadow2DPlanesWide : Shadow2DPlanes)
         || (hiresLines && !PrepareShadow2DProgram(wideView ? Shadow2DAffineWide : Shadow2DAffine)))
@@ -2963,6 +2989,8 @@ bool GLCompositor::PrepareShadow2DProgram(int variant) noexcept
     comp.WideOffsetLoc = glGetUniformLocation(shader, "uWideOffset");
     comp.ObjOffsetLoc = glGetUniformLocation(shader, "uObjOffset");
     comp.WideMarginLoc = glGetUniformLocation(shader, "uWideMargin");
+    comp.WideTopLoc = glGetUniformLocation(shader, "uWideTop");
+    comp.WideWeatherLoc = glGetUniformLocation(shader, "uWideWeather");
     comp.AffineRefLoc = glGetUniformLocation(shader, "uAffineRef");
     comp.AffineRot2Loc = glGetUniformLocation(shader, "uAffineRot2");
     comp.AffineRot3Loc = glGetUniformLocation(shader, "uAffineRot3");
@@ -2983,13 +3011,11 @@ bool GLCompositor::PrepareShadow2DProgram(int variant) noexcept
     glUniform1i(glGetUniformLocation(shader, "PlanesTex"), Shadow2DPlanesUnit);
     // the affine composite doesn't read PlanesTex, so the stack goes on its unit
     glUniform1i(glGetUniformLocation(shader, "StackTex"), Shadow2DPlanesUnit);
+    glUniform1i(glGetUniformLocation(shader, "WideWeatherTex"), WideWeatherUnit);
     return true;
 }
 
-// MemTex: everything after a reset, a load or a new compositor (the recorder's Generation), otherwise
-// the pages written since the last upload, from the flats as of the frame's last line. then the
-// blocks and the instances. every row uploaded is a multiple of 128 bytes, so whatever unpack
-// alignment the 3D renderer left works
+// MemTex: everything after a reset, load or new compositor, else the pages written since the last upload, in multiples of 128 bytes.
 void GLCompositor::UploadShadow2D(const GPU& gpu, Shadow2DRecorder& rec) noexcept
 {
     using namespace Shadow2D;
@@ -3032,12 +3058,7 @@ void GLCompositor::UploadShadow2D(const GPU& gpu, Shadow2DRecorder& rec) noexcep
     Shadow.LogInstances += sprites;
 }
 
-// the OBJ pass: the frame's sprite instances into ObjTex, the sprites' OBJ line pixels into R of rows
-// 0-383 and the OBJ window into G of rows 384-767 (Shadow2D::ObjWindowRow). the OBJ window is an OR of
-// every OBJ window sprite's opaque pixels, so any of them may write the texel, and its rows of its own
-// keep the sprites' pixels as they are without a per-channel colour mask (a driver risk on RG32UI)
-// or a second target. it leaves the state RenderFrame sets up afterwards as it found it, or sets it
-// again
+// The OBJ pass: sprite instances into ObjTex, OBJ line pixels in R of rows 0-383 and the OBJ window in G of rows 384-767.
 void GLCompositor::RunShadow2DObj(const Shadow2DRecorder& rec) noexcept
 {
     using namespace Shadow2D;
@@ -3047,9 +3068,7 @@ void GLCompositor::RunShadow2DObj(const Shadow2DRecorder& rec) noexcept
     glBindTexture(GL_TEXTURE_2D, 0);
 
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, Shadow.ObjFB);
-    // a new query for the OBJ pass, still cx_sobj: the uploads, this pass and the planes pass are
-    // three back-to-back queries, so a tiler running the two independent passes out of order can't
-    // put one query's start after its end (GLTIME's bad=)
+    // A new GPU timer query for the OBJ pass, so a tiler running passes out of order can't start one query after its end.
     BeginGPUTimer(ComputePass::CompShadowObj);
     glViewport(0, 0, Shadow.ObjW, ObjRows);
     glDisable(GL_BLEND);
@@ -3067,15 +3086,14 @@ void GLCompositor::RunShadow2DObj(const Shadow2DRecorder& rec) noexcept
     {
         glUseProgram(Shadow.ObjProgram);
         glUniform1i(Shadow.ObjWLoc, Shadow.ObjW);
-        glUniform1i(Shadow.ObjWideOffsetLoc, (ViewWidth - 256) / 2);
+        glUniform1i(Shadow.ObjWideOffsetLoc, WingLeft());
         glBindVertexArray(Shadow.InstanceVAO);
         glBindBuffer(GL_ARRAY_BUFFER, Shadow.InstanceBuffer);
         glVertexAttribIPointer(0, 4, GL_INT, sizeof(Instance), (void*)offsetof(Instance, X));
         glVertexAttribIPointer(1, 4, GL_UNSIGNED_INT, sizeof(Instance), (void*)offsetof(Instance, FirstRow));
         glVertexAttribIPointer(2, 4, GL_UNSIGNED_INT, sizeof(Instance), (void*)offsetof(Instance, Index));
 
-        // lowest (priority, OAM index) wins, as SoftRenderer::DrawSpritePixel decides it. in the OBJ
-        // window's rows a fragment the depth test drops is over a texel a window sprite drew already
+        // Lowest (priority, OAM index) wins, as SoftRenderer::DrawSpritePixel decides.
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LESS);
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)sprites);
@@ -3093,15 +3111,7 @@ void GLCompositor::RunShadow2DObj(const Shadow2DRecorder& rec) noexcept
     glActiveTexture(GL_TEXTURE0);
 }
 
-// two triangles per run of drawn lines in a screen that are alike in whether they cover the wings: in
-// the output (rows of Scale pixels, the 2 padding lines between the screens, the top screen's lines
-// below its margin, whose rows are the compositor's) or PlanesTex (ViewWidth x 384 at 1x, no padding).
-// for the composite, the lines with BGs sampled at sub-pixels (F_HiresShift) go in AffineQuads, for
-// the affine composite (unless debug.melonade.gpu2daffine draws them as the others), in runs that
-// share their first line's constants (Shadow2D::AffineRunContinues), one AffineRuns entry and draw
-// each. a screen whose matrix changes every few lines (Animal Crossing's sky, a perspective floor)
-// would take a draw a line, so past MaxAffineRuns its runs only follow the lines, and the shader
-// reads each line's constants from its block instead (AffineRun::PerLine)
+// two triangles per stretch of a row a pass draws, per run of alike lines, into the output or PlanesTex; hires lines go in AffineQuads
 void GLCompositor::BuildShadow2DQuads(bool planes) noexcept
 {
     using namespace Shadow2D;
@@ -3112,11 +3122,13 @@ void GLCompositor::BuildShadow2DQuads(bool planes) noexcept
     Shadow.AffineQuads.clear();
     Shadow.AffineRuns.clear();
     const bool wideView = ViewWidth != 256;
-    const int offset = (ViewWidth - 256) / 2;
+    const int offset = WingLeft();
     const int scale = planes ? 1 : Scale;
     const float w = planes ? (float)ViewWidth : (float)ScreenW;
     const float h = planes ? 384.0f : (float)ScreenH;
     const u32 hiresMask = planes || Shadow.AffineDebug > 0 ? 0 : 0x3u << F_HiresShift;
+    // a carried wing (control word bits 19-20) shows the middle's edge columns as drawn, so the shadow draws it with the middle
+    auto carry = [&](int row) { return planes || !wideView ? 0u : (CtrlWords[row] >> 19) & 0x3u; };
 
     for (int half = 0; half < 2; half++)
     {
@@ -3138,6 +3150,7 @@ void GLCompositor::BuildShadow2DQuads(bool planes) noexcept
 
                 bool wide = wideView && (flags & F_Wide);
                 bool hires = (flags & hiresMask) != 0;
+                u32 carried = carry(half * 192 + line);
                 AffineRun run;
                 u32 last[AffineWords];
                 if (hires)
@@ -3152,7 +3165,8 @@ void GLCompositor::BuildShadow2DQuads(bool planes) noexcept
                 {
                     const u32* nextBlock = &Shadow.State[(half * 192 + end) * GPU2D::ShadowStateWords];
                     u32 next = nextBlock[W_Flags];
-                    if (!(next & F_Drawn) || (wideView && (next & F_Wide)) != wide || ((next & hiresMask) != 0) != hires)
+                    if (!(next & F_Drawn) || (wideView && (next & F_Wide)) != wide || ((next & hiresMask) != 0) != hires
+                        || (next & F_WingsOnly) != (flags & F_WingsOnly) || carry(half * 192 + end) != carried)
                         break;
                     if (hires && !perLine)
                     {
@@ -3165,17 +3179,33 @@ void GLCompositor::BuildShadow2DQuads(bool planes) noexcept
                     end++;
                 }
 
-                float x0 = wide ? 0.0f : (float)(offset * scale);
-                float x1 = wide ? w : (float)((offset + 256) * scale);
+                // the parts of the rows drawn (bit 0 left wing, 1 middle, 2 right wing), one quad per stretch
+                const bool middle = planes || !(flags & F_WingsOnly);
+                const bool left = (carried & 1u) ? middle : wide;
+                const bool right = (carried & 2u) ? middle : wide;
+                const u32 parts = (left ? 1u : 0u) | (middle ? 2u : 0u) | (right ? 4u : 0u);
+                const float xs[4] = {0.0f, (float)(offset * scale), (float)((offset + 256) * scale), w};
                 float y0 = (float)((firstRow + line) * scale);
                 float y1 = (float)((firstRow + end) * scale);
-                x0 = x0 / w * 2.0f - 1.0f;
-                x1 = x1 / w * 2.0f - 1.0f;
                 y0 = y0 / h * 2.0f - 1.0f;
                 y1 = y1 / h * 2.0f - 1.0f;
-                const float quad[12] = {x0, y0, x1, y0, x0, y1, x1, y0, x1, y1, x0, y1};
                 std::vector<float>& quads = hires ? Shadow.AffineQuads : Shadow.Quads;
-                quads.insert(quads.end(), quad, quad + 12);
+                for (int part = 0; part < 3;)
+                {
+                    if (!(parts & (1u << part)))
+                    {
+                        part++;
+                        continue;
+                    }
+                    int last = part;
+                    while (last < 2 && (parts & (1u << (last + 1))))
+                        last++;
+                    float x0 = xs[part] / w * 2.0f - 1.0f;
+                    float x1 = xs[last + 1] / w * 2.0f - 1.0f;
+                    const float quad[12] = {x0, y0, x1, y0, x0, y1, x1, y0, x1, y1, x0, y1};
+                    quads.insert(quads.end(), quad, quad + 12);
+                    part = last + 1;
+                }
                 if (hires)
                     Shadow.AffineRuns.push_back(run);
 
@@ -3192,27 +3222,18 @@ void GLCompositor::BuildShadow2DQuads(bool planes) noexcept
     }
 }
 
-// the planes pass, right after the OBJ pass and before the output is bound, so a tiled GPU doesn't
-// store and load the output around it: each drawn native pixel's planes 0-2, and whether a 2D layer
-// drew it, into PlanesTex at 1x (the wings too on lines that draw them). the composite reads them,
-// so the layers are worked out once per native pixel rather than at every sub-pixel. [checked]: the
-// frame CheckShadow2D reads back, which starts from a sentinel instead of the last frame's planes, so
-// a texel this pass misses shows up as a mismatch
+// The planes pass runs before the output is bound, so a tiled GPU doesn't store and load the output around it.
 void GLCompositor::RunShadow2DPlanes(bool checked) noexcept
 {
     BuildShadow2DQuads(true);
 
-    // PlanesTex isn't read while it's drawn, and the composite only reads texels this draws, so
-    // nothing needs loading first
+    // PlanesTex isn't read while drawn and the composite reads only texels this draws, so nothing needs loading first.
     glActiveTexture(GL_TEXTURE0 + Shadow2DPlanesUnit);
     glBindTexture(GL_TEXTURE_2D, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, Shadow.PlanesFB);
     // the planes pass's own query, still cx_sobj (see RunShadow2DObj)
     BeginGPUTimer(ComputePass::CompShadowObj);
-    // both targets every frame, StackTex whether or not the composite reads it, so the framebuffer's
-    // state is the same from frame to frame (switching StackTex on and off with the frame's lines is
-    // one of the things that changed when the Adreno 640 drew lines black at 8x). only
-    // debug.melonade.gpu2daffine 2 drops it, for good
+    // Draw both targets every frame, so the framebuffer state stays the same (the Adreno 640 drew lines black at 8x otherwise).
     const int targets = Shadow.AffineDebug >= 2 ? 1 : 2;
     if (Shadow.PlanesTargets != targets)
     {
@@ -3220,12 +3241,6 @@ void GLCompositor::RunShadow2DPlanes(bool checked) noexcept
         glDrawBuffers(2, buffers);
         Shadow.PlanesTargets = targets;
     }
-    // both targets' write masks, before the clears (glClearBuffer obeys them) and the draw: the
-    // OpenGL 3D renderer leaves draw buffer 1 masked (its translucent, edge and fog passes) until its
-    // next frame starts, and nothing else here sets it, so StackTex went unwritten and the affine
-    // composite read stale stacks (Mario Kart's bottom screen at 2x and up: frozen racer icons, a
-    // garbage band in rank swaps). the compute renderer never sets it either, so after a switch from
-    // OpenGL it stays as OpenGL left it
     glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     const GLenum colors[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
@@ -3241,8 +3256,8 @@ void GLCompositor::RunShadow2DPlanes(bool checked) noexcept
 
     const Shadow2DProgram& comp = Shadow.Comp[ViewWidth != 256 ? Shadow2DPlanesWide : Shadow2DPlanes];
     glUseProgram(comp.Program);
-    glUniform1i(comp.WideOffsetLoc, (ViewWidth - 256) / 2);
-    glUniform1i(comp.ObjOffsetLoc, (ViewWidth - 256) / 2);
+    glUniform1i(comp.WideOffsetLoc, WingLeft());
+    glUniform1i(comp.ObjOffsetLoc, WingLeft());
     glActiveTexture(GL_TEXTURE0 + Shadow2DMemUnit);
     glBindTexture(GL_TEXTURE_2D, Shadow.MemTex);
     glActiveTexture(GL_TEXTURE0 + Shadow2DStateUnit);
@@ -3260,12 +3275,7 @@ void GLCompositor::RunShadow2DPlanes(bool checked) noexcept
     glActiveTexture(GL_TEXTURE0);
 }
 
-// the composite pass, over the compositor's output just drawn (bound, with its viewport), its
-// screen texture on unit 0 and the 3D frame on unit 1: the composite over its row runs, then the
-// affine composite over each run of lines with BGs sampled at sub-pixels, its constants as uniforms,
-// with StackTex in PlanesTex's place. both lists go up in one buffer, so the buffer isn't given new
-// data between the draws of a render pass. drawn lines lose the filter for now (the shadow draws over
-// them). the state is RenderFrame's again afterwards, the program aside
+// The composite pass over the output just drawn: the composite over its row runs, then the affine composite over each hires run.
 void GLCompositor::RunShadow2D(int backbuf) noexcept
 {
     using namespace Shadow2D;
@@ -3288,8 +3298,10 @@ void GLCompositor::RunShadow2D(int backbuf) noexcept
         const Shadow2DProgram& comp = Shadow.Comp[wideView ? Shadow2DCompWide : Shadow2DComp];
         glUseProgram(comp.Program);
         glUniform1ui(comp.ScaleLoc, Scale);
-        glUniform1i(comp.WideOffsetLoc, (ViewWidth - 256) / 2);
+        glUniform1i(comp.WideOffsetLoc, WingLeft());
         glUniform1i(comp.WideMarginLoc, Margin);
+        glUniform1i(comp.WideTopLoc, RowsAbove());
+        glUniform1i(comp.WideWeatherLoc, WideWeatherShown);
         glBindTexture(GL_TEXTURE_2D, Shadow.PlanesTex);
         glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(plain / 2));
     }
@@ -3299,10 +3311,11 @@ void GLCompositor::RunShadow2D(int backbuf) noexcept
         const Shadow2DProgram& comp = Shadow.Comp[wideView ? Shadow2DAffineWide : Shadow2DAffine];
         glUseProgram(comp.Program);
         glUniform1ui(comp.ScaleLoc, Scale);
-        glUniform1i(comp.WideOffsetLoc, (ViewWidth - 256) / 2);
+        glUniform1i(comp.WideOffsetLoc, WingLeft());
         glUniform1i(comp.WideMarginLoc, Margin);
-        // it reads the BGs' memory and, for runs of lines whose constants change, the blocks, as
-        // the planes pass left them bound
+        glUniform1i(comp.WideTopLoc, RowsAbove());
+        glUniform1i(comp.WideWeatherLoc, WideWeatherShown);
+        // It reads the BGs' memory and, for runs with changing constants, the blocks, as the planes pass left them bound.
         glActiveTexture(GL_TEXTURE0 + Shadow2DMemUnit);
         glBindTexture(GL_TEXTURE_2D, Shadow.MemTex);
         glActiveTexture(GL_TEXTURE0 + Shadow2DStateUnit);
@@ -3332,9 +3345,7 @@ void GLCompositor::RunShadow2D(int backbuf) noexcept
     glActiveTexture(GL_TEXTURE1);
 }
 
-// check mode: the middle 256 columns of the planes pass's output read back and compared word for word
-// with what the CPU drew into the frame's buffers, on the drawn lines. a synchronous readback, every
-// 30 frames that draw
+// Check mode: compares the planes pass's middle 256 columns with what the CPU drew, every 30 frames that draw; synchronous.
 void GLCompositor::CheckShadow2D(const GPU& gpu, int backbuf) noexcept
 {
     using namespace Shadow2D;
@@ -3343,7 +3354,7 @@ void GLCompositor::CheckShadow2D(const GPU& gpu, int backbuf) noexcept
     glBindFramebuffer(GL_READ_FRAMEBUFFER, Shadow.PlanesFB);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    glReadPixels((ViewWidth - 256) / 2, 0, 256, 384, GL_RGBA_INTEGER, GL_UNSIGNED_INT, texels.data());
+    glReadPixels(WingLeft(), 0, 256, 384, GL_RGBA_INTEGER, GL_UNSIGNED_INT, texels.data());
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 
     u32 mismatches = 0, lines = 0;
@@ -3353,7 +3364,9 @@ void GLCompositor::CheckShadow2D(const GPU& gpu, int backbuf) noexcept
         for (int line = 0; line < 192; line++)
         {
             int row = half * 192 + line;
-            if (!(Shadow.State[row * GPU2D::ShadowStateWords + W_Flags] & F_Drawn))
+            // a wings-only line's middle is the CPU's, and its planes come from later memory
+            u32 checkFlags = Shadow.State[row * GPU2D::ShadowStateWords + W_Flags];
+            if (!(checkFlags & F_Drawn) || (checkFlags & F_WingsOnly))
                 continue;
             lines++;
             const u32* planes = &fb[line * (256*3 + 1)];
@@ -3378,10 +3391,7 @@ void GLCompositor::CheckShadow2D(const GPU& gpu, int backbuf) noexcept
     Shadow.Mismatches += mismatches;
 }
 
-// debug only (Shadow2DRecorder::Logging): once a second, the frames, the lines drawn out of all of
-// theirs, the lines on the CPU by reason, the upload per frame, the sprite instances per frame, the
-// page log's pages (none before increment 1b), the recorder's emulator thread time per frame, and
-// in check mode how many checks ran over how many lines, with how many words differing
+// Debug only: once a second, frames, lines drawn, lines on the CPU by reason, upload and sprite counts, check results.
 void GLCompositor::LogShadow2D(const GPU& gpu) noexcept
 {
     using namespace Shadow2D;
@@ -3407,7 +3417,7 @@ void GLCompositor::LogShadow2D(const GPU& gpu) noexcept
 
     Log(LogLevel::Info, "GPU2D mode=%s scale=%d width=%d frames=%u drawn=%u/%u cpu=%s upkb=%.1f inst=%.1f logpages=0 "
         "recus=%.1f checks=%u checklines=%u mismatches=%u failed=%d hires=%llu\n",
-        rec->Check ? "check" : rec->Mode == 2 ? "all" : "1", Scale, ViewWidth, Shadow.LogFrames,
+        rec->Check ? "check" : rec->Mode == 2 ? "all" : rec->Mode == 3 ? "wide" : "1", Scale, ViewWidth, Shadow.LogFrames,
         Shadow.LogReasons[R_None], Shadow.LogFrames * 384, length ? reasons : "-",
         Shadow.LogUploadBytes * perFrame / 1024.0, Shadow.LogInstances * perFrame,
         rec->RecorderNs * perFrame / 1000.0, Shadow.Checks, Shadow.CheckLines, Shadow.Mismatches, Shadow.Failed ? 1 : 0,
@@ -3477,8 +3487,7 @@ void GLCompositor::SetOutputTexture(int buf, GLuint texture)
     glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, OutputExternal[buf] ? texture : CompScreenOutputTex[buf], 0);
     glDrawBuffers(1, fbassign);
 
-    // the buffer's own texture, if a frame had to be drawn into it since the last size change,
-    // isn't needed anymore
+    // The buffer's own texture isn't needed once a frontend texture replaced it.
     if (OutputExternal[buf] && CompScreenOutputTex[buf])
     {
         glDeleteTextures(1, &CompScreenOutputTex[buf]);
@@ -3490,6 +3499,115 @@ void GLCompositor::SetOutputTexture(int buf, GLuint texture)
 void GLCompositor::BindOutputTexture(int buf)
 {
     glBindTexture(GL_TEXTURE_2D, CompScreenOutputTex[buf]);
+}
+
+void GLCompositor::SetOutputDepthTexture(int buf, GLuint texture) noexcept
+{
+    DepthOut.Tex[buf] = texture;
+    // a layout's HasDepth is only told for a draw into this texture, as with the output's
+    OneX.HasDepth[buf] = false;
+}
+
+void GLCompositor::FreeDepthOut() noexcept
+{
+    glDeleteFramebuffers(DepthOut.FB.size(), DepthOut.FB.data());
+    for (DepthProgram& program : DepthOut.Programs)
+        glDeleteProgram(program.Program);
+    DepthOut = {};
+}
+
+bool GLCompositor::BuildDepthProgram(bool wide) noexcept
+{
+    std::string vs = kCompositorVS;
+    std::string fs = kCompositorDepthFS;
+    if (wide)
+    {
+        vs.insert(vs.find('\n') + 1, "#define WIDE\n");
+        fs.insert(fs.find('\n') + 1, "#define WIDE\n");
+    }
+    DepthProgram& program = DepthOut.Programs[wide];
+    if (!OpenGL::CompileVertexFragmentProgram(program.Program, vs, fs, wide ? "CompositorDepthWide" : "CompositorDepth",
+                                              {{"vPosition", 0}, {"vTexcoord", 1}}, {{"oColor", 0}}))
+    {
+        DepthOut.Failed[wide] = true;
+        Log(LogLevel::Error, "compositor: the depth program didn't build, so the frontend gets no depth\n");
+        return false;
+    }
+
+    program.ScaleLoc = glGetUniformLocation(program.Program, "u3DScale");
+    program.HiresCapLoc = glGetUniformLocation(program.Program, "uHiresCap");
+    program.WideRatioLoc = glGetUniformLocation(program.Program, "uWideRatio");
+    program.WideOffsetLoc = glGetUniformLocation(program.Program, "uWideOffset");
+    program.WideShiftLoc = glGetUniformLocation(program.Program, "uWideShiftX");
+    program.WideTopLoc = glGetUniformLocation(program.Program, "uWideTop");
+    program.WideWeatherLoc = glGetUniformLocation(program.Program, "uWideWeather");
+    glUseProgram(program.Program);
+    glUniform1i(glGetUniformLocation(program.Program, "ScreenTex"), 0);
+    glUniform1i(glGetUniformLocation(program.Program, "_3DTex"), 1);
+    glUniform1i(glGetUniformLocation(program.Program, "DepthTex"), DepthUnit);
+    glUniform1i(glGetUniformLocation(program.Program, "WideWeatherTex"), WideWeatherUnit);
+    return true;
+}
+
+// The frontend's depth of field: the top half's depth into the buffer's depth texture; true when it holds this frame's depth.
+bool GLCompositor::RenderDepth(Renderer3D& renderer, int backbuf, bool hiresDisplay, int halvesAt1x) noexcept
+{
+    GLuint texture = DepthOut.Tex[backbuf];
+    const bool wide = ViewWidth != 256;
+    if (!texture || (halvesAt1x & 1) || DepthOut.Failed[wide])
+        return false;
+    DepthProgram& program = DepthOut.Programs[wide];
+    if (!program.Program && !BuildDepthProgram(wide))
+        return false;
+
+    if (!DepthOut.FB[backbuf])
+        glGenFramebuffers(1, &DepthOut.FB[backbuf]);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, DepthOut.FB[backbuf]);
+    if (DepthOut.Attached[backbuf] != texture)
+    {
+        GLenum fbassign[] = {GL_COLOR_ATTACHMENT0};
+        glFramebufferTexture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0);
+        glDrawBuffers(1, fbassign);
+        DepthOut.Attached[backbuf] = texture;
+        DepthOut.Complete[backbuf] = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (!DepthOut.Complete[backbuf])
+            Log(LogLevel::Error, "compositor: the depth output framebuffer is incomplete\n");
+    }
+
+    bool drawn = false;
+    DepthCamera& camera = OneX.Camera[backbuf];
+    camera = {};
+    glActiveTexture(GL_TEXTURE0 + DepthUnit);
+    if (DepthOut.Complete[backbuf] && renderer.SetupAccelDepth(camera))
+    {
+        glActiveTexture(GL_TEXTURE1);
+        renderer.SetupAccelFrame();
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, CompScreenInputTex);
+
+        glDisable(GL_BLEND);
+        glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        // The main draw's viewport over the whole output: the texture only has the top half's rows, where half 0's quad is.
+        glViewport(0, 0, ScreenW, ScreenH);
+        glUseProgram(program.Program);
+        glUniform1ui(program.ScaleLoc, Scale3D);
+        glUniform1i(program.HiresCapLoc, hiresDisplay);
+        if (wide)
+        {
+            glUniform1f(program.WideRatioLoc, ViewWidth / 256.0f);
+            glUniform1i(program.WideOffsetLoc, WingLeft());
+            glUniform1i(program.WideShiftLoc, ShiftX);
+            glUniform1i(program.WideTopLoc, RowsAbove());
+            glUniform1i(program.WideWeatherLoc, WideWeatherShown);
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, CompVertexBufferID);
+        glBindVertexArray(CompVertexArrayID);
+        glDrawArrays(GL_TRIANGLES, 6, 6);
+        drawn = true;
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
+    return drawn;
 }
 
 }

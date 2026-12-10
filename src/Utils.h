@@ -39,8 +39,7 @@ std::pair<std::unique_ptr<u8[]>, u32> PadToPowerOf2(const u8* data, u32 len) noe
 
 std::unique_ptr<u8[]> CopyToUnique(const u8* data, u32 len) noexcept;
 
-// writes a whole file to path + ".tmp" and renames it over path, so a crash or a full disk halfway
-// leaves the old file or none, never half of one. for the caches the frontend gives a path for
+// Writes path + ".tmp" then renames it over path, so a crash or full disk leaves the old file or none, never half.
 bool ReplaceFile(const std::string& path, const u8* data, size_t size) noexcept;
 
 template <typename T>

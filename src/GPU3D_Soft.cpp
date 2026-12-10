@@ -1777,8 +1777,7 @@ void SoftRenderer::RenderFrame(GPU& gpu)
     bool textureChanged = gpu.MakeVRAMFlat_TextureCoherent(textureDirty);
     bool texPalChanged = gpu.MakeVRAMFlat_TexPalCoherent(texPalDirty);
 
-    // after a Reset (first frame, renderer switch) the buffers hold nothing useful,
-    // and another renderer may already have consumed the dirty bits
+    // After a Reset the buffers hold nothing useful and another renderer may have consumed the dirty bits.
     FrameIdentical = !(textureChanged || texPalChanged) && gpu.GPU3D.RenderFrameIdentical && !ForceRender;
     ForceRender = false;
 

@@ -50,56 +50,34 @@ enum
 
 // threaded 2D (how it works is explained above GPU::SetThreaded2D)
 
-// a frame queues 193 jobs at most (line 262's sprites, usually drawn inline instead, then lines 0-191) before the frame-end
-// barrier, so the ring is only full if a game rewrites VCount to stay in the visible lines. with HeldTo2DThread a frame
-// that holds its lines can queue 384 (their engine B parts, then the rest at line 192), and the last of them wait for a slot.
-// with bit 16, Jobs2DEnd can be ahead of Jobs2DQueued: the jobs in between are in the ring, but the 2D thread doesn't
-// know yet. a wait for any of them shows them first or draws them (Wait2DJobs); a wait for earlier jobs only, such as
-// a slot or a palette copy, leaves them hidden, which is fine: nothing waits for them then
 static constexpr u32 Ring2DSize = 256;
 
-// flags next to a ring slot's engines (Threaded2DState::JobEngines), for the 2D thread's spin. with
-// HeldTo2DThread bit 16: a held line's engine B part, published in batches, so the 2D thread sleeps
-// soon once it's drawn them, and reading the clock less often while spinning
+// Per-slot engine flags for the 2D thread's spin; Job2DBatched marks a batched held engine B part.
 static constexpr u32 Job2DBatched = 1 << 8;
 static constexpr u32 Job2DSpinLess = 1 << 9;
 static constexpr u32 Batch2DLines = 16;
 
-// HeldTo2DThread bit 32: when the emulator thread had to wait for line 192's queued lines before
-// the Blit (a game reading its capture in VBlank, say) in HeldEarlyWaits of the last 8 frames that
-// queued them, the next HeldBackoffFrames frames that would queue them draw them at line 192 instead
+// HeldTo2DThread bit 32: after HeldEarlyWaits early waits in the last 8 frames, draw held lines at line 192.
 static constexpr u32 HeldEarlyWaits = 2;
 static constexpr u32 HeldBackoffFrames = 120;
 
-// copies of palette and OAM that queued jobs read (see Start2DJob). a new one is only made after
-// a CPU write, so a game that writes them once a frame uses two at a time
+// Palette and OAM copies that queued jobs read; a new one is made only after a CPU write.
 static constexpr u32 PalOAMCopies = 32;
 
-// how long each side spins before it sleeps. while a frame is drawn, lines arrive every few dozen
-// microseconds, so the 2D thread spins through the gaps (waking it costs the emulator thread a
-// syscall per line). after line 191 it has nothing to do until the next frame starts (line 262's
-// sprites are usually drawn inline), so it sleeps soon.
-// the barrier waits for lines that are being drawn, usually only one or two
+// Spin before sleeping: lines arrive every few dozen microseconds and waking the 2D thread costs a syscall each.
 static constexpr u32 Spin2DWorkFrameUs = 100;
 static constexpr u32 Spin2DWorkVBlankUs = 10;
-// experiment ovh3 (10-29): hardware counters on the Z Fold showed the emulator thread's effective
-// clock dropping from 1.26 GHz to 1.0 GHz with threaded 2D on, because it sleeps on the barrier
-// about two extra times a frame, and a thread that idles in short bursts gets 20-30% less clock
-// than the governor reports. the frame-end wait measured 0.8-1.06 ms at line 192, so spinning
-// through it keeps the core awake. with LateBlit it moves to line 215 and mostly overlaps VBlank
-// emulation. the right value is still to be tuned
+// Spin through the frame-end wait: sleeping there cut the emulator thread's clock; the value is untuned.
 static constexpr u32 Spin2DSyncUs = 2000;
 
 // only exists while threaded 2D is on
 struct GPU::Threaded2DState
 {
     std::unique_ptr<GPU2D::LineJob[]> Jobs = std::make_unique<GPU2D::LineJob[]>(Ring2DSize);
-    // what each slot draws: its own job with both engines, or with HeldTo2DThread a part of a held
-    // job in Deferred2DJobs
+    // What each slot draws: its own job, or with HeldTo2DThread a part of a held job.
     const GPU2D::LineJob* JobPtr[Ring2DSize] {};
     u32 JobEngines[Ring2DSize] {};
-    // the thread that last put a job in without showing it (HeldTo2DThread bit 16), the only one
-    // that may take hidden jobs back (Wait2DJobs)
+    // The thread that last queued a hidden job (HeldTo2DThread bit 16); only it may take hidden jobs back.
     std::thread::id HiddenBy;
     Platform::Thread* Thread = nullptr;
     std::atomic<bool> Stopping {false};
@@ -108,18 +86,14 @@ struct GPU::Threaded2DState
     std::condition_variable WorkWake;   // a job was queued, or the thread should stop
     std::condition_variable SyncWake;   // the sleepers' target count of jobs was drawn
 
-    // each thread reads the other's flags after every job, so the 2D thread's flag and the
-    // emulator thread's are on cache lines of their own, away from the mutex and condvars that
-    // both threads write when they sleep or wake (the struct's alignment pads the last line)
+    // Each thread's flag has its own cache line, away from the mutex and condvars both threads write.
     alignas(64) std::atomic<bool> WorkSleeping {false};
     // a count, in case a barrier on another thread (a savestate) ever waits at the same time
     alignas(64) std::atomic<int> SyncSleepers {0};
-    // the job count the sleepers wait for (the lowest one, if there are several). only written
-    // under the mutex, by sleepers; see Wait2DJobs
+    // Job count the sleepers wait for (the lowest); only written by sleepers under the mutex.
     std::atomic<u32> SyncTarget {0};
 
-    // emulator thread only: the palette and OAM copies, used in turn. PalOAMUntil is the
-    // Jobs2DDone count at which the last job reading a copy is drawn
+    // Emulator thread only: copies used in turn; PalOAMUntil is the Jobs2DDone count that frees one.
     struct PalOAMCopy
     {
         alignas(u64) u8 Palette[2*1024];
@@ -210,6 +184,8 @@ void GPU::ResetVRAMCache() noexcept
 void GPU::Reset() noexcept
 {
     Sync2D();
+    if (GPU2D_Renderer)
+        GPU2D_Renderer->DropWeatherSprites();
     CaptureHeldThisFrame = false;
 
     VCount = 0;
@@ -331,6 +307,8 @@ void GPU::Stop() noexcept
 void GPU::DoSavestate(Savestate* file) noexcept
 {
     Sync2D(CapFlush_Savestate);
+    if (!file->Saving && GPU2D_Renderer)
+        GPU2D_Renderer->DropWeatherSprites();
 
     if (CapReads && file->Saving)
         CapReads->NoteSavestate();
@@ -443,16 +421,23 @@ void GPU::SetShadow2D(int mode, bool log, bool check, int wide) noexcept
     }
     if (!Shadow2D)
         Shadow2D = std::make_unique<Shadow2DRecorder>();
-    Shadow2D->Mode = mode >= 2 ? 2 : 1;
+    Shadow2D->Mode = mode >= 3 ? 3 : mode >= 2 ? 2 : 1;
     Shadow2D->Logging = log || check;
     Shadow2D->Check = check;
     Shadow2D->Wide = wide;
     Shadow2D->Reset();
 }
 
-// out of line because GPU.h can't see NDS. the CPU doesn't run while an ARM9 DMA holds it stopped
-// (NDS::RunFrame), so this tells DMA from the CPU without touching the DMA code. a JIT block that
-// starts a DMA finishes first, so reads in the rest of that block count as DMA
+void GPU::SetShadow2DWide(u32 modes, u32 left, u32 right) noexcept
+{
+    if (!Shadow2D)
+        return;
+    Shadow2D->WideModes = modes;
+    Shadow2D->WideLeft = left;
+    Shadow2D->WideRight = right;
+}
+
+// Out of line because GPU.h can't see NDS; the CPU is stopped during ARM9 DMA, which tells DMA from CPU.
 void GPU::NoteCaptureRead(u32 bank, u32 addr) noexcept
 {
     CapReads->NoteRead(bank, addr, (NDS.CPUStop & CPUStop_DMA9) != 0, VCount);
@@ -478,8 +463,7 @@ void GPU::NoteCaptureDMARun(u32 channel, bool ndma, u32 mode, u32 src, u32 dst, 
     CapReads->NoteDMARun(channel, ndma, mode, src, dst, words, wordSize, repeat);
 }
 
-// a CPU or DMA write to a bank a flat copy comes from. R15 is what the JIT last stored, so with the
-// JIT it's about where the block started; the interpreter has the instruction + 8 (+ 4 in Thumb)
+// A CPU or DMA write to a flat copy's bank; with the JIT, R15 is only about where the block started.
 void GPU::NoteCaptureFlatWrite(u32 tracker, u32 offset, u32 size, bool changed) noexcept
 {
     CapReads->NoteFlatWrite(tracker, offset, size, changed, (NDS.CPUStop & CPUStop_DMA9) != 0, NDS.ARM9.R[15]);
@@ -492,8 +476,7 @@ void GPU::NoteCaptureFlatCheck(const CaptureFlatDirty* dirty, u32 count) noexcep
     CapReads->NoteFlatCheck(*this, dirty, count, held, Deferred2DPending, EngineBNoHold);
 }
 
-// before the held lines are drawn: what asked for it, when, and whether the line with the 3D
-// readback map (GetLine(0), see GPU3D::GetLine for the abort case) is among them
+// Before held lines are drawn: what asked, when, and whether the 3D readback line is among them.
 void GPU::NoteCaptureFlush(u8 flushCause) noexcept
 {
     if (flushCause == CapFlush_Read)
@@ -509,8 +492,7 @@ void GPU::NoteCaptureFlush(u8 flushCause) noexcept
     CapReads->NoteFlush(flushCause, VCount, Deferred2DPending, maps);
 }
 
-// around the map: the time it took, and with the compute renderer in debug builds the wait and
-// spin the frontend's CAPWAIT line sums up, for this map alone. reading them changes nothing
+// Around the readback map: its time and, in compute debug builds, the wait and spin CAPWAIT sums.
 void GPU::NoteCaptureMap(bool end) noexcept
 {
     s64 waitNs = 0, spinNs = 0;
@@ -525,8 +507,7 @@ void GPU::NoteCaptureMap(bool end) noexcept
         CapReads->NoteMapStart(waitNs, spinNs);
 }
 
-// the hi-res capture copies no longer match VRAM: all four banks count as written, which drops
-// them at the next Blit, and an unconsumed record goes with them
+// Hi-res capture copies no longer match VRAM: all four banks count as written, dropping them at the next Blit.
 void GPU::ResetHiresCapture() noexcept
 {
     HiresCapWrites = 0xF;
@@ -575,8 +556,7 @@ HiresCaptureRecord& GPU::RecordHiresCaptureLine(u32 line, u32 captureCnt) noexce
     if (captureCnt & (0x3 << 18))
         record.OffsetMask |= 1 << dstbank;
 
-    // set even when the destination isn't in LCDC mode and nothing gets written: that only makes
-    // the bank native for longer, and keeps the rule to one line
+    // Set even when nothing is written: that only keeps the bank native longer and keeps one rule.
     NativeCapturedSincePass |= 1 << dstbank;
 
     HiresCaptureRecord::Line& entry = record.Lines[line];
@@ -585,8 +565,7 @@ HiresCaptureRecord& GPU::RecordHiresCaptureLine(u32 line, u32 captureCnt) noexce
     return record;
 }
 
-// after the compositor read this frame's record and write masks (GLCompositor::RenderFrame): the
-// banks it captured into are redone (or dropped) now, and the next frame's writes start afresh
+// After the compositor read this frame's record: captured banks are redone or dropped.
 void GPU::HiresCaptureBlitDone() noexcept
 {
     if (HiresCapRecord)
@@ -600,20 +579,17 @@ void GPU::HiresCaptureBlitDone() noexcept
     HiresCapWritesInCapture = 0;
 }
 
-// the Blit StartScanline(192) left for later (see LateBlit and BlitAfterReadback), from Sync2D
-// once every line is drawn, or from StartHBlank at line 215
+// The Blit StartScanline(192) left for later, run from Sync2D or from HBlank at line 215.
 void GPU::RunLateBlit() noexcept
 {
-    // the Blit reads the 2D back buffers and the hi-res capture record (HeldTo2DThread bit 4 gets
-    // here from line 215 without waiting)
+    // The Blit reads the 2D back buffers and the hi-res capture record.
     if (Held2DQueued)
         Held2DDone(true);
 
     BlitPending = false;
     BlitAfter3DPending = false;
 
-    // the compositor gets the bank writes as of line 192, and the ones made since stay for the
-    // next Blit, as they would have after a Blit at line 192
+    // The compositor gets the bank writes as of line 192; later ones wait for the next Blit.
     u8 writes = HiresCapWrites;
     u8 writesInCapture = HiresCapWritesInCapture;
     HiresCapWrites = LateBlitCapWrites;
@@ -724,9 +700,7 @@ const u8* GPU::GetUniqueBankPtr(u32 mask, u32 offset) const noexcept
     return &VRAM[num][offset & VRAMMask[num]];
 }
 
-// a mapping change syncs the 2D thread first while queued lines may still read a bank that was in
-// LCDC mode when they were built (Sync2DForLCDC). otherwise they only read the job's snapshot and
-// the flat copies, and those sync before they're rebuilt from the new mappings (MakeVRAMFlat_2DBGCoherent)
+// A mapping change syncs the 2D thread first, as queued lines may read a bank that was in LCDC mode.
 #define MAP_RANGE(map, base, n)    for (int i = 0; i < n; i++) VRAMMap_##map[(base)+i] |= bankmask;
 #define UNMAP_RANGE(map, base, n)  for (int i = 0; i < n; i++) VRAMMap_##map[(base)+i] &= ~bankmask;
 
@@ -1214,20 +1188,11 @@ void GPU::SetPowerCnt(u32 val) noexcept
     else
         LCDPowerLogged = false;
 
-    // a Blit left for after the 3D render stays: it reads the back buffers directly, not through
-    // the engines' framebuffer pointers AssignFramebuffers changes, the screen swap it reads was
-    // latched at StartFrame, and the engine enables and the 3D state only matter to lines and
-    // renders after it. dual-screen 3D games flip bit 15 every VBlank
-    // HeldTo2DThread bit 8: the lines line 192 queued don't wait. they carry their framebuffers,
-    // unit states and palette and OAM copy, and the renderer only reads the job, so neither
-    // AssignFramebuffers (the renderer's pointers are only read when a job is built), the enables
-    // nor the 3D state change what they draw. nothing else is held or due then (see Queue2DDeferred)
+    // A late Blit and lines queued at 192 carry their own state, so AssignFramebuffers and 3D state changes don't affect them.
     if (!(Held2DQueued && (HeldTo2DThread & 8)))
         Sync2D(CapFlush_PowCnt, false);
 
-    // ComputePace 2: a render left out for pacing can still be asked for at line 0, and turning the
-    // rendering engine off clears the 3D state it would be drawn from. so it's drawn now. a reset or
-    // a savestate load has dropped it by the time it gets here
+    // A render skipped by ComputePace 2 or Adaptive3D can still be asked for at line 0, so draw it now.
     if (!(val & (1<<2)) && GPU3D.RenderingEnabled && GPU3D.GetCurrentRenderer().NeedsCaptureRedraw())
         GPU3D.GetCurrentRenderer().RedrawSkippedFrame(*this);
 
@@ -1266,6 +1231,7 @@ void GPU::StartFrame() noexcept
 {
     ScreensEnabled = !!(NDS.PowerControl9 & (1<<0));
     ScreenSwap = !!(NDS.PowerControl9 & (1<<15));
+    WideWeatherFrame = WideWeatherOn && ScreenSwap;
 
     // only run the display FIFO if needed:
     // * if it is used for display or capture
@@ -1281,11 +1247,7 @@ void GPU::StartHBlank(u32 line) noexcept
     DispStat[0] |= (1<<1);
     DispStat[1] |= (1<<1);
 
-    // the renderer draws from the job alone. the Units' per-line updates happen around taking
-    // their snapshots: the BG pass sees PreDrawScanline, the sprites see PostDrawScanline.
-    // PreDrawScanline runs at every HBlank: it latches the DISPCNT enables (so writes during
-    // VBlank settle before line 0, and line 262's sprite snapshot sees the latch too) and arms
-    // display capture at line 0 (that decides where the job is drawn)
+    // The renderer draws from the job alone; PreDrawScanline latches DISPCNT enables and arms capture at line 0.
     GPU2D_A.PreDrawScanline(VCount);
     GPU2D_B.PreDrawScanline(VCount);
 
@@ -1311,26 +1273,17 @@ void GPU::StartHBlank(u32 line) noexcept
     }
     else if (VCount == 215)
     {
-        // the late barrier and Blit (see StartScanline), before the 3D render replaces the 3D
-        // frame the compositor reads
+        // The late barrier and Blit run before the 3D render replaces the frame the compositor reads.
         if (BlitPending)
             Sync2D(CapFlush_LateBlit);
 
-        // lines still held for display capture (a VCount write skipped line 192) read the GL
-        // readback buffer, which the 3D render can reallocate, so they're drawn first. only the
-        // held lines (Flush2DDeferred waits for the ring, which can hold their engine B parts with
-        // HeldTo2DThread), and the ones line 192 queued: software 3D needs no ring sync here.
-        // HeldTo2DThread bit 4 waits for those only at the Blit (RunLateBlit), after the render:
-        // the render and VCount215 read the 3D state, the polygons and texture VRAM (texture banks'
-        // VRAMDirty and flat copies), none of which display capture or a 2D line writes, and the
-        // held lines' 3D lines were copied into their jobs at line 192
+        // Held capture lines read the GL readback buffer that the 3D render can reallocate, so draw them first.
         if (Held2DQueued && !(HeldTo2DThread & 4))
             Held2DDone(true);
         if (Deferred2DPending)
             Flush2DDeferred(CapFlush_Line215);
 
-        // BlitAfterReadback: the render keeps the 3D frame the Blit reads, unless it's about to
-        // resize the targets, and with them the compositor. then the Blit goes first, as before
+        // BlitAfterReadback: the render keeps the 3D frame the Blit reads, unless it will resize the targets.
         Renderer3D& renderer = GPU3D.GetCurrentRenderer();
         bool blitAfter = BlitAfter3DPending && renderer.KeepFrameForBlit(*this);
         if (BlitAfter3DPending && !blitAfter)
@@ -1338,17 +1291,13 @@ void GPU::StartHBlank(u32 line) noexcept
 
         GPU3D.VCount215(*this);
 
-        // this frame held lines that capture 3D, so the next one most likely reads this 3D
-        // frame back too. submit it now: otherwise the GPU only starts on it at the frontend's
-        // frame-end flush, and the held lines' map at line 192 waits for that
+        // This frame held capture lines, so the next likely reads 3D back too: submit it now, not at frame end.
         if (CaptureHeldThisFrame)
         {
             CaptureHeldThisFrame = false;
             if (BlitAfterReadback && renderer.SupportsBlitAfterRender())
             {
-                // and read it back now, which line 0 then skips (SoftRenderer::VBlankEnd), so the
-                // GPU has it before the compositor below and before the frontend's frame. the
-                // flush is what keeps them apart: the map at line 192 then only waits for this
+                // Read it back now so line 0 skips it and the GPU has it before the compositor.
                 renderer.PrepareEarlyCaptureFrame();
                 renderer.FlushCommands();
                 if (CapReads)
@@ -1397,21 +1346,29 @@ void GPU::Start2DJob(GPU2D::LineJob& job) noexcept
     job.Accelerated = GPU3D.UsesAccelLines();
     job.RenderXPos = GPU3D.GetRenderXPos();
     job.WideView = job.Accelerated && (GPU3D.GetCurrentRenderer().GetOutputWidth() != 256 || GPU3D.WideCheck > 256);
+    // The field edge carry for this frame; the rule only reads unit A on the top screen (POWCNT1 bit 15).
+    job.WideField = 0;
+    if (job.WideView)
+    {
+        int mode = WideField & 3;
+        if (mode == 2)
+            job.WideField = 2;
+        else if (ScreenSwap && (mode == 1 || (mode == 0 && WideFieldEdges)))
+            job.WideField = 1;
+    }
     job.Framebuffer[0] = GPU2D_Renderer->GetFramebuffer(0);
     job.Framebuffer[1] = GPU2D_Renderer->GetFramebuffer(1);
+    // weather in the wings: only while unit A stays in the top screen's buffer all frame (WideWeatherFrame)
+    if (job.Framebuffer[0] != Framebuffer[FrontBuffer ? 0 : 1][0].get())
+        WideWeatherFrame = false;
+    job.WideWeather = job.WideView && WideWeatherFrame;
     job.VRAMMap_LCDC = VRAMMap_LCDC;
     job.ScreensEnabled = ScreensEnabled;
-    // only while the compositor's pass would run: at 1x it always skips (outside the check mode),
-    // so the record copy and the display flags would be wasted. the copies are dropped on every
-    // scale change and a new renderer starts without any, so none can be valid when this turns on
+    // Only when the compositor pass would run; at 1x it always skips, so the record copy would be wasted.
     job.HiresCapture = job.Accelerated && HiresCapture && GPU3D.GetCurrentRenderer().RunsHiresCapture(HiresCaptureDebug);
     job.EngineBNoHold = EngineBNoHold;
 
-    // a queued job reads palette and OAM from a copy made when it's built, so CPU writes don't wait
-    // for the 2D thread. the other jobs are drawn before any write (see WritePalette), and so are
-    // held ones' engine A parts. with HeldTo2DThread bit 1 a held job's engine B part is queued, and
-    // only it reads a copy: engine B writes don't draw the held lines, so the live engine A half
-    // stays right for them (see Queue2DDeferred for bit 2)
+    // A queued job reads palette and OAM from a copy so CPU writes don't wait for the 2D thread.
     bool heldB = Is2DJobDeferred(job) && HeldEngineBQueued();
     if (!Is2DJobQueued(job) || (Is2DJobDeferred(job) && !heldB))
     {
@@ -1429,16 +1386,14 @@ void GPU::Start2DJob(GPU2D::LineJob& job) noexcept
     job.OAMB = copy.OAM;
 }
 
-// the palette and OAM copy for the job queued next, made now if they were written since the last
-// one. it's kept until that job is drawn
+// The palette and OAM copy for the next queued job, made now if written since the last one.
 u32 GPU::Cur2DPalOAM() noexcept
 {
     Threaded2DState& state = *Threaded2D;
     u32 queued = Jobs2DEnd;
     if (PalOAMWritten)
     {
-        // the next copy, the oldest, once the jobs that read it are drawn. its last job is
-        // still queued if it's between the drawn ones and this one
+        // Reuse the oldest copy once the jobs that read it are drawn.
         u32 next = (state.PalOAMCur + 1) % PalOAMCopies;
         u32 done = Jobs2DDone.load(std::memory_order_acquire);
         if (state.PalOAMUntil[next] - done - 1 < queued - done)
@@ -1454,8 +1409,7 @@ u32 GPU::Cur2DPalOAM() noexcept
         PalOAMWritten = false;
     }
 
-    // a job taken back later (Wait2DJobs) leaves its count here, which a later job gets: that
-    // only keeps the copy for longer than needed
+    // A job taken back later leaves its count here; that only keeps the copy longer than needed.
     state.PalOAMUntil[state.PalOAMCur] = queued + 1;
     return state.PalOAMCur;
 }
@@ -1482,9 +1436,7 @@ void GPU::Snapshot2DScanline(GPU2D::LineJob& job, u32 line) noexcept
     if (CapReads && ((job.BG[0].DispCnt >> 16) & 0x3) == 2 && (job.VRAMMap_LCDC & (1 << ((job.BG[0].DispCnt >> 18) & 0x3))))
         CapReads->NoteDisplayLine((job.BG[0].DispCnt >> 18) & 0x3, job.VCount);
 
-    // unit A's 3D line, fetched in the same cases the renderer used to: always with the software
-    // renderer, and for display capture with the GL ones (their GetLine maps a GL buffer on line 0).
-    // a line held for capture fetches it when it's drawn, with the scroll and abort state of now
+    // Unit A's 3D line: always with the software renderer, and for capture with the GL ones (GetLine maps a buffer).
     if (!job.Accelerated)
         job.Line3D = GPU3D.GetLine(line);
     else if (GPU2D_A.CaptureLatch && (((GPU2D_A.CaptureCnt >> 29) & 0x3) != 1))
@@ -1510,8 +1462,7 @@ void GPU::Snapshot2DScanline(GPU2D::LineJob& job, u32 line) noexcept
         job.Line3D = job.Line3DBuffer;
     }
 
-    // VRAM display (display mode 2, unit A only: unit B's mode is masked to 0-1) reads LCDC banks
-    // when the 2D thread draws the line, so writes to them must wait for it (see Sync2DForLCDC)
+    // VRAM display (mode 2, unit A only) reads LCDC banks when the line is drawn, so writes to them must wait.
     if (Is2DJobQueued(job) && ((job.BG[0].DispCnt >> 16) & 0x3) == 2)
         Queued2DReadsLCDC = true;
 
@@ -1539,14 +1490,7 @@ void GPU::Snapshot2DSprites(GPU2D::LineJob& job, u32 line) noexcept
         Stats2D->NoteSprites(job);
 }
 
-// the 2D renderer reads the flat VRAM copies. making them coherent consumes the shared VRAMDirty
-// bits, so it happens here before the job is built, not in the renderer.
-// these used to run between the draw calls of an HBlank and now all run before them. the only
-// VRAM the draw calls write is display capture's, to an LCDC bank, which no BG/OBJ mapping
-// includes, so the copies come out the same.
-// the copies only change here, which is why CPU writes to BG/OBJ VRAM don't need the 2D barrier.
-// the dirty sets are all worked out first (that only touches emulator-thread state), and the
-// barrier only runs when a copy is about to change under lines the 2D thread hasn't drawn yet
+// The 2D renderer reads the flat VRAM copies; make them coherent here, before the job is built.
 void GPU::MakeVRAMFlat_2DBGCoherent(u32 line) noexcept
 {
     auto bgDirtyA = VRAMDirty_ABG.DeriveState(VRAMMap_ABG, *this);
@@ -1577,8 +1521,7 @@ void GPU::MakeVRAMFlat_2DBGCoherent(u32 line) noexcept
         Stats2D->NoteBGDirty(1, bgDirtyB.Data, bgDirtyB.DataLength, bgExtPalDirtyB.Data, bgExtPalDirtyB.DataLength, objExtPalDirtyB.Data, objExtPalDirtyB.DataLength);
     }
 
-    // the GPU 2D shadow (Sharper rotated 2D setting or debug.melonade.gpu2d), see GPU_Shadow2D.h: which pages the compositor has to upload again, and
-    // what they hold before the copies, to tell which ones really change
+    // GPU 2D shadow: find which pages the compositor must upload, before the copies change.
     if (Shadow2D)
     {
         const u64* const bits[6] = {bgDirtyA.Data, bgExtPalDirtyA.Data, objExtPalDirtyA.Data, bgDirtyB.Data, bgExtPalDirtyB.Data, objExtPalDirtyB.Data};
@@ -1586,9 +1529,7 @@ void GPU::MakeVRAMFlat_2DBGCoherent(u32 line) noexcept
         Shadow2D->NoteBGDirty(*this, line, bits, words);
     }
 
-    // with EngineBNoHold, held lines have no engine B part left to read engine B's copies, and with
-    // HeldTo2DThread bit 1 the ring may hold those parts, so then the ring alone is waited for (no
-    // flush, as NoteCaptureFlatCheck already counts it with EngineBNoHold)
+    // With EngineBNoHold only the ring is waited for here (no flush), as NoteCaptureFlatCheck already counts it.
     bool dirtyA = bgDirtyA || bgExtPalDirtyA || objExtPalDirtyA;
     bool dirtyB = bgDirtyB || bgExtPalDirtyB || objExtPalDirtyB;
     if (EngineBNoHold ? ((dirtyA && Is2DThreadBusy()) || (dirtyB && Is2DRingBusy())) : (Is2DThreadBusy() && (dirtyA || dirtyB)))
@@ -1673,56 +1614,6 @@ void GPU::MakeVRAMFlat_2DOBJCoherent(u32 line) noexcept
     }
 }
 
-// threaded 2D
-//
-// when it's on, StartHBlank queues each line's job in a ring and the 2D thread draws them in order.
-// the emulator thread still does everything that changes state, so a queued job only needs the
-// memory it reads to stay as it was: whatever writes LCDC banks it may read, the flat copies, the
-// framebuffers or the renderer runs Sync2D first. palette and OAM are copied into the job instead
-// (see Start2DJob). with an accelerated 3D renderer the frame's lines are all drawn by the GL
-// compositor's Blit, at line 192, or with LateBlit just before the 3D render at line 215 (with
-// BlitAfterReadback, in capture frames, just after it), and the thread is idle between frames
-// (FinishFrame and NDS::RunFrame sync), so the frontend can read the framebuffers and save states
-// as before.
-// while display capture is armed, lines are drawn on the emulator thread instead, after a Sync2D:
-// DoCapture writes VRAM and VRAMDirty, and the GL renderers' GetLine needs the GL context. capture
-// is armed at line 0 and stays on until VBlank, so a frame that captures goes back to drawing here
-// from its first captured line on, and the next frame starts on the thread again.
-// the 3D line is copied into queued jobs (see Snapshot2DScanline), so software 3D works threaded too
-//
-// display capture with an accelerated 3D renderer (and DeferCapture2D): the lines aren't drawn at
-// their HBlank but held in Deferred2DJobs, and drawn in order on the emulator thread by
-// Flush2DDeferred, at the latest by the Sync2D before the GL compositor at line 192 (capture frames
-// keep the Blit there, or with BlitAfterReadback move it to just after the 3D render). the 3D frame
-// is submitted at line 215 and read back into a GL buffer at line 0 (with BlitAfterReadback right
-// after the render), and the first captured line maps that buffer (GetLine(0)), which waits for
-// the GPU. drawing it at line 192 instead gives the GPU the whole frame to finish. this works with
-// threaded 2D on or off: the ring is drained when the first line is held, and a line that isn't
-// held draws the held ones first, so nothing is queued while lines are held (but see HeldTo2DThread).
-// held lines count as not drawn yet for every barrier: Sync2D draws them, Is2DThreadBusy is true
-// (the flat copies), LCDC writes sync (Queued2DReadsLCDC is set) and LCDC reads draw them first
-// (ReadVRAM_LCDC), since DoCapture writes an LCDC bank and capture source B reads one. a game that
-// touches any of that mid-frame gets an early draw, which costs what drawing at HBlank did
-//
-// HeldTo2DThread moves held lines to the 2D thread, and then held lines read palette and OAM copies
-// like queued ones. 2D is still drawn on one thread at a time (the renderer has state of its own),
-// so every draw on the emulator thread waits for the ring first. bit 1: engine B's part of each
-// held line is queued at its HBlank (a ring slot points at the held job), so the ring holds those
-// parts while lines are held, and only those, as it's drained at the first held line. engine B
-// reads no LCDC bank and only engine B's flat copies, palette and OAM, so its barriers wait for the
-// ring and leave the held lines held, and the held lines' copies of palette and OAM stay until
-// their engine A part is drawn (Start2DJob). bit 2: in frames whose Blit waits for the 3D render,
-// line 192 fetches the held lines' 3D lines into the jobs and queues them (Queue2DDeferred), so
-// DoCapture runs on the 2D thread during lines 192-215. what it writes (the LCDC bank, its
-// VRAMDirty, the hi-res capture record, which it makes if there's none yet, and
-// NativeCapturedSincePass) is only read or written on the emulator thread after Held2DDone: Sync2D
-// (savestates, mapping changes, LCDC writes, POWCNT, a Blit, FinishFrame), LCDC reads, and line 215
-// before the 3D render (or, after a VCount write, the next line drawn or the frame end). bit 4
-// moves that last wait to the Blit after the render, bit 8 leaves out POWCNT writes and LCDC reads
-// of banks the capture doesn't write (Held2DWrites). bit 16: bit 1's engine B parts are put in the
-// ring without telling the 2D thread (Jobs2DEnd runs ahead of Jobs2DQueued) and shown in batches;
-// every wait for the ring counts them (Is2DRingBusy, Wait2DJobs) and shows them, or draws them
-// itself when the 2D thread has nothing else left
 
 static inline void CPURelax() noexcept
 {
@@ -1733,8 +1624,7 @@ static inline void CPURelax() noexcept
 #endif
 }
 
-// spins until done() is true or the time is up, reading the clock every few rounds (less often
-// with HeldTo2DThread bit 16: on ARM a yield is far cheaper than the clock)
+// Spins until done() or the time is up, reading the clock every few rounds (on ARM a yield is cheaper).
 template <typename F>
 static bool SpinUntil(F done, u32 limitUs, bool readLess = false) noexcept
 {
@@ -1827,21 +1717,12 @@ void GPU::Run2DThread() noexcept
             const GPU2D::LineJob& job = *state.JobPtr[done % Ring2DSize];
             u32 engines = state.JobEngines[done % Ring2DSize];
             GPU2D_Renderer->RunJob(job, engines & (GPU2D::Renderer2D::EngineA | GPU2D::Renderer2D::EngineB));
-            // after line 191 the next job is the next frame's line 0 (line 262's sprites are
-            // usually drawn inline), with the frontend's frame gap in between. not after a held
-            // line's engine B part (HeldTo2DThread): its engine A part can come at line 192,
-            // unless they come in batches, lines apart
+            // After line 191 the next job is the next frame's line 0; not after a held engine B part, whose engine A part can follow.
             frameDone = (engines & Job2DBatched)
                 || ((engines & GPU2D::Renderer2D::EngineA) && (!job.DrawBG || job.Line == 191));
             spinLess = (engines & Job2DSpinLess) != 0;
             done++;
 
-            // a release for the barrier (the line is drawn and its memory read), and seq_cst so
-            // that it pairs with SyncSleepers and SyncTarget: a barrier going to sleep either sees
-            // this count or gets woken. a sleeper stores its target before it adds itself to the
-            // count, and the loads here are in the opposite order, so a sleeper seen here has its
-            // target in place, and it's only woken once that count is reached, not for every line
-            // before it (Wait2DJobs explains the target with several sleepers)
             Jobs2DDone.store(done, std::memory_order_seq_cst);
             if (state.SyncSleepers.load(std::memory_order_seq_cst) > 0
                 && (s32)(done - state.SyncTarget.load(std::memory_order_seq_cst)) >= 0)
@@ -1853,8 +1734,7 @@ void GPU::Run2DThread() noexcept
     }
 }
 
-// on the 2D thread: waits until more than `done` jobs are queued, spinning for up to `spinUs` before
-// it sleeps. false when the thread should stop
+// On the 2D thread: wait until more than done jobs are queued, spinning up to spinUs; false means stop.
 bool GPU::Wait2DWork(u32 done, u32 spinUs, bool spinLess) noexcept
 {
     Threaded2DState& state = *Threaded2D;
@@ -1876,22 +1756,18 @@ bool GPU::Wait2DWork(u32 done, u32 spinUs, bool spinLess) noexcept
     return !state.Stopping.load(std::memory_order_relaxed);
 }
 
-// waits until the 2D thread has drawn `count` jobs. Sync2D waits for all the queued ones
+// waits until the 2D thread has drawn `count` jobs, where Sync2D waits for all the queued ones
 void GPU::Wait2DJobs(u32 count) noexcept
 {
     if (!Threaded2D)
         return;
 
     Threaded2DState& state = *Threaded2D;
-    // jobs put in the ring but not shown to the 2D thread yet (HeldTo2DThread bit 16, held lines'
-    // engine B parts) go first. when the thread is done with the others, they're taken back and
-    // drawn here instead: it never saw them, and waking it for them would cost more than they take
-    // (a game that changes engine B's VRAM every line waits for them at every line)
+    // Hidden jobs go first; if the 2D thread is done with the rest, draw them here, as waking it costs more.
     u32 published = Jobs2DQueued.load(std::memory_order_relaxed);
     if ((s32)(count - published) > 0)
     {
-        // only on the thread that put them there (the emulator thread): another one's barrier
-        // (a savestate) shows them instead
+        // Only on the thread that queued them; another thread's barrier (a savestate) shows them instead.
         if (Jobs2DDone.load(std::memory_order_acquire) == published && state.HiddenBy == std::this_thread::get_id())
         {
             for (u32 i = published; i != Jobs2DEnd; i++)
@@ -1908,17 +1784,6 @@ void GPU::Wait2DJobs(u32 count) noexcept
     if (SpinUntil(reached, Spin2DSyncUs, (HeldTo2DThread & 16) != 0))
         return;
 
-    // seq_cst pairs with Run2DThread, see there. the 2D thread only notifies once SyncTarget is
-    // reached, so the target is stored before we show up in SyncSleepers, and it must never sit
-    // above the count of a sleeper that still waits. it's the lowest of the pending targets (the
-    // counts not reached yet), kept so, each time a sleeper is about to wait:
-    // - it takes the target over when it's the only sleeper, when its count is lower, or when the
-    //   target was reached (stale: its sleepers have been notified and will leave or re-arm)
-    // - a pending target below its count stays: another sleeper is still owed that wake, and it
-    //   never raises it over them
-    // notify_all wakes every sleeper, and each one re-arms or leaves. until the first of them
-    // re-arms a reached target, the 2D thread's check passes on every job it finishes, each a
-    // cheap notify_all with nobody (or only sleepers that leave) to wake
     std::unique_lock lock(state.Mutex);
     auto arm = [&]()
     {
@@ -1933,8 +1798,7 @@ void GPU::Wait2DJobs(u32 count) noexcept
     state.SyncSleepers.fetch_add(1, std::memory_order_seq_cst);
     for (;;)
     {
-        // this load comes after arm()'s store in the seq_cst order, so the 2D thread either sees
-        // the new target, or we see the count it stored before it read the old one
+        // This load follows arm()'s store in the seq_cst order, so the 2D thread sees the target or we see its count.
         if ((s32)(Jobs2DDone.load(std::memory_order_seq_cst) - count) >= 0)
             break;
 
@@ -1946,8 +1810,7 @@ void GPU::Wait2DJobs(u32 count) noexcept
 
 GPU2D::LineJob& GPU::Begin2DJob() noexcept
 {
-    // a VCount write can bring back visible lines before line 215, so the late Blit reads this
-    // frame's lines first
+    // A VCount write can bring back visible lines before line 215, so the late Blit reads this frame's lines first.
     if (BlitPending || BlitAfter3DPending)
         Sync2D(CapFlush_LateBlit);
 
@@ -1968,8 +1831,7 @@ GPU2D::LineJob& GPU::Begin2DJob() noexcept
         {
             if (VCount == 262 && !Is2DRingBusy())
             {
-                // line 262's sprites: drawn here while the thread is idle, as it usually is after
-                // the frame-end barrier, which saves FinishFrame's wait and a wake
+                // Line 262's sprites: drawn here while the thread is idle, which saves FinishFrame's wait and a wake.
             }
             else if (!GPU2D_A.CaptureLatch)
             {
@@ -1995,19 +1857,16 @@ GPU2D::LineJob& GPU::Begin2DJob() noexcept
     return *job;
 }
 
-// a frame holds 192 lines at most (lines 0-191). if a VCount write skipped VBlank, line 262's
-// sprite job would be the 193rd, so the held lines are drawn first and it starts a new buffer
+// A frame holds at most 192 lines; after a VCount skip, line 262's sprite job would be the 193rd.
 static constexpr u32 Deferred2DSize = 192;
 
 GPU2D::LineJob* GPU::BeginDeferred2DJob() noexcept
 {
-    // the lines line 192 queued are in the buffer this starts over (Begin2DJob has already synced
-    // for the late Blit then, so this is only in case)
+    // Lines queued at 192 are in the buffer this restarts; Begin2DJob has already synced, so this is a safeguard.
     if (Held2DQueued)
         Held2DDone();
 
-    // the lines queued before it are drawn first. only the ring: the held lines stay held. with
-    // HeldTo2DThread bit 1, the ring holds only held lines' engine B parts after the first held line
+    // Draw lines queued before it first; only the ring, so the held lines stay held.
     if (Is2DRingBusy() && (!Deferred2DPending || !HeldEngineBQueued()))
         Wait2DJobs(Jobs2DEnd);
 
@@ -2029,9 +1888,7 @@ GPU2D::LineJob* GPU::BeginDeferred2DJob() noexcept
     return job;
 }
 
-// draws the held display capture lines, in order, as StartHBlank would have drawn them. the 2D
-// thread is idle here, or with HeldTo2DThread bit 1 waited for (it may still be drawing their
-// engine B parts), and the job being built, if any, isn't held yet (it's at Deferred2DEnd)
+// Draws the held display capture lines in order, as StartHBlank would have.
 void GPU::Flush2DDeferred(u8 flushCause) noexcept
 {
     if (Deferred2DPending && Is2DRingBusy())
@@ -2045,8 +1902,7 @@ void GPU::Flush2DDeferred(u8 flushCause) noexcept
     {
         GPU2D::LineJob& job = Deferred2DJobs[i];
 
-        // the first one with a 3D line maps the GL readback buffer (GetLine(0)), the rest read
-        // the copy the renderer made of it
+        // The first line with a 3D line maps the GL readback buffer (GetLine(0)); the rest read the renderer's copy.
         if (job.Fetch3DLine)
         {
             bool timeMap = CapReads && job.Line == 0 && !job.Abort3DLine;
@@ -2073,23 +1929,17 @@ void GPU::End2DJob(GPU2D::LineJob& job) noexcept
 
     if (Is2DJobDeferred(job))
     {
-        // debug only, see GPU_CaptureReads.h. here and not when the BG pass is snapshotted: the line's
-        // sprite snapshot can be a barrier too, and that barrier only draws the lines before this one
+        // Debug only, see GPU_CaptureReads.h; here, not at the BG snapshot, as the sprite snapshot can be a barrier too.
         if (CapReads && job.DrawBG)
             CapReads->NoteHeldLine(job.BG[0].CaptureCnt, job.BG[0].CaptureLatch, job.VCount, job.VRAMMap_LCDC);
 
-        // engine B's part is drawn when an unheld line would be, against the same flat copies. a
-        // held job then only ever means engine A's part is left, so no barrier needs to know more.
-        // with HeldTo2DThread bit 1 it's queued, and the barriers that engine B's part needs wait
-        // for the ring
+        // Engine B's part draws when an unheld line would, so a held job only has engine A's part left.
         if (EngineBNoHold)
         {
             job.EngineBDrawn = true;
             if (HeldEngineBQueued())
             {
-                // HeldTo2DThread bit 16: shown to the 2D thread every Batch2DLines lines and at
-                // the last visible one (and at any wait for the ring, see Wait2DJobs), so it
-                // sleeps in between instead of spinning through every line
+                // HeldTo2DThread bit 16: show the 2D thread jobs every Batch2DLines lines, so it sleeps between.
                 bool batch = HeldTo2DThread & 16;
                 Queue2DJob(job, GPU2D::Renderer2D::EngineB | (batch ? Job2DBatched : 0),
                            !batch || VCount >= 191 || Jobs2DEnd + 1 - Jobs2DQueued.load(std::memory_order_relaxed) >= Batch2DLines);
@@ -2132,8 +1982,7 @@ void GPU::Queue2DJob(const GPU2D::LineJob& job, u32 engines, bool publish) noexc
 void GPU::Publish2DJobs() noexcept
 {
     Threaded2DState& state = *Threaded2D;
-    // a release (the jobs are written before the count says so), and seq_cst so that it pairs with
-    // WorkSleeping: a thread going to sleep either sees these jobs or gets woken
+    // Release (jobs written before the count) and seq_cst to pair with WorkSleeping, so a sleeper sees jobs or is woken.
     Jobs2DQueued.store(Jobs2DEnd, std::memory_order_seq_cst);
     if (state.WorkSleeping.load(std::memory_order_seq_cst))
     {
@@ -2142,20 +1991,14 @@ void GPU::Publish2DJobs() noexcept
     }
 }
 
-// HeldTo2DThread bit 2, at line 192 in a frame whose Blit waits for the 3D render: the held lines
-// are queued instead of drawn here, so the 2D thread draws them (and their display capture) while
-// lines 192-215 run. their 3D lines are fetched here, as GetLine needs the GL context, into the jobs'
-// own buffers, as the render at line 215 can reallocate the renderer's. false when they're drawn
-// here as before
+// HeldTo2DThread bit 2: at line 192 queue the held lines for the 2D thread; 3D lines are fetched here (GL context).
 bool GPU::Queue2DDeferred() noexcept
 {
     // CAPREADS counts on the emulator thread, also in DoCapture
     if (!(HeldTo2DThread & 2) || !Threaded2D || !Deferred2DPending || CapReads)
         return false;
 
-    // the bank the Blit keeps a copy of (KeepHiresCaptureDst) must be one only the capture lines
-    // write until Held2DDone: in LCDC mode, as any write to it or a mapping change syncs then. the
-    // jobs' LCDC banks are the current ones for the same reason
+    // The Blit's kept bank must be written only by capture lines until Held2DDone: LCDC mode makes writes and remaps sync.
     u32 first = Deferred2DEnd - Deferred2DPending;
     if (HiresCapRecord && HiresCapRecord->DstMask && !(VRAMMap_LCDC & (1 << ((HiresCapRecord->Layout >> 16) & 0x3))))
         return false;
@@ -2177,10 +2020,7 @@ bool GPU::Queue2DDeferred() noexcept
         return false;
     }
 
-    // the held parts read the live palette and OAM until now, and what they read of them is as it
-    // was when they were built, as writes to it draw the held lines first (see WritePalette). so
-    // one copy of them now does for all of them, kept until the last one is drawn. engine B parts
-    // bit 1 queued keep the copies they have
+    // Held parts read live palette and OAM as when built, so one copy now serves them all until the last is drawn.
     Threaded2DState& state = *Threaded2D;
     u32 copy = Cur2DPalOAM();
     Held2DWrites = 0;
@@ -2189,8 +2029,7 @@ bool GPU::Queue2DDeferred() noexcept
         GPU2D::LineJob& job = Deferred2DJobs[i];
         if (job.DrawBG && job.BG[0].CaptureLatch)
             Held2DWrites |= job.VRAMMap_LCDC & (1 << ((job.BG[0].CaptureCnt >> 16) & 0x3));
-        // the ring can still be drawing this job's engine B part (bit 1), which never reads Line3D
-        // or Line3DBuffer, nor engine A's palette and OAM pointers
+        // The ring may still draw this job's engine B part, which never reads Line3D, Line3DBuffer or engine A's pointers.
         if (job.Fetch3DLine)
         {
             memcpy(job.Line3DBuffer, GPU3D.GetLine(job.Line, job.RenderXPos, job.Abort3DLine), sizeof(job.Line3DBuffer));
@@ -2215,8 +2054,7 @@ bool GPU::Queue2DDeferred() noexcept
     return true;
 }
 
-// waits for the held lines Queue2DDeferred queued, and keeps the copy line 192 would have kept
-// HeldTo2DThread bit 32 starts over
+// HeldTo2DThread bit 32 starts over.
 void GPU::ResetHeldBackoff() noexcept
 {
     HeldEarlyHistory = 0;
@@ -2225,12 +2063,10 @@ void GPU::ResetHeldBackoff() noexcept
     HeldBackedOff = 0;
 }
 
-// planned: at line 215 or the Blit (or what stands in for them after a VCount write: the next line
-// drawn or the frame end), not at a barrier before them
+// planned: at line 215 or the Blit (or their stand-in after a VCount write), not at an earlier barrier.
 void GPU::Held2DDone(bool planned) noexcept
 {
-    // bit 32: a frame whose lines were still being drawn at an early barrier, where the emulator
-    // thread now waits for the 2D thread instead of having drawn them itself at line 192
+    // Bit 32: an early barrier made the emulator thread wait for the 2D thread instead of drawing at line 192.
     if (HeldTo2DThread & 32)
     {
         bool early = !planned && Is2DRingBusy();
@@ -2249,8 +2085,7 @@ void GPU::Held2DDone(bool planned) noexcept
     KeepHiresCaptureDst();
 }
 
-// BlitAfterReadback: the hi-res capture pass's destination bank as the frame's capture lines left
-// it, since the CPU can write it before the Blit
+// BlitAfterReadback: the capture pass's destination bank as capture lines left it, as the CPU can write it.
 void GPU::KeepHiresCaptureDst() noexcept
 {
     if (HiresCapRecord && HiresCapRecord->DstMask)
@@ -2273,7 +2108,7 @@ void GPU::FinishFrame(u32 lines) noexcept
 
     if (Hash2DLogging)
         LogHash2D();
-    else if (Hash3DLogging)
+    else if (Hash3DLogging || Hash3DFullLogging)
         Hash2DFrame++; // what LogHash2D counts, so HASH3D lines are numbered the same without it
 
     FrontBuffer = FrontBuffer ? 0 : 1;
@@ -2288,12 +2123,7 @@ void GPU::FinishFrame(u32 lines) noexcept
     }
 }
 
-// debug only: logs a checksum (64-bit FNV-1a over 32-bit words) of what the 2D renderer drew
-// into the back buffers this frame, so two builds can be checked for byte-identical output
-// by diffing their logs.
-// with an accelerated 3D renderer, each line is 3x256 words plus a control word. the second and
-// third 256 words are only written on lines in display mode 1 (and the compositor only reads them
-// there); on other lines they hold whatever an older frame left, so they're left out.
+// Debug only: logs a FNV-1a checksum of what the 2D renderer drew, to diff two builds' output.
 void GPU::LogHash2D() noexcept
 {
     int backbuf = FrontBuffer ? 0 : 1;
@@ -2325,9 +2155,7 @@ void GPU::LogHash2D() noexcept
         hash[screen] = h;
     }
 
-    // two call sites taking turns, like LogHash3D: the Android frontend lets 50 lines a second through
-    // from one, and a game at 60 FPS needs a line every frame. the formats differ (the %.0s prints
-    // nothing), so the linker can't fold them into one
+    // Two call sites in turn: the Android frontend passes 50 lines a second from one; different formats stop linker folding.
     u32 frame = Hash2DFrame++;
     if (frame & 1)
         Log(LogLevel::Info, "HASH2D frame=%u top=%016llX bottom=%016llX%.0s\n",
@@ -2401,13 +2229,7 @@ void GPU::StartScanline(u32 line) noexcept
     {
         if (line == 0)
         {
-            // hi-res capture: a new frame's record. one that no Blit consumed (a VCount write
-            // skipped line 192) is dropped, and its banks stay in NativeCapturedSincePass.
-            // jobs still held from that frame (the capture stays armed without its VBlank) are
-            // drawn during this one, and their native capture lands after this, so
-            // NativeCapturedSincePass misses it: every bank counts as stale for this frame, and as
-            // they go into this frame's record with an earlier frame's planes and 3D, its pass is
-            // skipped
+            // Hi-res capture: a new frame's record; a stale one is dropped and its banks count as stale, so the pass is skipped.
             if (Deferred2DPending && HiresCapture && !HiresCapRecord)
                 HiresCapRecord = std::make_unique<HiresCaptureRecord>();
             if (HiresCapRecord)
@@ -2421,8 +2243,7 @@ void GPU::StartScanline(u32 line) noexcept
                 }
             }
 
-            // a capture armed since the render at line 215, which may have drawn HalfCamera's in-between
-            // scene: VBlankEnd is about to read the 3D back, and that can't go into VRAM. same order as line 215
+            // A capture armed since the line 215 render may follow HalfCamera's in-between scene; redraw as at line 215.
             if (GPU3D.NeedsRealSceneRedraw())
             {
                 if (BlitPending || BlitAfter3DPending)
@@ -2432,8 +2253,7 @@ void GPU::StartScanline(u32 line) noexcept
                 GPU3D.RedrawRealScene(*this);
             }
 
-            // ComputePace 2: the same for a capture armed after a render that was skipped to let
-            // the GPU catch up, which would read an older scene's 3D back. the test is VBlankEnd's
+            // ComputePace 2 and Adaptive3D: the same for a capture armed after a skipped render; the test is VBlankEnd's.
             if ((GPU2D_A.CaptureCnt & (1u << 31)) && ((GPU2D_A.CaptureCnt >> 29) & 0x3) != 1
                 && GPU3D.GetCurrentRenderer().NeedsCaptureRedraw())
             {
@@ -2468,8 +2288,7 @@ void GPU::StartScanline(u32 line) noexcept
             if (CapReads)
                 CapReads->NoteBarrier();
 
-            // the GPU 2D shadow (Sharper rotated 2D setting or debug.melonade.gpu2d), see GPU_Shadow2D.h: the frame's sprite runs are complete, whenever
-            // the Blit comes. the swi-harness counts the frame's lines here, as it has no Blit
+            // GPU 2D shadow: the frame's sprite runs are complete before the Blit (the swi-harness has none).
             if (Shadow2D)
             {
                 Shadow2D->Finalize();
@@ -2477,13 +2296,7 @@ void GPU::StartScanline(u32 line) noexcept
                     Shadow2D->CountFrame(*this, FrontBuffer ? 0 : 1);
             }
 
-            // the last lines are usually still being drawn here, and nothing below needs them until
-            // the GL compositor reads the 2D back buffers (the Blit at the end, or at line 215), so
-            // the wait is there. the VBlank DMAs and the CPU only reach what a queued line reads
-            // through the write barriers (LCDC banks, the mappings and the flat copies; LCDC reads
-            // too, for the lines held for display capture; palette and OAM are copied), the 3D renderers
-            // don't touch the 2D output, and with software 3D nothing reads it before FinishFrame,
-            // which syncs
+            // The last lines are usually still drawing; nothing needs them until the compositor reads them, so wait at the Blit.
 
             // in reality rendering already finishes at line 144
             // and games might already start to modify texture memory.
@@ -2517,9 +2330,7 @@ void GPU::StartScanline(u32 line) noexcept
             if (GPU3D.IsRendererAccelerated() && Threaded2D && LateBlit && !BlitPending
                 && !Deferred2DPending && !CaptureHeldThisFrame && !(HiresCapRecord && HiresCapRecord->DstMask))
             {
-                // the Blit only waits until the 3D render at line 215 replaces the 3D frame it reads,
-                // so the 2D thread's last lines overlap VBlank emulation (see LateBlit). of the
-                // hi-res capture state it reads, only the bank write masks can change until then
+                // The late Blit waits until the line 215 render, so the 2D thread's last lines overlap VBlank emulation.
                 LateBlitCapWrites = HiresCapWrites;
                 LateBlitCapWritesInCapture = HiresCapWritesInCapture;
                 HiresCapWrites = 0;
@@ -2528,22 +2339,14 @@ void GPU::StartScanline(u32 line) noexcept
             }
             else if (GPU3D.IsRendererAccelerated())
             {
-                // the compositor uploads this frame's 2D back buffers, so every line must be drawn.
-                // this is where the lines held for display capture are usually drawn. with
-                // HeldTo2DThread bit 2 and the Blit after the 3D render, the 2D thread draws them by then
+                // The compositor uploads this frame's 2D back buffers, so every line must be drawn; held capture lines usually draw here.
                 bool blitAfter = BlitAfterReadback && CaptureHeldThisFrame && GPU3D.GetCurrentRenderer().SupportsBlitAfterRender();
                 if (!blitAfter || !Queue2DDeferred())
                     Sync2D(CapFlush_Line192);
 
                 if (blitAfter)
                 {
-                    // the Blit runs right after the 3D render at line 215 (see BlitAfterReadback).
-                    // what it reads stays as it is now until then: the 2D back buffers (no line is
-                    // drawn before line 215 without a Sync2D), the hi-res capture record (only
-                    // capture lines write it) and the 3D frame, which the render keeps. the bank
-                    // write masks are kept as of now, like LateBlit's, and the capture pass's
-                    // destination bank is copied, as the CPU can write it meanwhile (once the 2D
-                    // thread has drawn the held lines, with HeldTo2DThread: see Held2DDone)
+                    // The Blit runs after the line 215 render; its inputs are kept as of now and the capture destination bank is copied.
                     LateBlitCapWrites = HiresCapWrites;
                     LateBlitCapWritesInCapture = HiresCapWritesInCapture;
                     HiresCapWrites = 0;
@@ -2557,8 +2360,7 @@ void GPU::StartScanline(u32 line) noexcept
                     GPU3D.Blit(*this);
                     HiresCaptureBlitDone();
 
-                    // compute renderer: submit the compositor now, while the GPU is idle after the
-                    // capture map, instead of ahead of the 3D at the line-215 flush (see BlitFlushCapture)
+                    // Compute renderer: submit the compositor now, while the GPU is idle after the capture map.
                     if (BlitFlushCapture && CaptureHeldThisFrame && GPU3D.GetCurrentRenderer().FlushAfterCaptureBlit())
                         GPU3D.GetCurrentRenderer().FlushCommands();
                 }

@@ -39,12 +39,6 @@ using Platform::LogLevel;
 namespace OpenGL
 {
 
-// the compute program cache. a program's key is a 128 bit hash of the cache's version, the driver
-// (its vendor, renderer and version strings) and the program's full source, so neither a driver
-// update nor an app update that changes the source can hand back a binary built for something
-// else. the file is read whole at the first lookup and checked end to end, and written again whole
-// (to a temp file that then replaces it) after a batch of compiles that added programs. it's only a
-// cache: a missing, short or bad file, or a binary the driver turns down, means compiling as before
 namespace
 {
 
@@ -70,15 +64,13 @@ struct ShaderCacheEntry
 // "MCSC". bump the version whenever the layout or what goes into the key changes
 constexpr u32 ShaderCacheMagic = 0x4353434D;
 constexpr u32 ShaderCacheVersion = 2;
-// the most the file holds. each scale, WideMelon width and computeopt layout is 33 programs of its
-// own, a few MB, so this keeps the last several configurations
+// File size cap; each scale, width and computeopt layout is a few MB, so this keeps the last several configurations.
 constexpr u64 ShaderCacheMaxBytes = 24 << 20;
 // a file or a binary bigger than these isn't one this wrote
 constexpr u64 ShaderCacheMaxFileBytes = ShaderCacheMaxBytes * 2;
 constexpr u32 ShaderCacheMaxEntryBytes = 4 << 20;
 constexpr u32 ShaderCacheMaxEntries = 4096;
-// how far behind the clock a loaded program's stamp may be before a hit writes the file again:
-// the clock moves one a program stored or loaded, so this is about two batches of 33
+// How far behind the clock a stamp may be before a hit rewrites the file: about two batches of 33 programs.
 constexpr u64 ShaderCacheStaleStamps = 64;
 // magic, version, count, 0, clock, checksum of the rest
 constexpr size_t ShaderCacheHeaderBytes = 4 * 4 + 8 + 8;
@@ -98,8 +90,7 @@ int ShaderCacheSupported = -1;
 // the driver strings that go into every key
 std::string ShaderCacheDriver;
 
-// only the 1st, 2nd, 4th, 8th... problem, so a driver that turns every binary down or a full disk
-// can't flood the log
+// Logs only the 1st, 2nd, 4th, 8th problem, so a driver that rejects every binary or a full disk can't flood the log.
 void LogShaderCacheProblem(const char* fmt, ...)
 {
     static u32 problems = 0;
@@ -115,8 +106,7 @@ void LogShaderCacheProblem(const char* fmt, ...)
     Log(LogLevel::Warn, "%s (%u so far)\n", message, problems);
 }
 
-// glProgramBinary with a format the driver doesn't know raises an error, and the renderer reads
-// glGetError right after some of its own calls, so none of the cache's may be left behind
+// glProgramBinary with an unknown format raises a GL error that the renderer's own glGetError checks would see, so clear it.
 bool ClearGLErrors()
 {
     bool clean = true;
@@ -289,7 +279,7 @@ void StoreProgram(GLuint program, const ShaderCacheKey& key, const std::string& 
         }
     }
     ClearGLErrors();
-    LogShaderCacheProblem("OpenGL: no binary of compute program %s (%d bytes) to cache", name.c_str(), length);
+    LogShaderCacheProblem("OpenGL: no binary of program %s (%d bytes) to cache", name.c_str(), length);
 }
 
 }
@@ -492,22 +482,24 @@ error:
     return linkingSucess;
 }
 
-bool CompileComputeProgram(GLuint& result, const std::string& source, const std::string& name, ShaderCacheStats* cache)
+// The cache's lookup and store around build(retrievable), which compiles and links the program with full source keySource.
+template <typename Build>
+static bool CompileCachedProgram(GLuint& result, const std::string& keySource, const std::string& name, ShaderCacheStats* cache,
+    Build build)
 {
     if (!cache)
-        return BuildComputeProgram(result, source, name, false);
+        return build(false);
 
-    // held through the GL calls too: only one renderer compiles at a time, and the entry being
-    // loaded from can't go away under glProgramBinary
+    // Held through the GL calls: only one renderer compiles at a time, and the entry can't go away under glProgramBinary.
     std::lock_guard lock(ShaderCacheMutex);
     cache->Programs++;
     if (!ShaderCacheReady(*cache))
     {
         cache->Uncached++;
-        return BuildComputeProgram(result, source, name, false);
+        return build(false);
     }
 
-    ShaderCacheKey key = ShaderCacheKeyFor(source);
+    ShaderCacheKey key = ShaderCacheKeyFor(keySource);
     auto it = ShaderCache.find(key);
     if (it == ShaderCache.end())
         cache->Misses++;
@@ -520,10 +512,7 @@ bool CompileComputeProgram(GLuint& result, const std::string& source, const std:
         ClearGLErrors();
         if (linkStatus == GL_TRUE)
         {
-            // the file's stamps only move when it's written. a program that's behind the clock by
-            // more than about two batches (other configurations were stored or used since) is written
-            // again with its new stamp, so the configuration played every day isn't the first to go.
-            // one that's still among the newest isn't, so a launch with the same settings writes nothing
+            // A program over two batches behind the clock gets a new stamp, so the configuration played every day isn't evicted first.
             if (ShaderCacheClock - it->second.LastUsed > ShaderCacheStaleStamps)
                 ShaderCacheDirty = true;
             it->second.LastUsed = ++ShaderCacheClock;
@@ -531,27 +520,29 @@ bool CompileComputeProgram(GLuint& result, const std::string& source, const std:
             return true;
         }
 
-        // the driver changed under the same strings, or turns the binary down for its own reasons.
-        // compile it as if it wasn't there, and the new binary replaces it
+        // The driver changed under the same strings or rejects the binary: compile as if absent and replace it.
         glDeleteProgram(result);
         result = 0;
         ShaderCache.erase(it);
         ShaderCacheDirty = true;
         cache->Rejected++;
-        LogShaderCacheProblem("OpenGL: the driver turned the cached compute program %s down, compiling it", name.c_str());
+        LogShaderCacheProblem("OpenGL: the driver turned the cached program %s down, compiling it", name.c_str());
     }
 
-    if (!BuildComputeProgram(result, source, name, true))
+    if (!build(true))
         return false;
     StoreProgram(result, key, name);
     return true;
 }
 
-bool CompileVertexFragmentProgram(GLuint& result,
-    const std::string& vs, const std::string& fs,
-    const std::string& name,
-    const std::initializer_list<AttributeTarget>& vertexInAttrs,
-    const std::initializer_list<AttributeTarget>& fragmentOutAttrs)
+bool CompileComputeProgram(GLuint& result, const std::string& source, const std::string& name, ShaderCacheStats* cache)
+{
+    return CompileCachedProgram(result, source, name, cache,
+        [&](bool retrievable) { return BuildComputeProgram(result, source, name, retrievable); });
+}
+
+static bool BuildVertexFragmentProgram(GLuint& result, const std::string& vs, const std::string& fs, const std::string& name,
+    const std::initializer_list<AttributeTarget>& vertexInAttrs, bool retrievable)
 {
     GLuint shaders[2] =
     {
@@ -559,6 +550,8 @@ bool CompileVertexFragmentProgram(GLuint& result,
         glCreateShader(GL_FRAGMENT_SHADER)
     };
     result = glCreateProgram();
+    if (retrievable)
+        glProgramParameteri(result, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
 
     bool linkingSucess = false;
 
@@ -600,6 +593,23 @@ error:
     }
 
     return linkingSucess;
+}
+
+bool CompileVertexFragmentProgram(GLuint& result,
+    const std::string& vs, const std::string& fs,
+    const std::string& name,
+    const std::initializer_list<AttributeTarget>& vertexInAttrs,
+    const std::initializer_list<AttributeTarget>& fragmentOutAttrs,
+    ShaderCacheStats* cache)
+{
+    auto build = [&](bool retrievable) { return BuildVertexFragmentProgram(result, vs, fs, name, vertexInAttrs, retrievable); };
+    if (!cache)
+        return build(false);
+    // The key's source: both stages split by a NUL no compute source has, and the attribute bindings, which a binary keeps.
+    std::string keySource = vs + '\0' + fs;
+    for (const AttributeTarget& target : vertexInAttrs)
+        keySource += std::string(1, '\0') + target.Name + '=' + std::to_string(target.Location);
+    return CompileCachedProgram(result, keySource, name, cache, build);
 }
 
 }

@@ -63,6 +63,8 @@ void DSi_NDMA::Reset()
 
     Running = false;
     InProgress = false;
+    if (CPU == 0)
+        DSi.SetARM9GXFIFODMA(4 + Num, false);
 }
 
 void DSi_NDMA::DoSavestate(Savestate* file)
@@ -80,6 +82,8 @@ void DSi_NDMA::DoSavestate(Savestate* file)
     file->Var32(&Cnt);
 
     file->Var32(&StartMode);
+    if (!file->Saving && CPU == 0)
+        DSi.SetARM9GXFIFODMA(4 + Num, StartMode == 0x0A && (Cnt & 0x80000000));
     file->Var32(&CurSrcAddr);
     file->Var32(&CurDstAddr);
     file->Var32(&SubblockLength);
@@ -92,6 +96,16 @@ void DSi_NDMA::DoSavestate(Savestate* file)
     file->Var32(&Running);
     file->Bool32(&InProgress);
     file->Bool32(&IsGXFIFODMA);
+}
+
+void DSi_NDMA::StopIfNeeded(u32 mode)
+{
+    if (mode == StartMode)
+    {
+        Cnt &= ~0x80000000;
+        if (CPU == 0)
+            DSi.SetARM9GXFIFODMA(4 + Num, false);
+    }
 }
 
 void DSi_NDMA::WriteCnt(u32 val)
@@ -125,6 +139,9 @@ void DSi_NDMA::WriteCnt(u32 val)
         if (StartMode > 0x10) StartMode = 0x10;
         if (CPU == 1) StartMode |= 0x20;
 
+        if (CPU == 0)
+            DSi.SetARM9GXFIFODMA(4 + Num, StartMode == 0x0A);
+
         if ((StartMode & 0x1F) == 0x10)
             Start();
         else if (StartMode == 0x04 || StartMode == 0x24)
@@ -140,6 +157,10 @@ void DSi_NDMA::WriteCnt(u32 val)
             (StartMode >= 0x20 && StartMode <= 0x23) || StartMode == 0x25 || StartMode == 0x27 || (StartMode >= 0x2D && StartMode <= 0x2F))
             Log(LogLevel::Warn, "UNIMPLEMENTED ARM%d NDMA%d START MODE %02X, %08X->%08X LEN=%d BLK=%d CNT=%08X\n",
                    CPU?7:9, Num, StartMode, SrcAddr, DstAddr, TotalLength, BlockLength, Cnt);
+    }
+    else if (CPU == 0)
+    {
+        DSi.SetARM9GXFIFODMA(4 + Num, StartMode == 0x0A && (Cnt & 0x80000000));
     }
 }
 
@@ -280,6 +301,7 @@ void DSi_NDMA::Run9()
     {
         // no repeat
         Cnt &= ~(1<<31);
+        DSi.SetARM9GXFIFODMA(4 + Num, false);
         if (Cnt & (1<<30)) DSi.SetIRQ(0, IRQ_DSi_NDMA0 + Num);
     }
     else if (Cnt & (1<<29))
@@ -293,6 +315,7 @@ void DSi_NDMA::Run9()
         if (TotalRemCount == 0)
         {
             Cnt &= ~(1<<31);
+            DSi.SetARM9GXFIFODMA(4 + Num, false);
             if (Cnt & (1<<30)) DSi.SetIRQ(0, IRQ_DSi_NDMA0 + Num);
         }
     }

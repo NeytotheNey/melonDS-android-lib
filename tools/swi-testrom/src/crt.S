@@ -1,17 +1,4 @@
-/*
-    Startup, IRQ handler, SWI trampoline, decompression callbacks, traps and
-    the SoftReset probe of the SWI test ROM. Assembled twice, with -DARM9 and
-    -DARM7. Written from GBATEK ("DS Interrupts", "BIOS RAM Usage", "BIOS
-    Reset Functions", "ARM CP15 Tightly Coupled Memory").
-
-    All code here is ARM state (ARMv4T compatible) unless marked Thumb.
-
-    -DTWL (DSi-mode ROM): the startup first clears the memory the DSi direct
-    boot may have filled from the DSi BIOS or NAND (ITCM and DTCM on the
-    ARM9, ARM7 WRAM and shared WRAM on the ARM7), so none of it can end up in
-    a result. The ARM7 IRQ handler also handles IE2/IF2 (DSi7 IF2 check bits
-    at 0380FFC0h, GBATEK "BIOS RAM Usage").
-*/
+/* Startup, IRQ handler, SWI trampoline, callbacks, traps and SoftReset probe of the SWI test ROM, built with -DARM9 and -DARM7. */
 
 #include "layout.h"
 
@@ -150,10 +137,7 @@ dtcm_table:
 #endif
     .ltorg
 
-/* ------------------------------------------------------------------ */
-/* IRQ handler, called by the BIOS IRQ vector in IRQ mode with r0-r3,  */
-/* r12 and lr saved. Acknowledges IE&IF and ORs it into the BIOS flags */
-/* ------------------------------------------------------------------ */
+/* IRQ handler, called in IRQ mode with r0-r3, r12 and lr saved; it acknowledges IE&IF and ORs it into the BIOS flags. */
 
     .text
     .global irq_handler
@@ -484,8 +468,7 @@ tcb_get32:
     .arm
 
 #if defined(TWL)
-/* our own SHA1 block callback (GBATEK: callback(struct, src, len) at
-   context+60h): counts calls, keeps the last src/len, changes nothing */
+/* our own SHA1 block callback (GBATEK: callback(struct, src, len) at context+60h) that counts calls and keeps the last src/len */
     .global sha_cb
 sha_cb:
     push    {r3}

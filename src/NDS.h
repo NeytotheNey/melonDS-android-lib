@@ -276,6 +276,13 @@ public: // TODO: Encapsulate the rest of these members
     Timer Timers[8];
 
     u32 CPUStop;
+    u8 ARM9GXFIFODMAMask = 0;
+
+    void SetARM9GXFIFODMA(u32 bit, bool active) noexcept
+    {
+        if (active) ARM9GXFIFODMAMask |= (u8)(1u << bit);
+        else        ARM9GXFIFODMAMask &= (u8)~(1u << bit);
+    }
 
     u16 PowerControl9;
 

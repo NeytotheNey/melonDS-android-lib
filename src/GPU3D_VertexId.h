@@ -29,67 +29,6 @@ namespace melonDS
 class GPU3D;
 struct Polygon;
 
-// debug only, logging only (debug.melonade.vertexid, see DebugProperties.h): measures whether 3D
-// vertices have a stable identity between consecutive scenes, and whether the camera matrix can be
-// told apart. it only ever reads the GPU3D, runs on the emulator thread, and isn't in savestates.
-//
-// a scene runs from one polygon RAM swap to the next, not from VBlank to VBlank. the vertex key is
-// (placement hash, vertex hash, occurrence of that pair in the scene):
-// * placement hash: the raw words of the position matrix multiplies, translates and scales since the
-//   last load. it leaves out the load itself, which is the camera if the game sends it that way
-// * vertex hash: the object space position after the vertex commands resolved it, the raw UV and
-//   TexParam
-//
-// VERTEXID sec, once a second, averages per scene (sc) or per pair of consecutive scenes (pr):
-//   scenes pairs drop  scenes, compared pairs, and scenes left out after a reset or a state load
-//   vb wallms          VBlanks and milliseconds this line covers
-//   sub att            sc: vertices and polygons submitted, before culling and clipping
-//   poly               sc: polygons in CurPolygonRAM
-//   ramrej             sc: polygons rejected because the polygon or vertex RAM was full
-//   clip clipv         sc: polygons with a clipped vertex, clipped vertices
-//   ramv               sc: vertices in CurVertexRAM
-//   ovf                total vertices that didn't fit the side table, so they have no key
-//   unmap              sc: polygons without a key, as their vertices overflowed or span a swap
-//   match occ          pr: new vertices whose key is in the previous scene, and how many of those
-//                      needed an occurrence above 0
-//   occload            pr: of occ, those whose load hash differs from occurrence 0's in that scene,
-//                      so objects told apart only by order, which a culled one shifts. it shows the
-//                      exposure, not how many really got swapped. shared vertices don't count
-//   newv oldv          pr: vertices only in the new scene, and only in the previous one
-//   dup                sc: vertices whose (placement, vertex) pair already came up in the scene
-//   agree none wrong sigonly keyonly clipdiff
-//                      pr: the old signature match per polygon against the key match: same partner,
-//                      neither found one, different partners, only signature found one, only key
-//                      did, and clipdiff: agree or keyonly cases where the key partner has another
-//                      clip shape (NumVertices or ClipMask), taken out of those two, which the old
-//                      code rejected. the six add up to poly
-//   pcov pold          pr: percent of the polygons in the RAM with a key partner in the previous
-//                      scene's RAM, and that scene's polygons without one in the new scene
-//   cam dom            sc: distinct load hashes under the vertices, and the percent of the vertices
-//                      under the most common one, leaving out MTX_IDENTITY and unknown (load 0)
-//   identv             percent of the vertices whose matrix comes from MTX_IDENTITY
-//   domchg             pairs where the most common load hash changed
-//   noload             sc: vertices whose matrix comes from no load in this scene
-//   unwr               sc: vertices with an unknown matrix: from a stack slot not written since the
-//                      last reset or state load, or the matrix as it was then. included in noload
-//   loads ident        sc: MTX_LOAD_4x3/4x4 and MTX_IDENTITY commands in the position modes
-//   ordchg reorder     pairs where the order of first appearance of the placement hashes changed,
-//                      and those of them with the same set of placement hashes
-//   early late splitchg  sc: matrix loads before and after the scene's first VBlank, and the pairs
-//                      where that split changed
-//   projloadchg projmultchg  pairs where the projection hashes changed, see projload and projmult
-//   box pass fail      sc: BoxTest commands and their results
-//   plc plcnew plcgone sc: distinct placement hashes; pr: only in the new scene, only in the previous
-//   us hookus          microseconds this second in this code: scene analysis and log lines by clock,
-//                      and the per-command hooks estimated from one call in 256 (an upper bound, it
-//                      includes a clock read)
-//
-// VERTEXID scene, per scene with debug.melonade.vertexid=2, has the same fields as plain numbers for
-// that scene, plus n (scene number, shows lines over the log budget), pair (1 if compared with the
-// previous scene), domhash (low 32 bits of the most common load hash), order (low 32 bits of the
-// first appearance hash), projload and projmult (low 32 bits of the hash of the projection matrix
-// loads, and of its multiplies, translates and scales, sent in this scene, in order, so a scene
-// without any has a fixed value) and projchg (bit 0: projload changed, bit 1: projmult changed)
 class VertexIdLogger
 {
 public:
@@ -116,8 +55,7 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
 
-    // a scene can submit more than fits in the 6144 vertices of the vertex RAM, as culled polygons
-    // don't take any and a strip's polygons share them
+    // A scene can submit more than the 6144 vertex RAM holds, as culled polygons take none and strips share them.
     static constexpr u32 MaxVertices = 32768;
     // WideMelon's wide list (PolygonRAMSize in GPU3D_HalfCamera.h, which comes after this)
     static constexpr u32 MaxPolygons = 4096;

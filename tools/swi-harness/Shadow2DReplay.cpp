@@ -16,15 +16,7 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-// The GPU 2D shadow renderer's shaders, replayed on the CPU (swi-harness --shadow2d): a line for line
-// C++ copy of kShadow2DObjFS_Main and of kShadow2DFS_Main's SHADOW2D_PLANES and SHADOW2D_AFFINE paths
-// (GPU_OpenGL_shaders.h), run on what GLCompositor::UploadShadow2D would upload at the Blit (the
-// flats, the recorder's palette copy, the blocks and the sprite instances), at 1x. Each line the
-// recorder lets through gets its planes 0-2 compared word for word with what SoftRenderer drew, as
-// the check mode does on the phone. On lines with a rotated or scaled BG, the affine composite's
-// planes at each native pixel's first sub-pixel are compared with them too (they have to match at
-// any scale), and its other sub-pixels are only counted. It proves the shaders' maths and the
-// recorder's rules, not the GL driver: keep it in step with the shaders when they change.
+// CPU replay of the GPU 2D shadow shaders (swi-harness --shadow2d), compared with SoftRenderer's planes; keep in step with the shaders.
 
 #include "Shadow2DReplay.h"
 
@@ -42,8 +34,7 @@ using namespace melonDS::Shadow2D;
 namespace
 {
 
-// MemTex, as GLCompositor::UploadShadow2D fills it: by the same uploads (Shadow2DRecorder::ForEachUpload),
-// kept from frame to frame like the texture, and what a full upload would hold now, to compare
+// MemTex as GLCompositor::UploadShadow2D fills it, kept between frames like the texture, plus what a full upload would hold now.
 std::vector<u32> Mem, MemFull;
 u32 MemGeneration = 0;
 
@@ -73,8 +64,7 @@ u32 ColorWord(u32 color, u32 flag)
     return r | (g << 8) | (b << 16) | flag;
 }
 
-// kShadow2DObjFS_Main for the pixel at native X nx of the instance's line ObjTex row: false if discarded.
-// out is what goes into R, or for an OBJ window sprite into G (1)
+// kShadow2DObjFS_Main for the pixel at native X nx of the instance's ObjTex row; false if discarded.
 bool ObjPixel(const Instance& inst, int nx, int row, u32& out)
 {
     int width = (int)inst.Width;
@@ -515,9 +505,7 @@ void StackInsert(u32& t0, u32& t1, u32& t2, u32 v, int at)
         t2 = v;
 }
 
-// a line's constants as the affine composite has them: its run's (the uniforms GLCompositor::RunShadow2D
-// sets from the run's first line, Shadow2D::PackAffineLine), with the reference points moved on by
-// lines B and D, as the shader does
+// A line's constants as the affine composite has them: its run's, with reference points moved on by lines B and D.
 struct AffineLine
 {
     u32 Flags, DispCnt, BGCnt23, Blend, EVY;
@@ -545,8 +533,7 @@ AffineLine ReadAffineLine(const u32* c, int lines)
     return l;
 }
 
-// the affine composite's planes for the sub-pixel (subX, subY) of native pixel nx at this scale, from
-// the planes pass's stack texel (stack[0-3])
+// The affine composite's planes for sub-pixel (subX, subY) of native pixel nx at this scale, from the planes pass's stack texel.
 void AffinePlanes(const AffineLine& l, const u32* stack, int nx, int subX, int subY, int scale, u32* p)
 {
     u32 t0 = stack[0], t1 = stack[1], t2 = stack[2];
@@ -588,8 +575,7 @@ void Shadow2DReplay::Frame(const GPU& gpu, int backbuf, void* user)
     Shadow2DReplay& replay = *(Shadow2DReplay*)user;
     Shadow2DRecorder& rec = *gpu.Shadow2D;
 
-    // MemTex as the compositor keeps it up to date (it uploads every frame that draws a line, as
-    // this does every frame), then the same uploads into a full copy, which it has to match
+    // MemTex as the compositor keeps it up to date, then the same uploads into a full copy, which it has to match.
     bool full = MemGeneration != rec.Generation;
     if (full)
         Mem.assign(MemRows * 256, 0);
@@ -614,9 +600,7 @@ void Shadow2DReplay::Frame(const GPU& gpu, int backbuf, void* user)
             fprintf(replay.Log, "REPLAY stale MemTex word row=%zu x=%zu has=%08X should=%08X\n", i / 256, i % 256, Mem[i], MemFull[i]);
     }
 
-    // the OBJ pass at 1x: per ObjTex row (unit * 192 + line) and native X 0..255, the lowest
-    // (priority, OAM index) of the opaque pixels, as the depth test keeps it, in R. the OBJ window
-    // sprites come after the sprites in the instance buffer and draw G in rows 384 on
+    // The OBJ pass at 1x: the lowest (priority, OAM index) opaque pixel per ObjTex row and native X in R; OBJ window sprites draw G.
     static u32 objTex[ObjRows][256][2];
     static u32 objDepth[ObjRows][256];
     memset(objTex, 0, sizeof(objTex));
@@ -649,9 +633,7 @@ void Shadow2DReplay::Frame(const GPU& gpu, int backbuf, void* user)
     for (int screen = 0; screen < 2; screen++)
     {
         const u32* fb = gpu.Framebuffer[backbuf][screen].get();
-        // the affine composite's runs, as GLCompositor::BuildShadow2DQuads makes them: by the lines'
-        // constants (Shadow2D::AffineRunContinues), or past 8 runs by the lines alone, the shader
-        // reading each line's own constants (per line)
+        // The affine composite's runs as BuildShadow2DQuads makes them: by constants, or past 8 runs by lines alone.
         auto lineConstants = [&](int line, u32* c)
         {
             const u32* b = &fb[GPU2D::AccelShadowStateStart + line * GPU2D::ShadowStateWords];
@@ -725,8 +707,7 @@ void Shadow2DReplay::Frame(const GPU& gpu, int backbuf, void* user)
             replay.AffineLines += affineMask != 0u;
             replay.ExtLines += (rotMask & ~affineMask) != 0u;
             replay.HiresLines += hiresMask != 0u;
-            // the line's own constants, which the planes pass reads from the block; and its run's,
-            // which the affine composite gets
+            // The line's own constants, which the planes pass reads from the block, and its run's, which the affine composite gets.
             u32 constants[AffineWords];
             PackAffineLine(s, flags | F_Drawn | ((hiresMask >> 2) << F_HiresShift), constants);
             AffineLine affine = ReadAffineLine(constants, 0);
@@ -782,8 +763,7 @@ void Shadow2DReplay::Frame(const GPU& gpu, int backbuf, void* user)
                     objWinLine |= objWin;
                 }
 
-                // the planes pass's two stacks: DrawPixel_Accel's, and the one without the BGs
-                // sampled at sub-pixels with where they come in it (3 for nowhere)
+                // The planes pass's two stacks: DrawPixel_Accel's, and the one without the sub-pixel-sampled BGs.
                 u32 top = 0u, second = 0u, third = 0u;
                 int found = 0;
                 u32 na[3] = {0u, 0u, 0u};
@@ -840,8 +820,7 @@ void Shadow2DReplay::Frame(const GPU& gpu, int backbuf, void* user)
                 u32 backdrop = ColorWord((s[W_EVYBackdrop] >> 16) & 0xFFFFu, 0x20000000u);
                 push(backdrop);
                 pushNA(backdrop);
-                // plane 2 as the pass starts is 0, except unit B's without EngineBNoHold (unit A's
-                // leftover), whose lines that could read it the recorder keeps on the CPU
+                // Plane 2 starts at 0, except for unit B without EngineBNoHold, whose lines that could read it stay on the CPU.
                 push(0u);
                 pushNA(0u);
 
@@ -862,8 +841,7 @@ void Shadow2DReplay::Frame(const GPU& gpu, int backbuf, void* user)
                 if (!hiresMask)
                     continue;
 
-                // the affine composite from this texel of StackTex: at the native pixel's first
-                // sub-pixel it has to give the planes just written, at any scale
+                // The affine composite from this StackTex texel must give the planes just written at the first sub-pixel.
                 const u32 stack[4] = {na[0], na[1], na[2], win | ((u32)at[0] << 8) | ((u32)at[1] << 10)};
                 u32 q[3];
                 AffinePlanes(affineRun, stack, nx, 0, 0, replay.SubScale, q);

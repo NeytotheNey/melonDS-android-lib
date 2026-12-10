@@ -271,8 +271,7 @@ private:
     double OutputSampleRate;
     // the skew the blip buffers currently use. only touched by the emulator thread
     double OutputSkew = 1.0;
-    // the skew asked for by SetOutputSkew(), which may be called from the audio thread.
-    // it is applied by BufferAudio(), between two blip frames
+    // The skew asked for by SetOutputSkew() (callable from the audio thread), applied by BufferAudio() between blip frames.
     std::atomic<double> RequestedOutputSkew {1.0};
     melonDS::NDS& NDS;
 

@@ -26,10 +26,7 @@
 namespace melonDS
 {
 
-// the 512 byte texture VRAM chunks a frame changed (RenderFrame's textureDirty), as a count of the
-// changed chunks below each one, so whether a range changed is one subtraction. built once a frame
-// and shared by GLRenderer::InvalidateOpaqueTex (GPU::GLNoDiscard bit 1) and GLTexHeap::Invalidate.
-// the palette one (texPalDirty, TexPalMem's 96 KB) is for GLTexHeap::InvalidatePalette
+// Count of changed 512-byte texture VRAM chunks below each chunk, so a range check is one subtraction.
 template <u32 Chunks>
 struct DirtyPrefix
 {
@@ -50,23 +47,14 @@ using TexDirtyPrefix = DirtyPrefix<512*1024 / 512>;
 // one chunk is 256 palette entries, one TexPalLinear row
 using TexPalDirtyPrefix = DirtyPrefix<96*1024 / 512>;
 
-// GPU::GLTexCache (experiment T2, docs/plan-t2-texcache.md): the CPU side of the OpenGL renderer's
-// decoded texel heap. a texture (TexParam's address, size, format and color 0 bit, plus the palette
-// base) is decoded once into texel records, the integers the render shader's texture fetches feed
-// their float tails (palette coordinates, alpha, a kind tag; GPU3D_OpenGL_shaders.h,
-// TextureLookup_Cached), and kept in a power-of-two block of one 1024 texel wide RGBA8UI texture
-// until texture VRAM under it changes. palette RAM isn't in the records, so palette animation
-// costs nothing here. no GL calls: the records go out through an UploadSink. emulator thread only
 class GLTexHeap
 {
 public:
-    // where decoded records go: x, y, w, h is a rectangle of the heap texture, data w x h records of
-    // 4 bytes (R, G, B, A)
+    // Where decoded records go: a rectangle x, y, w, h of the heap texture, w x h 4-byte records.
     struct UploadSink
     {
         virtual void Upload(u32 x, u32 y, u32 w, u32 h, const u8* data) = 0;
-        // GPU::GLTexCache 128 (T2 step 4a): the same rectangle of the color plane, w x h palette words
-        // (RGB5_A1, as TexPalConvBuffer has them, A set to the texel's 0/1 alpha)
+        // The same rectangle of the color plane, as w x h RGB5_A1 palette words.
         virtual void UploadColor(u32 x, u32 y, u32 w, u32 h, const u16* data) = 0;
     };
 
@@ -95,33 +83,19 @@ public:
         PlaneBudget,   // its palette changed and this frame's budget is spent: records only for now
     };
 
-    // mode: GPU::GLTexCache's value (2 check, 4 tiny, 8 no budget or volatile rule, 128 the color
-    // plane); rows: how many 1024 texel rows the heap texture has (a power of two); palette: palette
-    // RAM as TexPalLinear holds it (GLRenderer::TexPalConvBuffer, entry p at p), which the color plane
-    // is resolved from (128 only). drops everything
+    // mode is GPU::GLTexCache's value; rows is the heap's 1024-texel row count; drops everything.
     void Configure(int mode, u32 rows, const u16* palette);
     void Clear();
     // at the start of every frame AssignTexCache runs
     void BeginFrame();
-    // the texture of a polygon. offset is its block, for fPolygonAttr.y, when the result is one of
-    // the served ones, and plane what its color plane is then (PlaneNone otherwise). vram is
-    // gpu.VRAMFlat_Texture after this frame's MakeVRAMFlat_TextureCoherent; the palette is this
-    // frame's (RenderFrame converted the changed rows before this runs)
+    // Returns the polygon texture's block offset (for fPolygonAttr.y) when served, and its color plane.
     Result Use(const u8* vram, u32 texparam, u32 texpal, UploadSink& sink, u32& offset, Plane& plane);
-    // texture VRAM changed in these chunks this frame: what was decoded from them is checked again
-    // at its next use
+    // Texture VRAM changed in these chunks; what was decoded from them is checked at its next use.
     void Invalidate(const TexDirtyPrefix& dirty);
-    // GPU::GLTexCache 128 (T2 step 4b): palette RAM changed in these chunks this frame (texPalDirty,
-    // the rows TexPalConvBuffer was just converted again in): the color planes resolved from them
-    // get their palette words hashed again at their next use
+    // Palette RAM changed in these chunks; affected color planes rehash their palette words at next use.
     void InvalidatePalette(const TexPalDirtyPrefix& dirty);
 
-    // GPU::GLTexCache 128 (T2 step 4a): whether a format's entries get a color plane next to their
-    // records, the palette word of each texel (I2, I4, I8: kind 0; A3I5, A5I3: kind 1, whose alpha
-    // still comes from the record). 4x4 and direct are records only. step 4b keeps each plane in
-    // step with palette RAM: the words it was resolved from are hashed again after a palette write
-    // under them, and the plane alone is resolved again when they changed; a polygon whose plane
-    // isn't current (palette-volatile, budget) reads its records, which TexPalLinear keeps exact
+    // Whether a format gets a color plane (I2, I4, I8, A3I5, A5I3); 4x4 and direct are records only.
     bool ColorPlane() const { return (Mode & 128) != 0; }
     static bool ColorFormat(u32 format) { return format == 1 || format == 2 || format == 3 || format == 4 || format == 6; }
 
@@ -130,16 +104,13 @@ public:
     // the entries in a palette-volatile spell now (debug stats)
     int NumPalVolatile() const;
 
-    // counted whatever the stats switch, read and cleared by the debug stats (GLTexCacheStats).
-    // Timing: the ns ones are measured (debug builds, while the stats run)
+    // Counted always; the ns timings are only measured in debug builds while stats run.
     struct Counters
     {
         u64 Texels = 0, Uploads = 0, UploadBytes = 0, HashBytes = 0;
         u64 Evictions = 0, Volatiles = 0, Removed = 0;
         s64 DecodeNs = 0, UploadNs = 0, HashNs = 0;
-        // GPU::GLTexCache 128 (4b): palette rehashes after a palette change (and how many found the
-        // words unchanged), color plane re-resolves (records kept) and their texels, entries that
-        // went palette-volatile
+        // Palette rehashes, color plane re-resolves and palette-volatile entries.
         u64 PalRehashes = 0, PalKept = 0, Resolves = 0, ResolveTexels = 0, PalVolatiles = 0;
     };
     Counters Sec;
@@ -170,8 +141,7 @@ private:
         u32 LastUsed;
         u32 VolatileUntil;
         u64 SrcHash;
-        // the bytes the decode reads, first to last (inclusive): the texels, and for 4x4 the slot 1
-        // index data its blocks' palette words come from (Lo1 > Hi1 for none), and their chunks
+        // Bytes the decode reads, first to last inclusive (Lo1 > Hi1 for none): texels and 4x4 slot 1 indices.
         u32 Lo0, Hi0, Lo1, Hi1;
         u16 First0, Last0, First1, Last1;
         u16 Slot;    // its Index slot
@@ -179,11 +149,7 @@ private:
         u8 State;
         u8 History;  // the last 8 frames it was used in, bit set where its bytes had changed
         bool HasBlock;
-        // GPU::GLTexCache 128 (T2 step 4b), color formats only. PlaneValid: its block's color plane
-        // was resolved from the palette words PalHash hashes, entries PalLo to PalHi (the lowest and
-        // highest its records point at), in palette chunks PalFirst to PalLast. PalStale: palette RAM
-        // changed in those chunks since, hash again at the next use. PalHistory: as History, for
-        // palette changes that did change its words. PalVolatile: records only until PalVolatileUntil
+        // Color plane state: valid, stale after a palette change, or volatile (records only until PalVolatileUntil).
         bool PlaneValid, PalStale, PalVolatile;
         u8 PalHistory;
         u16 PalLo, PalHi;
@@ -198,15 +164,13 @@ private:
     std::vector<Entry> Entries;
     s16 Index[IndexSlots];
 
-    // the buddy allocator: power-of-two blocks from 64 texels to 1M, aligned to their size. Free[k]
-    // has a bit per block of order k, set when that block is free
+    // Buddy allocator: power-of-two blocks from 64 texels to 1M; Free[k] has a bit per free block of order k.
     static constexpr u32 MinOrder = 6, MaxOrder = 20;
     std::vector<u64> Free[MaxOrder + 1];
     u32 FreeCount[MaxOrder + 1] {};
     u32 TopOrder = 0;
     u32 Used = 0;
-    // the smallest order that couldn't be allocated this frame even after evicting everything that
-    // wasn't used in it (MaxOrder + 1 for none), so later polygons don't try again
+    // Smallest order that failed to allocate this frame even after eviction, so later polygons skip it.
     u32 FullOrder = MaxOrder + 1;
 
     int Mode = 0;
@@ -228,6 +192,35 @@ private:
     u64 HashPalette(const Entry& e);
     void Decode(const u8* vram, Entry& e, UploadSink& sink, bool records, bool color);
     Plane UsePlane(const u8* vram, Entry& e, UploadSink& sink, bool limits);
+};
+
+class GLTexHashes
+{
+public:
+    // Hash of a polygon's texture, from the flat texture and palette VRAM (512 KB and 128 KB).
+    u32 Hash(const u8* texVram, const u8* palVram, u32 texparam, u32 texpal);
+    // Texture or palette VRAM changed in these chunks; what was hashed from them is rehashed at next use.
+    void Invalidate(const TexDirtyPrefix* tex, const TexPalDirtyPrefix* pal);
+    void Clear();
+
+    // the table's room: past it everything is dropped and hashed again, which a frame needs more distinct textures than this for
+    static constexpr int MaxEntries = 2048;
+
+private:
+    static constexpr int IndexSlots = 4096;
+    struct Entry
+    {
+        u64 Key;
+        u32 Hash;
+        // 512-byte chunks hashed, first to last inclusive: texels, 4x4 slot 1 indices, palette.
+        u16 First0, Last0, First1, Last1, PalFirst, PalLast;
+        bool Stale;
+    };
+    std::vector<Entry> Entries;
+    std::vector<s16> Index;
+
+    static u32 HashSlot(u64 key) { return (u32)((key * 0x9E3779B97F4A7C15ull) >> 52); } // IndexSlots = 4096
+    static void Compute(const u8* texVram, const u8* palVram, u32 texparam, u32 texpal, Entry& e);
 };
 
 }

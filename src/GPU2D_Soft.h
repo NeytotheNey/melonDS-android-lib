@@ -35,9 +35,12 @@ public:
 
     void RunJob(const LineJob& job, u32 engines = EngineA | EngineB) override;
     void VBlankEnd(Unit* unitA, Unit* unitB) override;
+    void DropWeatherSprites() override { WeatherOBJDrawn = false; }
 private:
     void DrawScanline(u32 line, const UnitState* unit);
     void DrawSprites(u32 line, const UnitState* unit);
+    // the sprites in OAM slots first-last into OBJLine[OBJTarget]; returns how many were drawn
+    u32 DrawOAMSprites(u32 line, u32 first, u32 last);
 
     // the current Unit's memory (flat VRAM copies), found from CurUnit->Num
     u16* GetBGExtPal(u32 slot, u32 pal) const;
@@ -55,8 +58,13 @@ private:
 
     alignas(8) u8 WindowMask[256];
 
-    alignas(8) u32 OBJLine[2][256];
-    alignas(8) u8 OBJWindow[2][256];
+    // per Unit, and [2] the weather layer's sprites (DrawSprites, GPU::SetWideWeather)
+    alignas(8) u32 OBJLine[3][256];
+    alignas(8) u8 OBJWindow[3][256];
+    // the OBJLine and OBJWindow the sprite pass draws into
+    u32 OBJTarget = 0;
+    // whether unit A's last sprite pass drew the weather sprites into OBJLine[2]
+    bool WeatherOBJDrawn = false;
 
     u32 NumSprites[2];
 
@@ -156,6 +164,9 @@ private:
 
     void DoCapture(u32 line, u32 width);
     void DrawWingPlanes(const u32* line, u32* wing) const;
+    void DrawWeatherLayer(u32* dst) const;
+    u16 TextBGPixel(u32 line, u32 bgnum, u32 x) const;
+    u32 WideFieldBits(u32 line) const;
     void FillScreensOff(u32* dst);
 };
 

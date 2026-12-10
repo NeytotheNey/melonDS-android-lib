@@ -27,8 +27,7 @@ namespace melonDS { class ARM; }
 namespace melonDS::SWILog
 {
 
-// opens swi.jsonl and outputs.bin in outdir. maxblob caps the output bytes
-// saved per call (0 = save none)
+// Opens swi.jsonl and outputs.bin in outdir; maxblob caps the output bytes saved per call (0 = none).
 bool Open(const std::string& outdir, u32 maxblob, u64 maxblobtotal);
 
 // writes the SWIs that never returned and closes the files

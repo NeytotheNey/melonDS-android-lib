@@ -188,9 +188,7 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
 
     // CaptureLatch is set for line 0 by Unit::PreDrawScanline
 
-    // the 3D line is fetched when the job is built (GPU::Snapshot2DScanline), or just before a held
-    // display capture line is drawn (GPU::Flush2DDeferred), as the GL renderers read it back from a
-    // GL buffer. lines that don't fetch one keep the last one, as before
+    // The 3D line is fetched at job build or before a held capture line, as GL renderers read it back.
     if (CurUnit->Num == 0 && CurJob->Line3D)
         _3DLine = CurJob->Line3D;
 
@@ -307,11 +305,7 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
 
         if (CurJob->HiresCapture)
         {
-            // hi-res display capture: bit 7 = a VRAM display line the GL compositor may show from
-            // its hi-res copy of the bank in bits 5-6 (see GLCompositor::PrepareHiresDisplay). only
-            // when the bank is in LCDC mode and no VCount write moved the line, so the line shows
-            // bank row Line. MasterBrightness is masked again first: a savestate loads it unmasked,
-            // and older ones may have these bits set
+            // Bit 7 marks a hi-res display capture line from the bank in bits 5-6; MasterBrightness is re-masked first.
             dst[256*3] &= ~0x3FE0;
             u32 vrambank = (CurUnit->DispCnt >> 18) & 0x3;
             if (dispmode == 2 && (CurJob->VRAMMap_LCDC & (1<<vrambank)) && CurJob->VCount == CurJob->Line)
@@ -320,15 +314,6 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
 
         if (CurJob->WideView)
         {
-            // wide 3D view: bit 18 = this line shows unit A's 3D layer in the wings, composited from
-            // the line's wing planes (see DrawWingPlanes), bit 21 = white wings, for a white line
-            // (screen off or forced blank), bit 22 = unit A shows 3D on BG0 on this line, whatever
-            // the windows do with it (the wing hold reads it to tell which half unit A is in). a
-            // line whose wings a window hid has black wings, and a held line takes the copied wings
-            // as drawn. the master brightness register doesn't use bits 5-13: 5-7 are the hi-res
-            // capture flag above, 8-12 are kept clear (free since the wings' fade moved to the wing
-            // planes), and the GL compositor flags held wing lines with bit 13 in its own copy (see
-            // GLCompositor::PrepareWingHold). bits 19-20 are free too
             dst[256*3] &= ~0x1F00;
 
             if ((dispmode == 0) || ((dispmode == 1) &&
@@ -341,16 +326,21 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
             {
                 dst[256*3] |= (1 << 22);
 
-                // with windows on, the wings follow BG0 at the edge columns (the mask built by
-                // DrawScanline_BGOBJ for this line, with WINOUT and the OBJ window in it), so a
-                // window letterbox blacks them out with the middle. the control word has one
-                // wings bit, so both show 3D if either edge does
+                // With windows on, the wings follow BG0 at the edge columns; one wings bit covers both edges.
                 if (!(CurUnit->DispCnt & 0xE000) || ((WindowMask[0] | WindowMask[255]) & 0x01))
                 {
                     dst[256*3] |= (1 << 18);
                     DrawWingPlanes(dst, &CurJob->Framebuffer[0][AccelWingPlanesStart + CurJob->Line * WingPlanesWords]);
+                    if (CurJob->WideWeather)
+                        DrawWeatherLayer(&CurJob->Framebuffer[0][AccelWeatherStart + CurJob->Line * 256]);
                 }
             }
+
+            // the field edge carry: bits 19 and 20, the sides whose wing repeats the line's edge columns
+            if (CurJob->WideField == 2)
+                dst[256*3] |= 3u << 19;
+            else if (CurJob->WideField == 1)
+                dst[256*3] |= WideFieldBits(line);
         }
 
         if (!CurJob->ScreensEnabled)
@@ -404,18 +394,6 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
         FillScreensOff(dst);
 }
 
-// WideMelon: the planes of the wings' pixels on a line with 3D wings (control word bit 18), from
-// the line as drawn into the framebuffer (line), for the GL compositor to composite with the 3D
-// at the wing's X like a middle pixel. the wings have no 2D layers, so a wing can carry on its
-// edge column (0 for the left one, 255 for the right) when the 3D is on top there with nothing
-// but the backdrop under it: it gets that column's planes, so it's composited as the edge pixel
-// would be with the wing's 3D pixel (blend or fade, and the backdrop where the 3D is transparent,
-// with the edge's window effects). the compositor still checks the 3D at the edge, which this
-// can't see: where that isn't transparent, the wing's transparent 3D doesn't fall through to the
-// backdrop (see WingPixel). on lines where a 2D layer is over or under the 3D at the edge, the
-// wing keeps the old look (WingRaw3D): the 3D as it is, transparent or not, with its BLDCNT fade
-// (BG0 as 1st target, whatever the windows do). both wings get the 3D whichever edge shows BG0,
-// as the control word's one wings bit says
 void SoftRenderer::DrawWingPlanes(const u32* line, u32* wing) const
 {
     u32 effect = (CurUnit->BlendCnt & 0x0001) ? ((CurUnit->BlendCnt >> 6) & 0x3) : 0;
@@ -444,16 +422,137 @@ void SoftRenderer::DrawWingPlanes(const u32* line, u32* wing) const
     }
 }
 
-// POWCNT1 bit 0 clear: the screens show black, whatever the units output. display capture
-// is done by then, so it still sees the units' output
+// Text BG [bgnum]'s own color at column [x] with bit 15 set, or 0 where transparent.
+u16 SoftRenderer::TextBGPixel(u32 line, u32 bgnum, u32 x) const
+{
+    u16 bgcnt = CurUnit->BGCnt[bgnum];
+    u32 xpos = CurUnit->BGXPos[bgnum] + x;
+    if ((bgcnt & 0x0040) && CurUnit->BGMosaicSize[0] > 0)
+        xpos -= MosaicTable[CurUnit->BGMosaicSize[0]][x];
+    u32 yoff = CurUnit->BGYPos[bgnum] + ((bgcnt & 0x0040) ? CurUnit->BGMosaicLine : line);
+
+    u8* bgvram;
+    u32 bgvrammask;
+    GetBGVRAM(bgvram, bgvrammask);
+    u32 tilesetaddr = ((bgcnt & 0x003C) << 12);
+    u32 tilemapaddr = ((bgcnt & 0x1F00) << 3);
+    const u16* pal = (const u16*)&CurPalette[CurUnit->Num ? 0x400 : 0];
+    if (!CurUnit->Num)
+    {
+        tilesetaddr += (CurUnit->DispCnt & 0x07000000) >> 8;
+        tilemapaddr += (CurUnit->DispCnt & 0x38000000) >> 11;
+    }
+    if (bgcnt & 0x8000)
+    {
+        tilemapaddr += (yoff & 0x1F8) << 3;
+        if (bgcnt & 0x4000)
+            tilemapaddr += (yoff & 0x100) << 3;
+    }
+    else
+        tilemapaddr += (yoff & 0xF8) << 3;
+
+    u32 widexmask = (bgcnt & 0x4000) ? 0x100 : 0;
+    u16 tile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
+    u32 tx = (tile & 0x0400) ? (7 - (xpos & 7)) : (xpos & 7);
+    u32 ty = (tile & 0x0800) ? (7 - (yoff & 7)) : (yoff & 7);
+
+    u16 color;
+    if (bgcnt & 0x0080)
+    {
+        u8 index = bgvram[(tilesetaddr + ((tile & 0x03FF) << 6) + (ty << 3) + tx) & bgvrammask];
+        if (!index)
+            return 0;
+        if (CurUnit->DispCnt & 0x40000000)
+        {
+            u32 slot = ((bgnum < 2) && (bgcnt & 0x2000)) ? (2 + bgnum) : bgnum;
+            color = GetBGExtPal(slot, tile >> 12)[index];
+        }
+        else
+            color = pal[index];
+    }
+    else
+    {
+        u8 pair = bgvram[(tilesetaddr + ((tile & 0x03FF) << 5) + (ty << 2) + (tx >> 1)) & bgvrammask];
+        u8 index = (tx & 1) ? (pair >> 4) : (pair & 0x0F);
+        if (!index)
+            return 0;
+        color = pal[((tile & 0xF000) >> 8) + index];
+    }
+    return 0x8000 | (color & 0x7FFF);
+}
+
+// Weather row from OBJLine[2]: opaque sprites in the weather OAM slots, drawn opaque with no X mosaic.
+void SoftRenderer::DrawWeatherLayer(u32* dst) const
+{
+    if (!WeatherOBJDrawn || !(CurUnit->LayerEnable & 0x10))
+    {
+        memset(dst, 0, 256*4);
+        return;
+    }
+
+    const u32* objLine = OBJLine[2];
+    const u16* pal = (const u16*)&CurPalette[0x200];
+    const u16* extpal = (CurUnit->DispCnt & 0x80000000) ? GetOBJExtPal() : nullptr;
+    const u32 bg0Prio = CurUnit->BGCnt[0] & 0x3;
+    for (int i = 0; i < 256; i++)
+    {
+        u32 pixel = objLine[i];
+        if (!(pixel & 0x40000) || ((pixel >> 16) & 0x3) > bg0Prio || !(WindowMask[i] & 0x10))
+        {
+            dst[i] = 0;
+            continue;
+        }
+
+        u16 color;
+        if (pixel & 0x8000)
+            color = pixel & 0x7FFF;
+        else if ((pixel & 0x1000) || !extpal)
+            color = pal[pixel & 0xFF];
+        else
+            color = extpal[pixel & 0xFFF];
+
+        u32 r = (color & 0x001F) << 1;
+        u32 g = ((color & 0x03E0) >> 4) | ((color & 0x8000) >> 15);
+        u32 b = (color & 0x7C00) >> 9;
+        dst[i] = r | (g << 8) | (b << 16) | 0x01000000;
+    }
+}
+
+// Field edge carry bits 19/20 from the line's own registers, after PokeDaisy's blackL/blackR rule (GPL-3.0).
+u32 SoftRenderer::WideFieldBits(u32 line) const
+{
+    if (CurUnit->Num != 0 || !CurUnit->Enabled || CurUnit->ForcedBlank || ((CurUnit->DispCnt >> 16) & 0x3) != 1)
+        return 0;
+
+    u32 mode = CurUnit->DispCnt & 0x7;
+    u32 basePrio = CurUnit->BGCnt[0] & 0x3;
+    bool fog = ((CurUnit->BlendCnt >> 6) & 0x3) == 1 && (CurUnit->BlendCnt & 0x100);
+    u32 bits = 0;
+    for (u32 bg = 1; bg <= 3; bg++)
+    {
+        // the text BGs of each mode, as DrawScanlineBGMode draws them
+        bool text = bg == 1 ? mode != 6 : bg == 2 ? (mode == 0 || mode == 1 || mode == 3) : mode == 0;
+        if (!text || !(CurUnit->LayerEnable & (1 << bg)) || (CurUnit->BGCnt[bg] & 0x3) >= basePrio)
+            continue;
+        if (fog && (CurUnit->BlendCnt & (1 << bg)))
+            continue;
+        u16 left = (WindowMask[0] & (1 << bg)) ? TextBGPixel(line, bg, 0) : 0;
+        u16 right = (WindowMask[255] & (1 << bg)) ? TextBGPixel(line, bg, 255) : 0;
+        bool across = left && right;
+        if (left && (across || !(left & 0x7FFF)))
+            bits |= 1u << 19;
+        if (right && (across || !(right & 0x7FFF)))
+            bits |= 1u << 20;
+    }
+    return bits;
+}
+
+// POWCNT1 bit 0 clear: screens show black; display capture is done by then.
 void SoftRenderer::FillScreensOff(u32* dst)
 {
     if (CurJob->Accelerated)
     {
-        // the compositor shader composites the line as usual, then applies the control word's
-        // master brightness: regular display with brightness down by 16 ((x*16+0xF)>>4 == x)
-        // yields black for every 6-bit value, so no extra shader bit is needed. the wings bits
-        // are cleared, so a wide view's wings go black too
+        // Brightness down by 16 gives black for every 6-bit value, so the compositor needs no extra bit.
         dst[256*3] = 0x00018010;
     }
     else
@@ -468,11 +567,7 @@ void SoftRenderer::VBlankEnd(Unit* unitA, Unit* unitB)
 #ifdef OGLRENDERER_ENABLED
     if (Renderer3D& renderer3d = GPU.GPU3D.GetCurrentRenderer(); renderer3d.Accelerated)
     {
-        // read back already, right after the render at line 215 (GPU::BlitAfterReadback), into a
-        // buffer of its own, and nothing has drawn into the 3D frame since: it becomes the one
-        // GetLine maps. dropped whether this frame captures or not, so it's never used past the
-        // line 0 it was made for, and one that isn't used here leaves GetLine's buffer as it was,
-        // for a capture armed later in this line
+        // The 3D frame read back at line 215 becomes GetLine's buffer; dropped after line 0 so it never goes stale.
         bool captures3D = (unitA->CaptureCnt & (1<<31)) && (((unitA->CaptureCnt >> 29) & 0x3) != 1);
         bool earlyReadback = renderer3d.TakeEarlyCaptureFrame(captures3D);
         if (GPU.CapReads && earlyReadback)
@@ -482,8 +577,7 @@ void SoftRenderer::VBlankEnd(Unit* unitA, Unit* unitB)
         {
             renderer3d.PrepareCaptureFrame();
 
-            // the lines this arms are held until line 192 (see GPU::Begin2DJob), so submit the
-            // readback now instead of leaving it to the map there
+            // Held lines wait for line 192, so submit the readback now.
             if (GPU.DeferCapture2D && GPU.EarlyFlushCapture)
                 renderer3d.FlushCommands();
         }
@@ -497,8 +591,7 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
     u32 dstvram = (captureCnt >> 16) & 0x3;
     u32 capmode = (captureCnt >> 29) & 0x3;
 
-    // hi-res display capture: what this line captures from, for the GL compositor to redo it at
-    // the 3D scale (see GPU::HiresCapture). the native capture below is unchanged
+    // Hi-res capture source for the GL compositor, which redoes it at 3D scale; native capture is unchanged.
     HiresCaptureRecord* record = nullptr;
     HiresCaptureRecord::Line* recordLine = nullptr;
     if (CurJob->HiresCapture)
@@ -550,11 +643,12 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
 
             for (int i = 0; i < 256; i++)
             {
+                u32 val3 = BGOBJLine[512 + i];
+                u32 compmode = (val3 >> 24) & 0xF;
+                if (compmode > 4) continue;
+
                 u32 val1 = BGOBJLine[i];
                 u32 val2 = BGOBJLine[256+i];
-                u32 val3 = BGOBJLine[512+i];
-
-                u32 compmode = (val3 >> 24) & 0xF;
 
                 if (compmode == 4)
                 {
@@ -581,7 +675,7 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
                     else
                         val1 = val2;
                 }
-                else if (compmode <= 3)
+                else
                 {
                     // 3D on top, normal/fade
 
@@ -640,38 +734,76 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
         recordLine->SrcBRow = srcBaddr >> 8;
         if (srcB)
         {
-            for (u32 i = 0; i < 256; i++)
-                record->SrcB[line][i] = srcB[(srcBaddr + i) & 0xFFFF];
+            if (srcBaddr + 256 <= 0x10000)
+                memcpy(record->SrcB[line], &srcB[srcBaddr], 256 * sizeof(u16));
+            else
+            {
+                for (u32 i = 0; i < 256; i++)
+                    record->SrcB[line][i] = srcB[(srcBaddr + i) & 0xFFFF];
+            }
         }
     }
 
     static_assert(VRAMDirtyGranularity == 512);
     GPU.VRAMDirty[dstvram][(dstaddr * 2) / VRAMDirtyGranularity] = true;
 
+    const bool nowrap = (dstaddr + width <= 0x10000) && (!srcB || srcBaddr + width <= 0x10000);
+
     switch ((captureCnt >> 29) & 0x3)
     {
     case 0: // source A
         {
-            for (u32 i = 0; i < width; i++)
+            if (nowrap)
             {
-                u32 val = srcA[i];
+                for (u32 i = 0; i < width; i++)
+                {
+                    u32 val = srcA[i];
 
-                // TODO: check what happens when alpha=0
+                    // TODO: check what happens when alpha=0
 
-                u32 r = (val >> 1) & 0x1F;
-                u32 g = (val >> 9) & 0x1F;
-                u32 b = (val >> 17) & 0x1F;
-                u32 a = ((val >> 24) != 0) ? 0x8000 : 0;
+                    u32 r = (val >> 1) & 0x1F;
+                    u32 g = (val >> 9) & 0x1F;
+                    u32 b = (val >> 17) & 0x1F;
+                    u32 a = (val >> 24) ? 0x8000u : 0u;
 
-                dst[dstaddr] = r | (g << 5) | (b << 10) | a;
-                dstaddr = (dstaddr + 1) & 0xFFFF;
+                    dst[dstaddr + i] = r | (g << 5) | (b << 10) | a;
+                }
+            }
+            else
+            {
+                for (u32 i = 0; i < width; i++)
+                {
+                    u32 val = srcA[i];
+
+                    // TODO: check what happens when alpha=0
+
+                    u32 r = (val >> 1) & 0x1F;
+                    u32 g = (val >> 9) & 0x1F;
+                    u32 b = (val >> 17) & 0x1F;
+                    u32 a = ((val >> 24) != 0) ? 0x8000 : 0;
+
+                    dst[dstaddr] = r | (g << 5) | (b << 10) | a;
+                    dstaddr = (dstaddr + 1) & 0xFFFF;
+                }
             }
         }
         break;
 
     case 1: // source B
         {
-            if (srcB)
+            if (nowrap)
+            {
+                if (srcB)
+                {
+                    if (dst + dstaddr != srcB + srcBaddr)
+                        memmove(&dst[dstaddr], &srcB[srcBaddr], width * sizeof(u16));
+                }
+                else
+                {
+                    memset(&dst[dstaddr], 0, width * sizeof(u16));
+                }
+            }
+            else if (srcB)
             {
                 for (u32 i = 0; i < width; i++)
                 {
@@ -701,7 +833,35 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
             if (eva > 16) eva = 16;
             if (evb > 16) evb = 16;
 
-            if (srcB)
+            if (srcB && nowrap)
+            {
+                for (u32 i = 0; i < width; i++)
+                {
+                    u32 val = srcA[i];
+
+                    // TODO: check what happens when alpha=0
+
+                    u32 rA = (val >> 1) & 0x1F;
+                    u32 gA = (val >> 9) & 0x1F;
+                    u32 bA = (val >> 17) & 0x1F;
+                    u32 wA = (val & 0xFF000000u) ? eva : 0u;
+
+                    u32 valB = srcB[srcBaddr + i];
+
+                    u32 rB = valB & 0x1F;
+                    u32 gB = (valB >> 5) & 0x1F;
+                    u32 bB = (valB >> 10) & 0x1F;
+                    u32 wB = (valB >> 15) ? evb : 0u;
+
+                    u32 rD = std::min<u32>((rA * wA + rB * wB + 8u) >> 4, 0x1Fu);
+                    u32 gD = std::min<u32>((gA * wA + gB * wB + 8u) >> 4, 0x1Fu);
+                    u32 bD = std::min<u32>((bA * wA + bB * wB + 8u) >> 4, 0x1Fu);
+                    u32 aD = ((wA | wB) != 0) ? 0x8000u : 0u;
+
+                    dst[dstaddr + i] = rD | (gD << 5) | (bD << 10) | aD;
+                }
+            }
+            else if (srcB)
             {
                 for (u32 i = 0; i < width; i++)
                 {
@@ -918,8 +1078,7 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
 {
     if (!CurUnit->Enabled)
     {
-        // a unit disabled by POWCNT1 outputs a fixed colour: black for unit A, white for unit B.
-        // display mode, master brightness and display capture still apply to it
+        // A unit disabled by POWCNT1 outputs black (A) or white (B); brightness and capture still apply.
         u32 fillcolor = (CurUnit->Num == 0) ? 0xFF000000 : 0xFF3F3F3F;
         for (int i = 0; i < 256; i++)
             BGOBJLine[i] = fillcolor;
@@ -937,8 +1096,7 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
         return;
     }
 
-    // forced blank disables BG/OBJ compositing (leaving it takes effect two lines later, see
-    // Unit::PreDrawScanline)
+    // Forced blank disables BG/OBJ compositing; leaving it takes effect two lines later.
     if (CurUnit->ForcedBlank)
     {
         for (int i = 0; i < 256; i++)
@@ -973,11 +1131,7 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
             *(u64*)&BGOBJLine[i] = backdrop;
     }
 
-    // a pass only resets the first plane, so a column no layer draws in keeps the last pass's second
-    // plane as what's under the backdrop. engine B's pass leaves it 0, and engine A's first pass after
-    // it depends on that: with engine A's parts held (GPU::EngineBNoHold) they can follow each other,
-    // and what they leave would reach the 3D compositing and display capture. this also stops engine
-    // B from seeing what engine A leaves, which only shows with the backdrop as a blend's first target
+    // A pass resets only the first plane, so engine B must leave the second at 0 for engine A.
     if (CurJob->Accelerated && CurJob->EngineBNoHold)
         memset(&BGOBJLine[256], 0, 256 * sizeof(u32));
 
@@ -985,13 +1139,7 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
     {
         CurUnit->CalculateWindowMask(line, WindowMask, OBJWindow[CurUnit->Num]);
 
-        // wide 3D view: x2 is exclusive and at most 255, so column 255 is only inside a window
-        // that wraps (x1 > x2), and a game may start one at x1 = 1. on hardware that's a hidden
-        // edge pixel, but here the wings carry on past it, so it shows as a 1-px seam (backdrop)
-        // between the middle and the wings. give the edge columns their neighbour's mask, for
-        // both units (unit B can sit next to held wings, see GLCompositor::PrepareWingHold).
-        // this also goes into display capture, and the wings rule in DrawScanline reads the
-        // patched edges. the wide check does it in both runs, as it changes the middle on purpose
+        // Edge columns take their neighbour's mask so a wrapping window leaves no 1-px seam at the wings.
         if (CurJob->WideView || GPU.GPU3D.WideCheck)
         {
             WindowMask[0] = WindowMask[1];
@@ -1121,8 +1269,7 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
         }
     }
 
-    // the BG and OBJ mosaic counters, affine reference points and window X state
-    // advance in Unit::PostDrawScanline
+    // Counters, reference points and window X state advance in Unit::PostDrawScanline.
 
     /*if (OBJMosaicY >= OBJMosaicYMax)
     {
@@ -1749,14 +1896,7 @@ void SoftRenderer::ApplySpriteMosaicX()
 {
     // apply X mosaic if needed
     // X mosaic for sprites is applied after all sprites are rendered
-    //
-    // rules:
-    // pixels are processed from left to right
-    // the current pixel value is latched if:
-    // - the X mosaic counter is 0
-    // - the current pixel doesn't receive sprite mosaic
-    // - the latched pixel doesn't receive sprite mosaic
-    // - the current BG-relative priority value is lower than the latched one
+    // a pixel replaces the latched one at a block start, or when either lacks sprite mosaic, or when its BG-relative priority is lower
 
     if (CurUnit->OBJMosaicSize[0] == 0) return;
 
@@ -1853,18 +1993,35 @@ void SoftRenderer::DrawSprites(u32 line, const UnitState* unit)
     CurPalette = unit->Num ? CurJob->PaletteB : CurJob->Palette;
     CurOAM = unit->Num ? CurJob->OAMB : CurJob->OAM;
 
-    // the OBJ mosaic counters are reset for line 0 by Unit::ResetOBJMosaicCounters,
-    // and the flat VRAM copies are made coherent by GPU::MakeVRAMFlat_2DOBJCoherent
+    // The OBJ mosaic counters reset for line 0 in Unit::ResetOBJMosaicCounters.
 
     NumSprites[CurUnit->Num] = 0;
     memset(OBJLine[CurUnit->Num], 0, 256*4);
     memset(OBJWindow[CurUnit->Num], 0, 256);
+    // GPU::SetWideWeather: unit A's weather sprites again, alone, into OBJLine[2] (DrawWeatherLayer)
+    bool weather = CurUnit->Num == 0 && CurJob->WideWeather;
+    if (CurUnit->Num == 0)
+        WeatherOBJDrawn = weather;
+    if (weather)
+        memset(OBJLine[2], 0, 256*4);
     // the OBJ buffers don't get updated at all if the 2D engine is disabled
     if (!CurUnit->Enabled) return;
     // OBJ enable as latched for this line's sprite pass (see Unit::PreDrawScanline)
     if (!CurUnit->OBJEnable) return;
 
+    OBJTarget = CurUnit->Num;
+    NumSprites[CurUnit->Num] = DrawOAMSprites(line, 0, 127);
+    if (weather)
+    {
+        OBJTarget = 2;
+        DrawOAMSprites(line, WeatherFirstSlot, WeatherLastSlot);
+    }
+}
+
+u32 SoftRenderer::DrawOAMSprites(u32 line, u32 first, u32 last)
+{
     u16* oam = (u16*)&CurOAM[CurUnit->Num ? 0x400 : 0];
+    u32 drawn = 0;
 
     const s32 spritewidth[16] =
     {
@@ -1881,9 +2038,8 @@ void SoftRenderer::DrawSprites(u32 line, const UnitState* unit)
         64, 32, 64, 8
     };
 
-    // sprites are drawn in OAM order: a pixel replaces the one already there only if that one
-    // is transparent or has a strictly lower priority (see DrawSpritePixel)
-    for (int sprnum = 0; sprnum < 128; sprnum++)
+    // Sprites draw in OAM order; a pixel replaces an earlier one only if that is transparent or lower priority.
+    for (u32 sprnum = first; sprnum <= last; sprnum++)
     {
         u16* attrib = &oam[sprnum*4];
 
@@ -1916,8 +2072,7 @@ void SoftRenderer::DrawSprites(u32 line, const UnitState* unit)
             if (((line - ypos) & 0xFF) >= (u32)boundheight)
                 continue;
             ypos = (sprline - ypos) & 0xFF;
-            // a ypos past the sprite height means we underflowed, because OBJMosaicY was
-            // latched before the sprite's top: clamp to the first row
+            // A ypos past the sprite height is an underflow from OBJMosaicY, so clamp to the first row.
             if (ypos >= (u32)boundheight) ypos = 0;
 
             s32 xpos = (s32)(attrib[1] << 23) >> 23;
@@ -1926,7 +2081,7 @@ void SoftRenderer::DrawSprites(u32 line, const UnitState* unit)
 
             DoDrawSprite(Rotscale, sprnum, boundwidth, boundheight, width, height, xpos, ypos);
 
-            NumSprites[CurUnit->Num]++;
+            drawn++;
         }
         else
         {
@@ -1949,15 +2104,13 @@ void SoftRenderer::DrawSprites(u32 line, const UnitState* unit)
 
             DoDrawSprite(Normal, sprnum, width, height, xpos, ypos);
 
-            NumSprites[CurUnit->Num]++;
+            drawn++;
         }
     }
+    return drawn;
 }
 
-// one sprite pixel into the OBJ line, in OAM order. an opaque pixel only replaces an opaque one of
-// strictly lower priority. a transparent pixel over no opaque pixel still marks the pixel as
-// covered by a sprite and takes over its priority and mosaic flag (the last sprite in OAM order
-// wins), which is what the sprite X mosaic and the OBJ blending see there
+// An opaque pixel replaces only a lower-priority opaque one; a transparent pixel still marks coverage.
 template<bool window>
 void SoftRenderer::DrawSpritePixel(u32* objLine, u8* objWindow, int color, u32 pixelattr, s32 xpos)
 {
@@ -1999,8 +2152,8 @@ void SoftRenderer::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheight,
     u32 objvrammask;
     GetOBJVRAM(objvram, objvrammask);
 
-    u32* objLine = OBJLine[CurUnit->Num];
-    u8* objWindow = OBJWindow[CurUnit->Num];
+    u32* objLine = OBJLine[OBJTarget];
+    u8* objWindow = OBJWindow[OBJTarget];
 
     s32 centerX = boundwidth >> 1;
     s32 centerY = boundheight >> 1;
@@ -2189,8 +2342,8 @@ void SoftRenderer::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos, s
     u32 objvrammask;
     GetOBJVRAM(objvram, objvrammask);
 
-    u32* objLine = OBJLine[CurUnit->Num];
-    u8* objWindow = OBJWindow[CurUnit->Num];
+    u32* objLine = OBJLine[OBJTarget];
+    u8* objWindow = OBJWindow[OBJTarget];
 
     // yflip
     if (attrib[1] & 0x2000)

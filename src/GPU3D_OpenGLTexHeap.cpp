@@ -44,8 +44,7 @@ enum
     Kind_Zero = 6,   // 4x4 index 3 in modes 0 and 1: vec4(0)
 };
 
-// TexPalMem's 1024 x 48 entries, which TexPalLinear holds 256 a row: a palette address the shader
-// would fetch from row 48 or later reads out of range (undefined), so those textures aren't cached
+// TexPalMem has 1024 x 48 entries, so textures reading palette row 48 or later aren't cached.
 static constexpr int PalEntries = 1024 * 48;
 // TexMem's 1024 x 512 bytes, the same: a texel byte at or past this reads out of range
 static constexpr u32 TexMemBytes = 512 * 1024;
@@ -72,11 +71,7 @@ static inline u32 Slot1Of(u32 addr)
     return slot1addr;
 }
 
-// the texel records of rows y0 to y1 (not included) of a texture, at out (texel (x, y) at
-// (y - y0) * w + x). the integer code of each TextureFetch_* in kRenderFSCommon, line by line, for
-// st.x = x and st.y = y (what TexcoordWrap hands it, always in [0, w) x [0, h)), st.z = w, and
-// vramaddr = (TexParam's offset << 3, palette): the record holds exactly the integers that fetch
-// feeds its float tail. the caller has made sure nothing here reads past TexMem or the palette rows
+// Decodes texel records for rows y0 to y1 (exclusive) with the integer code of the TextureFetch_* shaders.
 static void DecodeRows(const u8* vram, u32 texparam, u32 texpal, u32 y0, u32 y1, u8* out)
 {
     int tw = 8 << ((texparam >> 20) & 0x7);
@@ -219,9 +214,7 @@ static void DecodeRows(const u8* vram, u32 texparam, u32 texpal, u32 y0, u32 y1,
     }
 }
 
-// the 4x4 blocks' palette words: false when one of them puts the four colors a block can read
-// (its base to base + 3) at or past TexPalMem's 48 rows. conservative: a block that only reads its
-// first color there falls back too, which is always exact
+// False when a 4x4 block's four colors reach TexPalMem row 48 or later; conservative, so it falls back.
 static bool Check4x4Palette(const u8* vram, u32 addr, u32 bytes, u32 texpal)
 {
     for (u32 a = addr; a < addr + bytes; a += 4)
@@ -340,8 +333,7 @@ void GLTexHeap::DropBlock(Entry& e)
     e.PalStale = false;
 }
 
-// frees the blocks of entries not used this frame, least recently used first, until a block of
-// this order can be had
+// Frees entries unused this frame, least recently used first, until a block of this order fits.
 bool GLTexHeap::Evict(u32 order, u32& offset)
 {
     if (order > TopOrder)
@@ -437,8 +429,7 @@ u64 GLTexHeap::HashSource(const u8* vram, const Entry& e)
     return hash;
 }
 
-// GPU::GLTexCache 128 (T2 step 4b): the palette words an entry's color plane was resolved from,
-// TexPalConvBuffer's entries PalLo to PalHi (the same buffer TexPalLinear is uploaded from)
+// Hash of the palette words an entry's color plane was resolved from (PalLo to PalHi).
 u64 GLTexHeap::HashPalette(const Entry& e)
 {
     s64 start = Timing ? HeapNowNs() : 0;
@@ -450,13 +441,7 @@ u64 GLTexHeap::HashPalette(const Entry& e)
     return hash;
 }
 
-// into its block, in strips of up to StagingTexels: a block of 1024 texels or more is whole heap
-// rows (strips too, as both are powers of two and the strip is a multiple of the row), a smaller one
-// part of a row. records: decode and upload the records; color: resolve and upload the color plane
-// (GPU::GLTexCache 128, color formats). color alone (step 4b's re-resolve after a palette change)
-// decodes the records into the staging buffer again only to read their palette coordinates: the
-// caller has made sure VRAM under the entry still holds what its records were decoded from, so
-// they come out the same, and only the plane is uploaded
+// Decodes into the entry's block in strips of up to StagingTexels; color-only reuses the records for palette coordinates.
 void GLTexHeap::Decode(const u8* vram, Entry& e, UploadSink& sink, bool records, bool color)
 {
     u32 w = 8u << ((e.TexParam >> 20) & 0x7);
@@ -472,11 +457,7 @@ void GLTexHeap::Decode(const u8* vram, Entry& e, UploadSink& sink, bool records,
         u32 count = (y1 - y0) * w;
         if (color)
         {
-            // GPU::GLTexCache 128 (T2 step 4a): each record's palette word as TexPalLinear holds it at
-            // (R, G) (palette entry R + 256 G, the same 16 bits, so a fetch of it gives the same rgb as
-            // the record path's TexPalLinear fetch), with A (bit 0 of RGB5_A1) set to kind 0's alpha,
-            // B != 0. kind 1 (A3I5, A5I3) takes its alpha from the record's B instead. resolved from
-            // this frame's palette; step 4b keeps the range of entries it read to see later changes
+            // Each record's palette word at (R, G), with A set to kind 0's alpha; kind 1 takes alpha from B.
             const u8* rec = Staging.get();
             u16* out = StagingColor.get();
             for (u32 i = 0; i < count; i++, rec += 4)
@@ -522,8 +503,7 @@ void GLTexHeap::Decode(const u8* vram, Entry& e, UploadSink& sink, bool records,
     e.PalStale = false;
     if (color)
     {
-        // step 4b: the palette entries the plane was resolved from (every texel reads one, so
-        // lo <= hi), their chunks (256 entries, 512 bytes each), and their words now
+        // Palette entries the plane was resolved from (lo <= hi), their 512-byte chunks and current words.
         e.PalLo = (u16)lo;
         e.PalHi = (u16)hi;
         e.PalFirst = (u8)(lo >> 8);
@@ -532,9 +512,7 @@ void GLTexHeap::Decode(const u8* vram, Entry& e, UploadSink& sink, bool records,
     }
 }
 
-// GPU::GLTexCache 128 (T2 step 4b), for a served entry of a color format after its records are
-// current: makes its color plane match this frame's palette, or says why the polygon reads the
-// records instead (which is always exact: TexPalLinear holds this frame's palette)
+// Makes the color plane match this frame's palette, or says why the polygon reads records instead.
 GLTexHeap::Plane GLTexHeap::UsePlane(const u8* vram, Entry& e, UploadSink& sink, bool limits)
 {
     if (e.PalVolatile)
@@ -552,8 +530,7 @@ GLTexHeap::Plane GLTexHeap::UsePlane(const u8* vram, Entry& e, UploadSink& sink,
         }
         e.PlaneValid = false;
         e.PalHistory |= 1;
-        // its words changed in 3 of the last 8 frames it was used in: records only for a while,
-        // no re-resolves (GPU::GLTexCache 8 and 2 turn the rule off)
+        // Words changed in 3 of the last 8 uses: records only for a while (GLTexCache 8 and 2 turn it off).
         if (limits && __builtin_popcount(e.PalHistory) >= 3)
         {
             e.PalVolatile = true;
@@ -565,8 +542,7 @@ GLTexHeap::Plane GLTexHeap::UsePlane(const u8* vram, Entry& e, UploadSink& sink,
     if (e.PlaneValid)
         return PlaneOk;
 
-    // re-resolve the plane only, within the budget like a decode (it's a decode on the CPU, and
-    // a third of its upload)
+    // Re-resolve the plane only, within the decode budget (a CPU decode, a third of the upload).
     u32 n = 1u << e.Order;
     u32 budget = (Mode & 4) ? TinyBudget : DefaultBudget;
     if (limits && BudgetUsed && BudgetUsed + n > budget)
@@ -590,8 +566,7 @@ GLTexHeap::Result GLTexHeap::Use(const u8* vram, u32 texparam, u32 texpal, Uploa
     constexpr u32 mask = IndexSlots - 1;
     u32 format = (texparam >> 26) & 0x7;
     plane = PlaneNone;
-    // what decides the records: wrap, flip (16-19) and texgen (30-31) don't, color 0 (29) only for
-    // I2/I4/I8, the palette not for direct color
+    // Wrap, flip and texgen bits don't decide the records; color 0 only for I2, I4 and I8.
     u32 tp = texparam & 0x3FF0FFFF;
     if (format == 1 || format >= 5)
         tp &= ~(1u << 29);
@@ -632,8 +607,7 @@ GLTexHeap::Result GLTexHeap::Use(const u8* vram, u32 texparam, u32 texpal, Uploa
         e.First1 = 1;
         e.Last1 = 0;
 
-        // the bytes the fetch reads (ScanOpaqueTexture's sizes), and the highest palette entry it can
-        // reach without looking at the data (4x4's comes from its data, Check4x4Palette)
+        // Bytes the fetch reads and the highest palette entry it can reach (4x4 reads it from its data).
         u32 addr = (tp & 0xFFFF) << 3;
         u32 bytes = 0;
         u32 palTop = 0;
@@ -655,8 +629,7 @@ GLTexHeap::Result GLTexHeap::Use(const u8* vram, u32 texparam, u32 texpal, Uploa
             e.Hi0 = addr + bytes - 1;
             if (format == 5)
             {
-                // the slot 1 address grows with the block's inside a 128 KB slot, so it's the first
-                // block's word to the last one's in each slot the texture covers
+                // Slot 1 addresses grow with the block's, so take the first to last block word in each 128 KB slot.
                 u32 last = addr + bytes - 4;
                 e.Lo1 = ~0u;
                 e.Hi1 = 0;
@@ -689,8 +662,7 @@ GLTexHeap::Result GLTexHeap::Use(const u8* vram, u32 texparam, u32 texpal, Uploa
         e.History <<= 1;
         e.PalHistory <<= 1;
     }
-    // GPU::GLTexCache 128 (T2 step 4b): the color formats' plane, checked against this frame's
-    // palette after the records (a decode below resolves it too, unless it's palette-volatile)
+    // Color formats' plane is checked against this frame's palette after the records.
     bool color = ColorPlane() && Palette && ColorFormat(format);
     if (color && e.PalVolatile && (s32)(Frame - e.PalVolatileUntil) >= 0)
     {
@@ -711,8 +683,7 @@ GLTexHeap::Result GLTexHeap::Use(const u8* vram, u32 texparam, u32 texpal, Uploa
         e.History = 0;
         break;
     case Valid:
-        // GPU::GLTexCache 2 (check): decoded again the first time it's used in every frame, the
-        // color plane with it
+        // Check mode: decode again on first use each frame, color plane included.
         if (check && firstUse)
             e.State = Changed;
         break;
@@ -754,8 +725,7 @@ GLTexHeap::Result GLTexHeap::Use(const u8* vram, u32 texparam, u32 texpal, Uploa
         return Hit;
     }
 
-    // Changed or Pending: decode, when the budget allows. one texture per frame may go over it, so
-    // one bigger than the whole budget still gets in
+    // Changed or Pending: decode when the budget allows; one texture per frame may exceed it.
     u32 n = 1u << e.Order;
     u32 budget = (Mode & 4) ? TinyBudget : DefaultBudget;
     if (limits && BudgetUsed && BudgetUsed + n > budget)
@@ -782,8 +752,7 @@ GLTexHeap::Result GLTexHeap::Use(const u8* vram, u32 texparam, u32 texpal, Uploa
         e.HasBlock = true;
     }
 
-    // the color plane with the records, from this frame's palette, unless the entry is in a
-    // palette-volatile spell (then the plane stays invalid until it ends)
+    // Resolve the color plane with the records unless the entry is palette-volatile.
     bool resolve = color && !e.PalVolatile;
     Decode(vram, e, sink, true, resolve);
     BudgetUsed += n;
@@ -818,6 +787,121 @@ void GLTexHeap::InvalidatePalette(const TexPalDirtyPrefix& dirty)
         if (e.PlaneValid && dirty.Changed(e.PalFirst, e.PalLast))
             e.PalStale = true;
     }
+}
+
+// Hashes len bytes from lo of a power-of-two memory, wrapping like DS reads; returns the 512-byte chunk range.
+static u64 HashWrapped(const u8* mem, u32 size, u32 lo, u32 len, u64 seed, u16& first, u16& last)
+{
+    lo &= size - 1;
+    len = std::min(len, size);
+    if (lo + len <= size)
+    {
+        first = (u16)(lo / 512);
+        last = (u16)((lo + len - 1) / 512);
+        return XXH3_64bits_withSeed(mem + lo, len, seed);
+    }
+    first = 0;
+    last = (u16)(size / 512 - 1);
+    u64 hash = XXH3_64bits_withSeed(mem + lo, size - lo, seed);
+    return XXH3_64bits_withSeed(mem, len - (size - lo), hash);
+}
+
+void GLTexHashes::Compute(const u8* texVram, const u8* palVram, u32 texparam, u32 texpal, Entry& e)
+{
+    constexpr u32 texSize = 512 * 1024, palSize = 128 * 1024;
+    // bits a texel, and the palette's bytes (4x4's comes from its blocks), by format
+    static constexpr u32 bitsPerTexel[8] = {0, 8, 2, 4, 8, 2, 8, 16};
+    static constexpr u32 paletteBytes[8] = {0, 32 * 2, 4 * 2, 16 * 2, 256 * 2, 0, 8 * 2, 0};
+
+    const u32 format = (texparam >> 26) & 0x7;
+    const u32 addr = (texparam & 0xFFFF) << 3;
+    const u32 texels = (8u << ((texparam >> 20) & 0x7)) * (8u << ((texparam >> 23) & 0x7));
+    u64 hash = HashWrapped(texVram, texSize, addr, texels * bitsPerTexel[format] / 8, (texparam >> 20) & 0x3FF, e.First0,
+                           e.Last0);
+    e.First1 = e.PalFirst = 1;
+    e.Last1 = e.PalLast = 0;
+
+    u32 palLo = texpal << (format == 2 ? 3 : 4);
+    u32 palLen = paletteBytes[format];
+    if (format == 5)
+    {
+        // each 4x4 block's palette index, in slot 1 (as SoftRenderer::TextureLookup finds it), points at its four colors
+        const u32 slot1 = 0x20000 + ((addr & 0x1FFFC) >> 1) + (addr >= 0x40000 ? 0x10000 : 0);
+        const u32 blocks = texels / 16;
+        hash = HashWrapped(texVram, texSize, slot1, blocks * 2, hash, e.First1, e.Last1);
+        u32 lowest = UINT32_MAX, highest = 0;
+        for (u32 b = 0; b < blocks; b++)
+        {
+            u16 info;
+            memcpy(&info, texVram + ((slot1 + b * 2) & (texSize - 2)), 2);
+            const u32 offset = (info & 0x3FFF) << 2;
+            lowest = std::min(lowest, offset);
+            highest = std::max(highest, offset);
+        }
+        palLo += lowest;
+        palLen = highest - lowest + 4 * 2;
+    }
+    if (palLen)
+        hash = HashWrapped(palVram, palSize, palLo, palLen, hash, e.PalFirst, e.PalLast);
+
+    // 0 is no texture
+    const u32 folded = (u32)(hash ^ (hash >> 32));
+    e.Hash = folded ? folded : 1;
+}
+
+u32 GLTexHashes::Hash(const u8* texVram, const u8* palVram, u32 texparam, u32 texpal)
+{
+    if (((texparam >> 26) & 0x7) == 0)
+        return 0;
+    if (Index.empty())
+    {
+        Index.assign(IndexSlots, -1);
+        Entries.reserve(MaxEntries);
+    }
+
+    // the address, size, format and color 0 bits, and the palette: what the hash reads from
+    const u64 key = (u64)(texparam & 0x3FF0FFFF) | ((u64)(texpal & 0x1FFF) << 32);
+    u32 slot = HashSlot(key);
+    while (Index[slot] >= 0 && Entries[Index[slot]].Key != key)
+        slot = (slot + 1) & (IndexSlots - 1);
+    if (Index[slot] < 0)
+    {
+        if ((int)Entries.size() == MaxEntries)
+        {
+            Clear();
+            slot = HashSlot(key);
+        }
+        Index[slot] = (s16)Entries.size();
+        Entries.push_back({key, 0, 0, 0, 0, 0, 0, 0, true});
+    }
+
+    Entry& e = Entries[Index[slot]];
+    if (e.Stale)
+    {
+        Compute(texVram, palVram, texparam, texpal, e);
+        e.Stale = false;
+    }
+    return e.Hash;
+}
+
+void GLTexHashes::Invalidate(const TexDirtyPrefix* tex, const TexPalDirtyPrefix* pal)
+{
+    constexpr u32 lastPalChunk = TexPalDirtyPrefix::NumChunks - 1;
+    for (Entry& e : Entries)
+    {
+        if (e.Stale)
+            continue;
+        // palette chunks past the 96 KB TexPalDirtyPrefix covers are never mapped, so they never change
+        if ((tex && (tex->Changed(e.First0, e.Last0) || tex->Changed(e.First1, e.Last1)))
+            || (pal && e.PalFirst <= lastPalChunk && pal->Changed(e.PalFirst, std::min<u32>(e.PalLast, lastPalChunk))))
+            e.Stale = true;
+    }
+}
+
+void GLTexHashes::Clear()
+{
+    Entries.clear();
+    std::fill(Index.begin(), Index.end(), -1);
 }
 
 }

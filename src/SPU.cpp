@@ -1027,8 +1027,7 @@ void SPU::BufferAudio()
     blip_read_samples(BlipLeft, temp, avail, true);
     blip_read_samples(BlipRight, temp + 1, avail, true);
 
-    // apply a new output skew now that the blip buffers are empty, so they are
-    // only ever changed from this thread
+    // Apply a new output skew now that the blip buffers are empty, so they only change from this thread.
     double skew = RequestedOutputSkew.load(std::memory_order_relaxed);
     if (skew != OutputSkew)
     {
@@ -1069,10 +1068,7 @@ void SPU::TrimOutput()
 
 int SPU::TrimOutputIfAbove(int threshold, int keep)
 {
-    // like TrimOutput(), but only if more than threshold frames are buffered, keeping
-    // the newest keep frames. checking and trimming under one lock hold means the read
-    // position only ever moves forward. constant time, so it can be called from the
-    // audio thread. returns the number of frames dropped
+    // Like TrimOutput(), but only if more than threshold frames are buffered; one lock hold, constant time, safe on the audio thread.
     int dropped = 0;
     Platform::Mutex_Lock(AudioLock);
 
