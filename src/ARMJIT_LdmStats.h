@@ -23,19 +23,6 @@
 
 #include "types.h"
 
-// melonade: where the JIT's slow multi-register loads and stores (SlowBlockTransfer9/7) go, and why a block transfer was
-// compiled without the fast path (debug.melonade.ldmstats in the app). Off unless turned on; while off, each counted spot
-// costs a load and a branch on Enabled, and nothing changes in the generated code. Everything here runs on the emulator
-// thread (both CPUs, the compiler and the fault handler), so the counters are plain.
-// Two lines about every 5 s, with the counts since the last ones (EndFrame):
-//   LDMSTATS run secs=<s> <stream>=<calls>/<words>[,nofast=<calls>,patched=<calls>][,cross=<calls>][,<region>=<calls>/<words>...] ...
-//   LDMSTATS jit secs=<s> <stream>=<outcome>:<sites>,... [<stream>.rgn=<region>:<sites>,...] patch=9r:<n>,9w:<n>,7r:<n>,7w:<n>,single:<n>
-// with streams 9r 9w 7r 7w (CPU, read or write). run: the slow calls by the region of their start address; nofast are calls
-// from transfers compiled without a fast path, patched from fast paths the fault handler turned into a slow call (ARM64 only);
-// cross are transfers whose last word is in another region than the first. jit: the block transfers compiled, by outcome
-// (fast: the predicted region is fastmem compatible, fastcond: an ARM conditional one, fastthumb: a Thumb one, both of which take
-// the fast path whatever the region; single: one loaded register, compiled as a single LDR/STR; nofastmem, ldmfast, user, region:
-// the reason for no fast path). rgn: the predicted regions of the "region" ones. patch: fast paths rewritten to the slow call.
 namespace melonDS::LdmStats
 {
 

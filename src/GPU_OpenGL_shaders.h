@@ -21,12 +21,7 @@
 
 namespace melonDS
 {
-// unit A's display mode 1 composite of one pixel, from the three 2D planes the 2D renderer drew in
-// the accelerated format and the 3D pixel (only read for compmode 0-4). the compositor and the
-// hi-res capture program both use it, put after their precision statements (see
-// GLCompositor::CompositorFS). opaque is what the CPU composite in GPU2D::SoftRenderer::DoCapture
-// leaves in the alpha byte, which capture turns into the alpha bit: its blend functions always
-// return opaque, while the alpha returned here goes through the blend maths
+// Unit A's display mode 1 composite of one pixel from the 2D planes and the 3D pixel; shared by the compositor and capture program.
 const char* kCompositePixelFS = R"(
 ivec4 CompositePixel(ivec4 val1, ivec4 val2, ivec4 val3, ivec4 _3dpix, out bool opaque)
 {
@@ -126,15 +121,11 @@ void main()
 }
 )";
 
-// the compositor's fragment shader is kCompositorFS_Nearest_Head + kCompositePixelFS +
-// kCompositorFS_Nearest_Main + kCompositorFS_Nearest_Entry (see GLCompositor::CompositorFS). the GPU 2D
-// shadow programs (SHADOW2D) share all but the entry point (see GLCompositor::Shadow2DFS)
+// The compositor's fragment shader is Head + CompositePixel + Main + Entry; the SHADOW2D programs share all but the entry.
 const char* kCompositorFS_Nearest_Head = R"(#version 320 es
 
 #if defined(WIDE) || defined(FILTER2D) || defined(SHADOW2D) || defined(HIGHP) || defined(DOWN3D)
-// wide and filtered coordinates need more precision than mediump (which can be fp16) has, and so
-// do plain ones above 8x (HIGHP, see GLCompositor::BuildCompShader) and the 3D scale's sub-pixels
-// of a capped output (DOWN3D, see kCompositorFS_Down3D_Entry)
+// Wide, filtered, above-8x and capped coordinates need more precision than mediump (which can be fp16) has.
 precision highp float;
 #else
 precision mediump float;
@@ -148,21 +139,16 @@ precision mediump usampler2D;
 uniform uint u3DScale;
 #ifdef WIDE
 uniform int uWideOffset;
-// WideMelon camera stage 2 (GLCompositor::Margin): the top half's rows are the 3D target's
-// 192 + 2 * uWideMargin, with DS line 0 uWideMargin rows down, and the bottom half starts 2 padding
-// rows below them. 0 is the old layout. the 256 view never has one (WIDE_MARGIN)
+// WideMelon camera stage 2: the top half has 192 + 2 * uWideMargin rows, DS line 0 is uWideMargin rows down; 0 is the old layout.
 uniform int uWideMargin;
 #define WIDE_MARGIN uWideMargin
-// and the rows above DS line 0: uWideMargin, plus the view shift (GLCompositor::RowsAbove). the
-// sizes go by uWideMargin, the offsets by this
+// The rows above DS line 0: uWideMargin plus the view shift; sizes use uWideMargin, offsets use this.
 uniform int uWideTop;
 #define WIDE_TOP uWideTop
 uniform mediump sampler2D HeldWingsTex;
-// each line's wing planes (GPU2D::AccelWingPlanesStart): planes 0-2 of the left wing's pixel in
-// texels 0-2, the right one's in 3-5, at the screen texture's rows
+// Each line's wing planes: planes 0-2 of the left wing's pixel in texels 0-2, the right one's in 3-5.
 uniform usampler2D WingPlanesTex;
-// GPU::SetWideWeather: the frame's weather layer (GPU2D::AccelWeatherStart, unit A's 256 x 192), only
-// read while uWideWeather is set (WeatherPixel)
+// The frame's weather layer (unit A's 256 x 192), only read while uWideWeather is set.
 uniform int uWideWeather;
 uniform usampler2D WideWeatherTex;
 #else
@@ -173,20 +159,13 @@ uniform usampler2D WideWeatherTex;
 uniform usampler2D ScreenTex;
 uniform sampler2D _3DTex;
 
-// hi-res display capture (see GLCompositor::PrepareHiresDisplay): lines flagged in the control word
-// (bit 7) show one of these images instead, HiresStreamTex if bit 5 is set too: VRAM display lines
-// the bank copy, regular display lines the stream's. they hold bank words, so they're highp:
-// 0x8000 doesn't fit a mediump int
+// Hi-res display capture: lines flagged in control word bit 7 show these images (bit 5: the stream's); highp, as 0x8000 overflows mediump.
 uniform int uHiresCap;
 uniform highp usampler2D HiresBankTex;
 uniform highp usampler2D HiresStreamTex;
 
 #ifdef FILTER2D
-// filtered 2D (see GLCompositor::RunFilter2D): for each sub-pixel, the native pixel of its screen
-// to read planes 0-2 from. uFilterMapScale is how many map texels a native pixel has.
-// uFilterIdentity is debug.melonade.filter2d 3, see FilterRowCoord. uFilterRowOffset is 0 but for
-// a half GPU::Comp1x draws at the map's scale (GLCompositor::DrawHalfAt1x): the rows from its first
-// output row to where it would start in an output at u3DScale
+// Filtered 2D: each sub-pixel's native pixel to read planes 0-2 from.
 uniform int uFilterMapScale;
 uniform int uFilterIdentity;
 uniform int uFilterRowOffset;
@@ -194,12 +173,10 @@ uniform highp usampler2D FilterMapTex;
 #endif
 
 #if defined(SHADOW2D)
-// the shadow programs draw row runs and have no varyings: their main() sets this first, from
-// gl_FragCoord, to what the compositor's vertex shader gives the pixel's center
+// The shadow programs have no varyings: main() sets this first from gl_FragCoord.
 vec2 fTexcoord;
 #elif defined(FILTER2D) && !defined(WIDE) && !defined(DOWN3D)
-// as with the filter off, for the identity mode, which has to round the same way. a capped output's
-// filtered program (DOWN3D) never runs that mode (GLCompositor::OutputNeed)
+// As with the filter off, so the identity mode rounds the same; a capped filtered program never runs that mode.
 smooth in mediump vec2 fTexcoord;
 #else
 smooth in vec2 fTexcoord;
@@ -219,8 +196,7 @@ const char* kCompositorFS_Nearest_Main = R"(
 ivec4 Fetch3D(float xpos, float ypos)
 {
 #ifdef WIDE
-    // xpos is in native pixels, and the 3D target is uWideOffset wider on each side.
-    // past its edges there's no 3D, like with a scrolled native 3D layer
+    // xpos is in native pixels and the 3D target is uWideOffset wider each side; past its edges there's no 3D.
     ivec2 coord = ivec2(floor(vec2(xpos + float(uWideOffset), ypos) * float(u3DScale)));
     if (coord.x < 0 || coord.x >= textureSize(_3DTex, 0).x)
         return ivec4(0);
@@ -232,9 +208,7 @@ ivec4 Fetch3D(float xpos, float ypos)
 }
 
 #ifdef WIDE
-// the 3D target's row, in native rows, for this pixel: the top half's rows are the target's, its
-// margins included (fTexcoord.y runs from -uWideTop there), and the bottom half shows the target's
-// native 192. without a margin it's as before
+// The 3D target's row in native rows for this pixel; the top half's rows include the margins.
 float Row3D()
 {
     if (uWideMargin == 0)
@@ -245,9 +219,7 @@ float Row3D()
 }
 #define ROW3D Row3D()
 
-// with a margin, a pixel of the top half's margin rows (above DS line 0 or below line 191) has no 2D
-// line, so it's drawn as a wing pixel of the nearest one: this is that line (0 or 191), or -1 for a
-// pixel on a DS line
+// A margin row has no 2D line, so it's drawn as a wing pixel of the nearest line (0 or 191); this is that line, or -1.
 int MarginEdge()
 {
     if (uWideMargin == 0 || gl_FragCoord.y >= float((192 + 2 * uWideMargin) * int(u3DScale)))
@@ -255,8 +227,7 @@ int MarginEdge()
     return fTexcoord.y < 0.0 ? 0 : fTexcoord.y >= 192.0 ? 191 : -1;
 }
 
-// the wing side a pixel takes its planes from (0 the left wing's, 3 the right's): a wing's own, and
-// for a margin pixel the half of the width it's in
+// The wing side a pixel takes its planes from (0 left, 3 right); a margin pixel uses the half of the width it's in.
 int WingSide(int edge)
 {
     if (edge >= 0)
@@ -264,11 +235,7 @@ int WingSide(int edge)
     return fTexcoord.x < 0.0 ? 0 : 3;
 }
 
-// GPU::SetWideWeather: the weather layer's pixel a screen's width away from this wing pixel (the left
-// wing's column x shows the layer's x + 256, the right one's x - 256) on line [row] of unit A's
-// screen, true where it's opaque, then in [pixel] as a plane 0 pixel. a 3D line's wing shows it over
-// its 3D, with the line's master brightness, as the middle shows the sprite there. not in a margin
-// row, which has no line of its own, and nothing past the layer's sides (a wing wider than 256)
+// The weather layer's pixel a screen's width from this wing pixel, true where opaque; not in margin rows.
 bool WeatherPixel(int row, out ivec4 pixel)
 {
     pixel = ivec4(0);
@@ -283,16 +250,6 @@ bool WeatherPixel(int row, out ivec4 pixel)
     return weather.a != 0;
 }
 
-// the wide output's extra columns. only unit A's 3D layer goes there, on the lines where it
-// shows it (control word bit 18), and the 2D layers stay native. unit A writes its control
-// words into whichever screen it's on, so the wings follow the 3D to the bottom half too (the
-// frontend shows that half wide when the player swaps the screens). a 3D line's wing pixel is
-// composited like a middle one, from the planes the 2D renderer worked out for the wing (see
-// GPU2D::SoftRenderer::DrawWingPlanes): where the edge visibly shows the backdrop, through 3D
-// that's transparent there, the wing shows the 3D over the backdrop too, so the backdrop shows
-// where the wing's 3D is transparent. lines that are all white (bit 21, from either unit) get
-// white wings. [row] is the line (the screen texture's row), [side] the wing's planes (WingSide):
-// a margin pixel is its edge line's wing pixel, with the 3D at its own row and column
 ivec4 WingPixel(int row, int side)
 {
     ivec4 mbright = ivec4(texelFetch(ScreenTex, ivec2(256*3, row), 0));
@@ -314,16 +271,6 @@ ivec4 WingPixel(int row, int side)
         float _3dxpos = float(mbright.a - ((mbright.b & 0x80) * 2));
         ivec4 _3dpix = Fetch3D(fTexcoord.x + _3dxpos, Row3D());
 
-        // GPU2D::WingRaw3D: there's no backdrop under the 3D at the edge, so the wing shows the
-        // 3D as it is, transparent or not (then planes 0 and 1 are never read). otherwise the
-        // planes are the edge's, and the wing's transparent 3D only shows the backdrop where the
-        // edge does, through 3D that's transparent there too: a squeezed screen-wide quad (Contra
-        // 4's fades) leaves the wing's 3D transparent where the edge's isn't. elsewhere it shows
-        // the 3D as it is, while 3D with alpha is composited as the edge would composite it
-        // (compmode 4 blends it over the backdrop, 0, 2 and 3 fade it with the edge's effects).
-        // the edge's 3D is taken one native pixel in, as squeezed geometry ending at the screen's
-        // edge can miss column 255 (the same reason the 2D renderer gives the edge columns their
-        // neighbor's window mask)
         if ((val3.a & 0x10) != 0)
             _3dpix.a = max(_3dpix.a, 1);
         else if (_3dpix.a == 0 && Fetch3D((side == 0 ? 1.5 : 254.5) + _3dxpos, Row3D()).a != 0)
@@ -348,9 +295,7 @@ ivec4 WingPixel(int row, int side)
 #endif
 
 #ifdef FILTER2D
-// this sub-pixel's position in the map's rows, which have no gap between the screens, unlike the
-// output, in sub-pixels of the middle 256. fTexcoord can't give it: as fp16 it can round a
-// sub-pixel into the next native pixel
+// This sub-pixel's position in the map's rows (no screen gap); fTexcoord can't give it, as fp16 can round into the next native pixel.
 highp ivec2 FilterSubPixel()
 {
     highp ivec2 coord = ivec2(gl_FragCoord.xy);
@@ -367,24 +312,19 @@ highp ivec2 FilterSubPixel()
     return clamp(coord, ivec2(0), ivec2(256 * scale - 1, 384 * scale - 1));
 }
 
-// what the sub-pixel reads when the map doesn't move it. the real native pixel, except in the
-// identity mode, which has to match the filter off to the byte, rounding included
+// What the sub-pixel reads when the map doesn't move it: the native pixel, except identity mode, which must match filter off to the byte.
 ivec2 FilterRowCoord(highp ivec2 native)
 {
     return uFilterIdentity != 0 ? ivec2(fTexcoord) : native;
 }
 
-// the map texel of the sub-pixel at [scale] (u3DScale, or a capped output's 3D scale for its
-// sub-pixels, see kCompositorFS_Down3D_Entry): by the sub-pixel's center, so at scales the map doesn't
-// divide evenly every sub-pixel still lands in its own native pixel
+// The map texel of the sub-pixel at [scale], by the sub-pixel's center, so every sub-pixel lands in its own native pixel.
 highp ivec2 FilterMapCoord(highp ivec2 subPixel, highp int scale)
 {
     return (2 * subPixel + 1) * uFilterMapScale / (2 * scale);
 }
 
-// where the sub-pixel reads planes 0-2: the map's entry, unless that's on a line with another
-// display mode, as not every mode writes planes 1 and 2. [scale] is the scale the sub-pixel is at
-// (FilterMapCoord)
+// Where the sub-pixel reads planes 0-2: the map's entry, unless the line has another display mode (planes 1 and 2 aren't written there).
 ivec2 FilterPlaneCoord(highp ivec2 subPixel, highp ivec2 native, ivec2 rowCoord, int dispmode, highp int scale)
 {
     // the mask is for Adreno, see the end of kHiresCaptureFS_Main
@@ -399,8 +339,7 @@ ivec2 FilterPlaneCoord(highp ivec2 subPixel, highp ivec2 native, ivec2 rowCoord,
     return source;
 }
 
-// the 3D pixel at this sub-pixel. in the middle-only program, from its exact position, except that
-// the identity mode repeats the filter off's maths at mediump. the wide program is already highp
+// The 3D pixel at this sub-pixel: exact in the middle-only program, except identity mode repeats the filter-off mediump maths.
 ivec4 FilterFetch3D(float xscroll, highp ivec2 subPixel)
 {
 #ifdef WIDE
@@ -429,12 +368,7 @@ void main()
     int edge = MarginEdge();
     if (edge >= 0 || fTexcoord.x < 0.0 || fTexcoord.x >= 256.0)
     {
-        // a held line (control word bit 13, set by GLCompositor::PrepareWingHold in the copy
-        // of the control words it uploads) takes the wings from an earlier frame's output as
-        // they are. HeldWingsTex has the left wing, then the right one, at the output's rows,
-        // or with a margin the whole output's wings and margins where they are, and a margin
-        // is held with its edge line. the flag isn't a uniform bit mask: Adreno dropped the
-        // hold for lines 0-31 when that was read as uWingHold[line >> 7][(line >> 5) & 3]
+        // A held line (control word bit 13) takes the wings from an earlier frame; a uniform bit mask for it broke on Adreno.
         int row = edge >= 0 ? edge : int(fTexcoord.y);
         ivec4 ctrl = ivec4(texelFetch(ScreenTex, ivec2(256*3, row), 0));
         if ((ctrl.g & 0x20) != 0)
@@ -475,10 +409,7 @@ void main()
 
     if (uHiresCap != 0 && (mbright.r & 0x80) != 0)
     {
-        // from a hi-res image, whose rows are the bank rows (display line L shows row L). the
-        // output has 2 padding lines between the halves, so the second half's rows start at 194
-        // lines (plus twice the margin, which the top screen's lines start below), and the wide
-        // output's wing comes before the middle
+        // A hi-res image's rows are bank rows; the second half's rows start at 194 lines, and a wide wing comes before the middle.
         highp ivec2 coord = ivec2(gl_FragCoord.xy);
         int scale = int(u3DScale);
         if (coord.y >= (194 + 2 * WIDE_MARGIN) * scale)
@@ -546,21 +477,12 @@ void main()
 }
 )";
 
-// what the capped compositor (kCompositorFS_Down3D_Entry) and the capped capture program
-// (GLCompositor::HiresCaptureDown3DFS) share, after their _3DTex: the 3D pixels under an output pixel
-// (Block3DAt), GPU::OutputCap3D 3's alpha test and GPU::OutputCap3D 1's (and 3's) bilinear taps
+// What the capped compositor and capture program share: the 3D pixels under an output pixel, the alpha test and bilinear taps.
 const char* kDown3DTapsFS = R"(
-// GPU::OutputCap: Scale3D / Scale in lowest terms, p / q (GLCompositor::Down3DRatio): an output pixel
-// spans p / q 3D pixels a side. q is 1 at a whole ratio, and p / q is below 2 at any other
-// (GPU::OutputCap bit 2, GLCompositor::CappedScale)
+// OutputCap: Scale3D / Scale in lowest terms, p / q; an output pixel spans p / q 3D pixels a side (below 2 when not whole).
 uniform highp ivec2 u3DRatio;
 
-// the 3D pixels under output pixel [o] along one axis: it covers [o p / q, (o + 1) p / q) of the 3D's
-// pixels, which is inside its native pixel, as the output's scale is whole. first is the first one,
-// count how many it touches (p at a whole ratio, otherwise 2 or 3), w's components how much of pixels
-// first + 0..3 it covers, in 1/q of a pixel (they add up to p, and at a whole ratio they're all 1, so a
-// sum weighted by them over p * p is the plain average of the p x p block), and offset where it starts
-// in the first, in 1/q of a pixel (0 at a whole ratio)
+// The 3D pixels under output pixel [o] along one axis: first, count, weights in 1/q of a pixel, and the start offset.
 struct Span3D
 {
     highp int first;
@@ -592,9 +514,7 @@ Span3D Span3DAt(highp int o)
     return span;
 }
 
-// both axes' (Span3DAt): the count.x x count.y block of the 3D starting at [first], pixel
-// first + (i, j) weighing wx[i] * wy[j] of the p * p the block adds up to (BlockWeight). [o] counts
-// from 0, so the output pixel's half's rows or the filter map's
+// Both axes' spans: the block of 3D pixels at [first], pixel (i, j) weighing wx[i] * wy[j] of the p * p total.
 struct Block3D
 {
     highp ivec2 first;
@@ -617,10 +537,7 @@ Block3D Block3DAt(highp ivec2 o)
     return block;
 }
 
-// the weight of pixel first + (i, j) of [block], wx[i] * wy[j], worked out from where the block starts
-// in its first pixels rather than read from a component picked by a variable (and so whatever first
-// was moved to). only for a ratio that isn't whole: at a whole one every weight is 1, and the loops
-// leave the multiply out
+// The weight of pixel (i, j) of [block], worked out from the block's start, not read by a variable component index.
 highp int BlockWeight(Block3D block, highp int i, highp int j)
 {
     highp int p = u3DRatio.x, q = u3DRatio.y;
@@ -631,16 +548,6 @@ highp int BlockWeight(Block3D block, highp int i, highp int j)
 }
 
 #if DOWN3D_MODE == 3
-// GPU::OutputCap3D 3: what the alphas of [block] (Block3DAt, with first at its texel) are, from
-// textureGather: 0 none has any, 1 all have the same nonzero one, 2 they differ. a gather at P reads
-// the 2x2 texels from floor(P * size - 0.5), the ones a bilinear tap at P would weigh, so at
-// P = (first + c) / size, a corner between texels, that's first + c - 1 and the next, with P * size
-// half a texel from either neighbor's footprint: the most that rounding P or the GPU's sub-texel
-// precision can be off by without leaving it. along each axis, 2 texels are one gather around their
-// middle, 4 one around each half's and 3 one around each corner between the middle texel and its
-// neighbors, which overlap on the middle one: so a 2 x 2 block is one gather, a 3 x 3 or 4 x 4 one
-// four, and a 2 x 3 one two. the alphas are compared as stored, which is stricter than the 5 bits
-// Fetch3D keeps. the block has to be inside the texture
 int Block3DAlphas(Block3D block)
 {
     highp vec2 origin = vec2(block.first);
@@ -667,12 +574,7 @@ int Block3DAlphas(Block3D block)
     return !same ? 2 : alpha0.x != 0.0 ? 1 : 0;
 }
 
-// GPU::OutputCap3D 3: whether a pixel's composite can saturate where its 3D shows, so that compositing
-// the block's average isn't the average of the sub-pixels' composites even with one alpha all over.
-// only compmode 1 (3D on bottom, blending) can: EVA (val3.g) and EVB (val3.b) are 16 at most each, but
-// above 16 together the blend can pass 0x3F and be clamped (CompositePixel). every other compmode, and
-// master brightness, stays in 0..0x3F with factors that don't depend on the 3D's color, so only the
-// rounding differs. a pixel that can saturate takes the exact composite
+// OutputCap3D 3: only compmode 1 (EVA + EVB above 16) can saturate where 3D shows; those pixels take the exact composite.
 bool BlendSaturates(ivec4 val3)
 {
     return (val3.a & 0xF) == 1 && val3.g + val3.b > 16;
@@ -680,15 +582,7 @@ bool BlendSaturates(ivec4 val3)
 #endif
 
 #if DOWN3D_MODE == 1 || DOWN3D_MODE == 3
-// GPU::OutputCap3D 1's (and 3's) bilinear taps: the weighted average of [block] (Block3DAt, with first
-// at its texel), as the texture's value (the draw binds a GL_LINEAR sampler to the 3D's unit). at a
-// whole ratio r, the plain average of the r x r block: at 2, one tap at the block's center. at 4, one
-// at the center of each 2x2 quarter. at 3, two taps a side at 5/6 and 13/6 texels in, each 2/3 of one
-// texel and 1/3 of the next, which weighs the three the same. at another ratio, along each axis, 2
-// texels are one tap at their weighted center, w1 / (w0 + w1) of a texel past the first's center
-// (4/3's 1:3, 2:2 and 3:1 give 1/4, 1/2 and 3/4), and 3 are two: the first texel with the near half of
-// the middle one's weight, and the far half with the last, each at its own weighted center and
-// weighing what it stands for. the filter's weights are only as exact as the GPU's sub-texel precision
+// OutputCap3D 1 and 3: the weighted average of [block] as one or few bilinear taps (1 at ratio 2, 4 at ratio 4, 4 at ratio 3).
 void BlockTaps(highp int count, highp ivec4 w, out highp vec2 tap, out highp vec2 mass)
 {
     if (count == 2)
@@ -740,51 +634,9 @@ highp vec4 Bilinear3DBlock(Block3D block)
 #endif
 )";
 
-// GPU::OutputCap (experiment K4): the entry point for an output below the 3D's scale, in place of
-// kCompositorFS_Nearest_Entry, with DOWN3D defined (GLCompositor::Down3DFS), for the 256 view and,
-// with WIDE too, a wide one. u3DScale is the output's scale, and each output pixel spans p / q x p / q
-// pixels of the 3D (u3DRatio), which is at u3DScale * p / q: r x r at a whole ratio r (q 1), and 2 or
-// 3 a side, some only partly, at a ratio below 2 (GPU::OutputCap bit 2, Block3DAt). the output's
-// scale is whole, so all of them are in the output pixel's native pixel, and their planes and control
-// word are its own: only the 3D differs. each sub-pixel gets what the full-scale draw gives it (its
-// center in native pixels, then Fetch3D's maths with the same truncation, the composite, master
-// brightness and the 8-bit expansion), and the output is their average weighted by how much of each
-// the output pixel covers, rounded to nearest, (sum + n/2) / n per channel with n = p * p, so it's
-// exactly an area resample of the full-scale output (a box filter at a whole ratio). hi-res capture lines show their copy, which is at the output's
-// scale (GLCompositor::RunHiresCapture), as the full-scale program shows it at its own.
-// in a wide view the 3D target is as wide as the output, so the 3D column under an output sub-pixel
-// (counted from the output's left edge, at the 3D's scale) is that column plus the X scroll, in the
-// middle and in the wings alike. a wing pixel of a 3D line is WingPixel's for each sub-pixel, the edge
-// probe included (at the probe's column and the sub-pixel's row, both at the 3D's scale). held wings
-// are copies of earlier outputs, at the output's scale, so they're read as the full-scale program
-// reads its own.
-// that's DOWN3D_MODE 0 (GPU::OutputCap3D). modes 1 and 2 are cheaper and inexact: one composite per
-// output pixel, on one 3D pixel made from the block's (Average3D), so an A/B tells the 3D fetches'
-// cost from the per-sub-pixel composites'. a wing's edge probe then asks whether any of the block's
-// rows has 3D at the probe's column. everything else (the 2D, the padding rows, master brightness, the
-// compmodes that read 3D, hi-res capture lines, held wings) is as in mode 0. besides the 3D edges,
-// modes 1 and 2 are off where a 3D-on-bottom blend saturates (BlendSaturates): clamping the composite
-// of the average isn't averaging the clamped composites, so a textured block can come out brighter.
-// mode 3 is mode 1 where that can't leave a fringe: it reads the block's alphas first (Block3DAlphas,
-// one textureGather at a ratio of 2, four at 3 and 4). a block with no alpha composites once with no
-// 3D, as every sub-pixel would. one with the same alpha all over composites once on the bilinear
-// average, which is only off by the rounding of a color average, unless the pixel's blend can
-// saturate. mixed alphas, a 3D edge over the 2D, and a blend that can saturate get mode 0's exact
-// composite. so does a wing pixel whose rows don't agree on the edge probe.
-// with FILTER2D too (GLCompositor::Down3DFS's filtered variants), filtered 2D (never its identity
-// mode, which isn't capped): each sub-pixel reads its planes where the full-scale filtered draw does,
-// from the map at the 3D's scale (FilterPlaneCoord), and its 3D as FilterFetch3D does there. the map
-// is at the scale the full-scale draw would use (GLCompositor::PrepareFilter2D). when the output's
-// scale is a multiple of the map's, every sub-pixel of an output pixel reads the same map texel, so
-// they all read the same planes and only the 3D differs, as without the filter, and every mode works
-// as above. at other scales a pixel whose sub-pixels don't all read the same planes is drawn as each
-// sub-pixel's full-scale filtered draw, averaged (FilterDown3D), in every mode
 const char* kCompositorFS_Down3D_Entry = R"(
 #if DOWN3D_MODE != 0
-// the 3D pixel the output pixel composites, from [block] (Block3DAt, its first at the 3D's texel), in
-// Fetch3D's 6-bit color and 5-bit alpha. a scroll moves the 3D by whole native pixels, so the block is
-// either all inside the 3D or all past its side, which has no 3D (as texelFetch gives there, on the
-// GPUs it's been checked on, in the 256 view, and as Fetch3D gives in a wide one)
+// The 3D pixel the output pixel composites, from [block]; the block is all inside the 3D or all past its side.
 ivec4 Average3D(Block3D block)
 {
     highp ivec2 size = textureSize(_3DTex, 0);
@@ -792,16 +644,11 @@ ivec4 Average3D(Block3D block)
         return ivec4(0);
 
 #if DOWN3D_MODE == 1 || DOWN3D_MODE == 3
-    // the plain average of the block's color and alpha (Bilinear3DBlock), back to a stored 8-bit
-    // value, rounded to nearest, then Fetch3D's conversion of a stored value done in integers:
-    // Fetch3D's float maths gives exactly v * 63 / 255 (and v * 31 / 255 for alpha), rounded down,
-    // for every v, so a block of one color reads what Fetch3D reads
+    // The plain average of the block, rounded to a stored 8-bit value, then Fetch3D's conversion in integers (exactly v * 63 / 255).
     highp ivec4 stored = ivec4(Bilinear3DBlock(block).bgra * 255.0 + 0.5);
     return stored * ivec4(63,63,63,31) / 255;
 #else
-    // each 3D pixel as Fetch3D reads it. the color's average is weighted by alpha, so transparent
-    // pixels don't darken an edge, and the alpha is the plain average (both rounded to nearest), each
-    // pixel also weighted by how much of it the output pixel covers. no alpha anywhere is no 3D
+    // Each 3D pixel as Fetch3D reads it, color weighted by alpha so transparent pixels don't darken an edge; no alpha anywhere is no 3D.
     highp ivec3 color = ivec3(0);
     highp int alpha = 0;
     for (highp int j = 0; j < block.count.y; j++)
@@ -824,10 +671,7 @@ ivec4 Average3D(Block3D block)
 #endif
 
 #if DOWN3D_MODE == 3
-// Block3DAlphas for a block that can be past the 3D's sides, where there's no 3D (as in Average3D).
-// in the 256 view the full-scale draw truncates its position toward 0, so the last sub-pixel column
-// left of the 3D (at -0.5 texels) reads column 0: the block that has it (the one that ends at column
-// -1) is mixed, and the exact composite repeats that
+// Block3DAlphas for a block that can be past the 3D's sides; in the 256 view the block ending at column -1 is mixed.
 int Down3DAlphas(Block3D block)
 {
     if (block.first.x < 0 || block.first.x >= textureSize(_3DTex, 0).x)
@@ -858,9 +702,7 @@ ivec4 FinishPixel(ivec4 pixel, ivec4 mbright, int dispmode)
     return pixel;
 }
 
-// the output pixel in its half's rows, which are the 3D's: the output has 2 padding lines between the
-// halves, so the second half's rows start at 194 lines. with a margin (WIDE_MARGIN) the top half has
-// the 3D's 192 + 2 * margin rows, and the bottom one shows its native 192, from row WIDE_TOP
+// The output pixel in its half's rows, which are the 3D's: the second half starts at 194 lines; a margin adds rows to the top.
 highp ivec2 OutputPixel()
 {
     highp int scale = int(u3DScale);
@@ -885,8 +727,7 @@ ivec4 Fetch3DTexel(highp ivec2 coord)
     return ivec4(texelFetch(_3DTex, coord, 0).bgra * vec4(63,63,63,31));
 }
 
-// WingPixel's composite of a 3D line's wing pixel from the wing's planes and one 3D pixel: [edge] is
-// whether the edge's 3D has alpha at its probe, which only matters for a transparent 3D pixel
+// WingPixel's composite from the wing's planes and one 3D pixel; [edge] says whether the edge's 3D has alpha at its probe.
 ivec4 WingComposite(ivec4 val1, ivec4 val2, ivec4 val3, ivec4 _3dpix, bool edge)
 {
     if ((val3.a & 0x10) != 0)
@@ -898,12 +739,7 @@ ivec4 WingComposite(ivec4 val1, ivec4 val2, ivec4 val3, ivec4 _3dpix, bool edge)
     return CompositePixel(val1, val2, val3, _3dpix, opaque);
 }
 
-// the wing pixel in 8 bits (bgr, as oColor takes it): WingPixel and the expansion for each sub-pixel,
-// averaged (weighted, Block3DAt), or in modes 1 and 2 for one 3D pixel made from theirs. mode 3 takes the one 3D pixel where
-// the block's alphas are the same and, for a transparent one the probe matters to, the probe has 3D
-// in all of the block's rows or none (the edge colors the transparent 3D, so a block with no alpha
-// still reads its average), and each sub-pixel otherwise. lines without 3D wings are the same in
-// every sub-pixel. [row] and [side] as for WingPixel
+// The wing pixel in 8 bits (bgr): averaged over sub-pixels, or one 3D pixel in modes 1 to 3 where the alphas and probe agree.
 ivec3 WingDown3D(int row, int side)
 {
     ivec4 mbright = ivec4(texelFetch(ScreenTex, ivec2(256*3, row), 0));
@@ -933,9 +769,7 @@ ivec3 WingDown3D(int row, int side)
 #if DOWN3D_MODE != 0
     bool exact = false;
 #if DOWN3D_MODE == 3
-    // a blend that can saturate is exact too (BlendSaturates), whatever the alphas, as the edge probe
-    // can give transparent 3D an alpha. DrawWingPlanes doesn't give a wing compmode 1, so that's only
-    // in case it does one day
+    // A blend that can saturate is exact too; DrawWingPlanes gives no wing compmode 1 today, so this is a guard.
     exact = Down3DAlphas(block) == 2 || BlendSaturates(val3);
 #endif
     if (!exact)
@@ -980,17 +814,14 @@ ivec3 WingDown3D(int row, int side)
 }
 #endif
 
-// a middle sub-pixel's 3D pixel, [base] + (i, j) at the 3D's scale, as the full-scale draw reads it.
-// [base] is the output pixel's first sub-pixel: Block3DAt's in its half's rows, but in the filtered 256
-// view the one in the map's rows (no gap between the screens), which FilterFetch3D's maths starts from
+// A middle sub-pixel's 3D pixel, [base] + (i, j) at the 3D's scale, as the full-scale draw reads it.
 ivec4 SubPixel3D(highp ivec2 base, highp int i, highp int j, highp int xscroll)
 {
     highp int scale3D = Scale3D();
 #ifdef WIDE
     return Fetch3DTexel(base + ivec2(i + xscroll * scale3D, j));
 #else
-    // the full-scale draw's fTexcoord at this sub-pixel's center (FilterFetch3D's position with the
-    // filter), then its Fetch3D
+    // The full-scale draw's fTexcoord at this sub-pixel's center, then its Fetch3D.
     highp float _3dxpos = float(xscroll);
     highp float scale3DF = float(scale3D);
     highp vec2 pos = (vec2(base + ivec2(i, j)) + 0.5) / scale3DF;
@@ -1003,10 +834,7 @@ ivec4 SubPixel3D(highp ivec2 base, highp int i, highp int j, highp int xscroll)
 }
 
 #ifdef FILTER2D
-// a filtered pixel whose sub-pixels don't all read the same planes (see main): each sub-pixel as the
-// full-scale filtered draw makes it, from its own planes (the map at the 3D's scale, from [sub0], the
-// first sub-pixel in the map's rows) and 3D (from [block]'s first, SubPixel3D's base), composited,
-// finished and averaged with [block]'s weights (bgr, as oColor takes it)
+// A filtered pixel whose sub-pixels read different planes: each sub-pixel as the full-scale filtered draw makes it, averaged.
 ivec3 FilterDown3D(ivec4 mbright, int dispmode, highp ivec2 sub0, highp ivec2 native, Block3D block, highp int xscroll)
 {
     highp int scale3D = Scale3D();
@@ -1039,9 +867,7 @@ ivec3 FilterDown3D(ivec4 mbright, int dispmode, highp ivec2 sub0, highp ivec2 na
 #endif
 
 #if DOWN3D_MODE == 0 || DOWN3D_MODE == 3
-// the exact composite of a middle pixel's 3D compmodes (bgr, as oColor takes it): each sub-pixel's 3D
-// as the full-scale draw reads it at [block]'s first + (i, j) (SubPixel3D), composited, finished and
-// averaged with [block]'s weights
+// The exact composite of a middle pixel's 3D compmodes: each sub-pixel's 3D as the full-scale draw reads it, weighted average.
 ivec3 MiddleDown3D(ivec4 pixel, ivec4 val2, ivec4 val3, ivec4 mbright, int dispmode, Block3D block, highp int xscroll)
 {
     highp ivec3 sum = ivec3(0);
@@ -1068,8 +894,7 @@ void main()
     int edge = MarginEdge();
     if (edge >= 0 || fTexcoord.x < 0.0 || fTexcoord.x >= 256.0)
     {
-        // a held line takes the wings from an earlier frame's output as they are, as in
-        // kCompositorFS_Nearest_Entry: that output was at this scale too. margins as there too
+        // A held line takes the wings from an earlier frame's output, as in kCompositorFS_Nearest_Entry.
         int row = edge >= 0 ? edge : int(fTexcoord.y);
         ivec4 ctrl = ivec4(texelFetch(ScreenTex, ivec2(256*3, row), 0));
         if ((ctrl.g & 0x20) != 0)
@@ -1089,18 +914,6 @@ void main()
 
     highp int scale3D = Scale3D();
 #ifdef FILTER2D
-    // the output pixel in the map's rows, its native pixel (the same for all its sub-pixels) and its
-    // 3D pixels in the map's rows (Block3DAt from there: the second half's rows are 192 * u3DScale past
-    // its half's rows, a multiple of q, so the counts and weights are those of its half's), whose first's map
-    // texel gives the planes. at an output scale that's a multiple of the map's M, with the 3D's one
-    // too, the output pixel is inside one map texel, whose edges are on 3D pixel edges, so its 3D
-    // pixels are inside it too, and they all read it ((2s + 1) M / (2 S3D) is s / (S3D / M), and S3D / M
-    // is whole). otherwise the block's corner sub-pixels' texels are compared: the texel's x only
-    // depends on the sub-pixel's x and its y on its y, each never decreasing as it grows (the block is
-    // sub0 + (0..count-1) on each axis, with no gap, wide offset or clamp inside it: FilterSubPixel took
-    // those off the output pixel first), so when the first and the last covered sub-pixels share one
-    // every sub-pixel does. when they don't, each sub-pixel's planes are compared with the first's, and
-    // a pixel where any differs is FilterDown3D's
     highp ivec2 outSub = FilterSubPixel();
     Block3D mapBlock = Block3DAt(outSub);
     highp ivec2 sub0 = mapBlock.first;
@@ -1174,8 +987,7 @@ void main()
         {
             // mbright.a == HOFS bit0..7, mbright.b bit7 == HOFS bit8 (sign)
             highp int xscroll = mbright.a - ((mbright.b & 0x80) * 2);
-            // the 3D pixels under the output pixel, in its half's rows (also with the filter), and the
-            // block of the 3D they read, the scroll being whole native pixels
+            // The 3D pixels under the output pixel, in its half's rows (also with the filter), and the block they read.
             Block3D halfBlock = Block3DAt(OutputPixel());
             Block3D block = halfBlock;
             block.first.x += xscroll * scale3D;
@@ -1184,8 +996,7 @@ void main()
 #endif
 
 #if DOWN3D_MODE == 3
-            // no alpha is no 3D in every sub-pixel, one alpha all over the bilinear average, unless
-            // the blend can saturate (BlendSaturates): then it's the exact composite, as for mixed alphas
+            // No alpha is no 3D, one alpha all over is the bilinear average, unless the blend can saturate: then the exact composite.
             int alphas = Down3DAlphas(block);
             if (alphas == 1 && BlendSaturates(val3))
                 alphas = 2;
@@ -1213,9 +1024,7 @@ void main()
 }
 )";
 
-// hi-res display capture: the capture pass (GLCompositor::RunHiresCapture) redoes a frame's display
-// capture at the 3D scale into a bank copy, a GL_R16UI texture of 256 x 256 bank rows at the
-// scale. it draws one triangle over the viewport, which covers the captured rows
+// Hi-res display capture: the capture pass redoes a frame's display capture at the 3D scale into a GL_R16UI bank copy.
 const char* kHiresCaptureVS = R"(#version 320 es
 
 void main()
@@ -1225,11 +1034,7 @@ void main()
 }
 )";
 
-// the capture program's fragment shader is kHiresCaptureFS_Head + kCompositePixelFS +
-// kHiresCaptureFS_Main. it makes the bank word DoCapture (GPU2D_Soft.cpp) would make for this
-// hi-res texel, with the same integer maths, so at 1x it should match the native capture exactly.
-// GPU::OutputCap's program for a capped output has DOWN3D defined and kDown3DTapsFS before the main
-// part (GLCompositor::HiresCaptureDown3DFS)
+// The capture fragment shader makes the bank word DoCapture would make for this hi-res texel, with the same integer maths.
 const char* kHiresCaptureFS_Head = R"(#version 320 es
 
 precision highp float;
@@ -1242,8 +1047,7 @@ uniform int uWideOffset;    // native columns the 3D target has on each side of 
 uniform int uWideTop;       // and the rows above DS line 0 (camera stage 2, with the view shift), 0 without a margin
 uniform int uDstRow;        // the bank row the capture starts at
 
-// per capture line: the 3 planes (columns 0-767) as GPU::HiresCapRecord has them, then 2 control
-// texels: DISPCAPCNT, and the line's info from GLCompositor::RunHiresCapture
+// Per capture line: the 3 planes (columns 0-767) as GPU::HiresCapRecord has them, then DISPCAPCNT and the line's info.
 uniform usampler2D PlanesTex;
 uniform sampler2D _3DTex;
 uniform usampler2D SrcBTex;     // the native source B words of each line
@@ -1253,11 +1057,7 @@ layout(location = 0) out uvec4 oWord;
 )";
 
 const char* kHiresCaptureFS_Main = R"(
-// the 3D pixel at hi-res column x of the middle 256 and hi-res line y, decoded to 6-bit colour and
-// 5-bit alpha as the capture readbacks do (GLRenderer::GetLine shifts the bytes right by 2 and 3,
-// the compute renderer writes c/63 and a/31). classic GL draws polygons in float, so the bytes
-// are arbitrary and a c/63 round trip isn't exact. outside the middle 256 there's no 3D, like the
-// scrolled native line (GPU3D::GetLine)
+// The 3D pixel at hi-res column x and line y as 6-bit color and 5-bit alpha as the readbacks decode it; no 3D outside the middle 256.
 ivec4 Fetch3DCapture(int x, int y)
 {
     if (x < 0 || x >= 256 * uScale)
@@ -1268,17 +1068,6 @@ ivec4 Fetch3DCapture(int x, int y)
 }
 
 #ifdef DOWN3D
-// GPU::OutputCap (experiment K4): with the output capped, the copies are at the output's scale
-// (uScale), while the 3D is p / q times that (u3DRatio). a texel's source A is then made from the 3D
-// pixels under it (Block3DAt), as the capped compositor makes its pixels (GPU::OutputCap3D): in mode 0
-// each is composited as the full-scale capture would, then the 6-bit color is averaged, each weighted
-// by how much of it the texel covers (rounded to nearest), and the alpha bit is set where at least half
-// of that weight has it. modes 1 and 2 composite
-// once, on one 3D pixel made from the block's (Average3DCapture), and mode 3 does that where the
-// block's alphas are the same (Block3DAlphas) and mode 0's maths where they differ or the blend can
-// saturate (BlendSaturates, which modes 1 and 2 are off by, as in the compositor). the word maths
-// after that are the full-scale capture's. the words have 5 bits a channel, so this can't be a box filter of the
-// full-scale copy exactly, only close to it
 
 // Fetch3DCapture at the 3D's scale: column x of the middle 256 and line y, both at [scale3D]
 ivec4 Fetch3DCaptureAt(int x, int y, int scale3D)
@@ -1291,13 +1080,7 @@ ivec4 Fetch3DCaptureAt(int x, int y, int scale3D)
 }
 
 #if DOWN3D_MODE != 0
-// the 3D pixel source A composites in modes 1, 2 and 3, from [block] (its counts and weights) at x, y
-// (as for Fetch3DCaptureAt), decoded as Fetch3DCapture decodes. the block is all inside the middle 256 or
-// all past it, as the scroll is whole native pixels. 1: the plain average from bilinear taps
-// (Bilinear3DBlock, the pass binds the GL_LINEAR sampler), rounded back to a stored byte, and 3
-// the same where the block's alphas are. 2: the color weighted by alpha and the plain average
-// alpha, or the plain color where no pixel has alpha, as a capture of the 3D alone keeps the color
-// of its transparent pixels
+// The 3D pixel source A composites in modes 1 to 3, from [block], decoded as Fetch3DCapture decodes it.
 ivec4 Average3DCapture(int x, int y, Block3D block, int scale3D)
 {
     if (x < 0 || x >= 256 * scale3D)
@@ -1330,8 +1113,7 @@ ivec4 Average3DCapture(int x, int y, Block3D block, int scale3D)
 }
 #endif
 
-// source A of the texel at [frag], capture line [line] and native column [x], [row] being its row
-// in the captured rectangle, all at the output's scale
+// Source A of the texel at [frag], capture line [line] and native column [x], all at the output's scale.
 void SourceADown3D(ivec2 frag, int row, int x, int line, uint capcnt, int xscroll, out ivec4 colA, out bool alphaA)
 {
     int scale3D = uScale * u3DRatio.x / u3DRatio.y;
@@ -1358,8 +1140,7 @@ void SourceADown3D(ivec2 frag, int row, int x, int line, uint capcnt, int xscrol
 #if DOWN3D_MODE != 0
     bool exact = false;
 #if DOWN3D_MODE == 3
-    // past the middle 256 there's no 3D. one alpha all over is exact too where the blend can
-    // saturate (BlendSaturates, never with the 3D alone, whose planes are 0)
+    // Past the middle 256 there's no 3D; one alpha all over is exact too where the blend can saturate.
     if (x3d >= 0 && x3d < 256 * scale3D)
     {
         Block3D texels = block;
@@ -1428,8 +1209,7 @@ void main()
     int x = frag.x / uScale;                // native column
 
     uint capcnt = TexelWord(texelFetch(PlanesTex, ivec2(768, line), 0));
-    // bits 0-8: the 3D X scroll, 9: source B from BankBTex, 10: DoCapture had a source B,
-    // 16-23: the BankBTex row
+    // The bit layout is in docs/code-notes.md.
     uint linectrl = TexelWord(texelFetch(PlanesTex, ivec2(769, line), 0));
     uint mode = (capcnt >> 29) & 0x3u;
 
@@ -1513,8 +1293,7 @@ void main()
         }
         else
         {
-            // DoCapture's branch for a source B bank that isn't in LCDC mode: no B term, and the
-            // alpha only from A
+            // DoCapture's branch for a source B bank not in LCDC mode: no B term, alpha only from A.
             uint rD = ((rA * aA * eva) + 8u) >> 4;
             uint gD = ((gA * aA * eva) + 8u) >> 4;
             uint bD = ((bA * aA * eva) + 8u) >> 4;
@@ -1524,20 +1303,12 @@ void main()
         }
     }
 
-    // the mask is for Adreno 840 (driver 0842.19.11): without it, a word with bit 15 set has high
-    // bits set by here, which the R16UI target saturates to 0xFFFF, so anything opaque came out white
+    // Mask for Adreno 840: without it a word with bit 15 set saturates in the R16UI target and opaque came out white.
     oWord = uvec4(word & 0xFFFFu, 0u, 0u, 0u);
 }
 )";
 
-// filtered 2D (GLCompositor::RunFilter2D). both programs draw kHiresCaptureVS's triangle over their
-// target, and write a texel of two words:
-// - r: the native pixel it shows, as x | (y << 8), y counted from the top of its screen, since a
-//   map entry never leaves the sub-pixel's screen. this keeps a map in R16UI.
-// - g: the key MMPX compares, the color in 6 bits per channel (bits 0-17) and:
-//     bit 18: a 3D slot, where the color is what shows if the 3D is transparent there;
-//     bit 19: a line that stays as it is. the rest of the key is then the pixel's position,
-//             so no two pixels on such lines compare equal and MMPX can't pick them or change them.
+// The target layout is in docs/code-notes.md.
 const char* kFilter2DKeyFS = R"(#version 320 es
 
 precision highp float;
@@ -1605,10 +1376,7 @@ void main()
 //
 // adapted for glsl by hunterk
 //
-// the rules are the same as the app's MmpxPrePassShader (ShaderProgramSource.kt), which only ever
-// assigns a neighbor to J, K, L or M and never blends. here a "color" is a texel from the previous
-// pass (see above): the comparisons and the luminances use its key, and what gets picked carries
-// the native pixel with it. the output is twice the size of SrcTex.
+// The rules are the same as MmpxPrePassShader's (ShaderProgramSource.kt), which only assigns a neighbor to J, K, L or M.
 const char* kFilter2DMmpxFS = R"(#version 320 es
 
 precision highp float;
@@ -1626,16 +1394,14 @@ ivec2 gFrag;    // this texel in the output
 ivec2 gPos;     // this texel's pixel in SrcTex
 int gRowMin;    // SrcTex's first row of this pixel's screen
 
-// the source texel x, y texels away from this one (y grows downwards, rows are DS lines), kept
-// inside this pixel's screen. x is the native pixel, y the key
+// The source texel x, y texels away (y grows downwards), kept inside this pixel's screen; x is the native pixel, y the key.
 uvec2 src(int x, int y)
 {
     ivec2 pos = clamp(gPos + ivec2(x, y), ivec2(0, gRowMin), ivec2(uSrcW - 1, gRowMin + uScreenH - 1));
     return texelFetch(SrcTex, pos, 0).rg;
 }
 
-// BT.709 scaled to integers. a line that stays as it is never counts as darker, so the rules that
-// pick a darker neighbor without comparing it to anything else (the tips below) can't pick it
+// BT.709 scaled to integers; a line that stays as it is never counts as darker, so the tip rules can't pick it.
 int luma(uvec2 c)
 {
     if ((c.y & 0x80000u) != 0u)
@@ -1778,11 +1544,7 @@ void main()
 
 
 
-// GPU 2D shadow renderer (docs/plan-gpu-2d-shadow.md, GPU_Shadow2D.h): what both its programs read.
-// MemTex (R32UI, 256 words a row) holds the flats, extended palettes and palette as Shadow2D::Page_*
-// lays them out, as of the frame's last line, and these are its row offsets. everything is integer
-// maths on whole words, and every field taken out of one is masked (the Adreno note at the end of
-// kHiresCaptureFS_Main), so a line comes out as SoftRenderer would draw it
+// GPU 2D shadow programs' shared source: MemTex (R32UI, 256 words a row) holds the flats and palettes; every field taken is masked.
 const char* kShadow2DMemFS = R"(
 uniform highp usampler2D MemTex;
 
@@ -1821,11 +1583,7 @@ uint ColorWord(uint color, uint flag)
 }
 )";
 
-// the OBJ pass (GLCompositor::RunShadow2DObj): one quad per sprite instance (Shadow2D::Instance) into
-// ObjTex, at native resolution over the view's width (uWideOffset columns are left of X 0), rows
-// unit * 192 + sprite line, and 384 rows further down for the OBJ window (Shadow2D::ObjRows in all).
-// the depth is (priority, OAM index), lowest wins, which is SoftRenderer::DrawSpritePixel's rule for
-// opaque pixels
+// The OBJ pass: one quad per sprite instance into ObjTex at native resolution; lowest (priority, OAM index) wins.
 const char* kShadow2DObjVS = R"(#version 320 es
 
 precision highp float;
@@ -1870,9 +1628,7 @@ flat in uvec4 vMisc;
 layout(location = 0) out uvec4 oObj;
 )";
 
-// SoftRenderer::DrawSprite_Normal for one pixel: R gets what it puts in OBJLine (color or palette
-// index, the flags, priority, opaque), an OBJ window sprite sets G in its own rows (it's drawn as a
-// tiled sprite whatever its mode, as DrawSprite_Normal<true> does). transparent pixels draw nothing
+// SoftRenderer::DrawSprite_Normal for one pixel: R gets the OBJLine word, an OBJ window sprite sets G; transparent draws nothing.
 const char* kShadow2DObjFS_Main = R"(
 void main()
 {
@@ -1964,28 +1720,6 @@ void main()
 }
 )";
 
-// the shadow's passes, kCompositorFS_Nearest_Head with SHADOW2D (and WIDE for a wide view) +
-// kCompositePixelFS + kCompositorFS_Nearest_Main + kShadow2DMemFS + this. all draw quads over the
-// drawn lines.
-// the planes pass (SHADOW2D_PLANES, GLCompositor::RunShadow2DPlanes) rebuilds each native pixel's
-// planes 0-2 the way SoftRenderer::DrawScanline_BGOBJ does (text BGs, normal sprites, BLDCNT blending
-// since increment 5, windows since increment 4, affine and tiled extended BGs since increment 2; no
-// mosaic yet) into PlanesTex, ViewWidth x 384 at 1x with no gap between the screens. the composite
-// (GLCompositor::RunShadow2D), at the output's resolution after the compositor's own pass, reads its
-// native pixel's planes and runs the compositor's own maths on them. the planes don't depend on the
-// sub-pixel while every drawn layer is a text BG, a normal sprite or a 1:1 affine BG, so this is what
-// working them out per sub-pixel gives, for 1/Scale^2 of the layer work (working them out per output
-// pixel cost the Adreno 640 14 ms a frame at 4x).
-// a rotated or scaled BG (Shadow2D::HiresBGs, at 2x and up) is what hi-res is for, so it's sampled at
-// each output pixel's own position instead. the planes pass also writes, into StackTex, the pixel's
-// stack without those BGs and where each of them would go in it, and the affine composite
-// (SHADOW2D_AFFINE, over the runs of such lines) samples just those BGs at the sub-pixel, puts them
-// in and works the planes out from there. so only the rotated layers cost per output pixel, and at
-// the native pixel's first sub-pixel this gives exactly the planes the planes pass wrote. its line
-// constants are uniforms, one draw per run of lines that share them (Shadow2D::AffineRunContinues),
-// so a fragment's BG fetches don't wait on fetching them: an earlier version passed them on as flat
-// varyings from a vertex shader, one quad per line, and the Adreno 640 drew whole groups of those
-// lines black at 8x; fetching them per fragment fixed that but cost the Adreno 640 about twice as much
 const char* kShadow2DVS = R"(#version 320 es
 
 in vec2 vPosition;
@@ -1997,8 +1731,7 @@ void main()
 )";
 
 const char* kShadow2DFS_Main = R"(
-// each line's state block, GPU2D::ShadowStateWords words as Shadow2D::W_* has them, 8 texels a line,
-// with the compositor's drawn bit in word 0 (bit 31)
+// Each line's state block (GPU2D::ShadowStateWords words as Shadow2D::W_*), 8 texels a line; word 0 bit 31 is the drawn bit.
 uniform highp usampler2D LineStateTex;
 // the OBJ pass's output: R the OBJ line pixel, G the OBJ window
 uniform highp usampler2D ObjTex;
@@ -2013,9 +1746,7 @@ uniform highp usampler2D PlanesTex;
 #define SHADOW_OFFSET 0
 #endif
 
-// SoftRenderer::DrawBG_Text for one pixel, at native X nx (any int: past the edges it carries on
-// through the tilemap, as the CPU's X counter does), on line vcount. 0 is transparent (a drawn pixel
-// always has its BG's flag)
+// SoftRenderer::DrawBG_Text for one pixel at native X nx (carries on through the tilemap past the edges); 0 is transparent.
 uint TextBGPixel(int bg, int nx, int vcount, bool unitB, uint dispcnt, uint bgcnt, uint pos)
 {
     int xoff = (int(pos & 0xFFFFu) + nx) & 0x1FF;
@@ -2080,13 +1811,10 @@ uint TextBGPixel(int bg, int nx, int vcount, bool unitB, uint dispcnt, uint bgcn
     return ColorWord(color, 0x01000000u << uint(bg));
 }
 
-// SoftRenderer::DrawBG_Affine (ext false) or DrawBG_Extended's tiled mode (ext true) for BG2 or BG3
-// at x, y: the BG's coordinates in 1/256 pixels, what the CPU's rotX and rotY are at the pixel (any
-// int: past the edges they carry on as x*A does). 0 is transparent
+// SoftRenderer::DrawBG_Affine or DrawBG_Extended's tiled mode for BG2 or BG3 at x, y in 1/256 pixels; 0 is transparent.
 uint RotBGPixel(int bg, int x, int y, bool ext, bool unitB, uint dispcnt, uint bgcnt)
 {
-    // the tile bits of a 128 to 1024 pixel BG. without wrap (BGCNT bit 13), anything past its
-    // edges is transparent
+    // The tile bits of a 128 to 1024 pixel BG; without wrap (BGCNT bit 13) anything past its edges is transparent.
     int size = int((bgcnt >> 14) & 0x3u);
     int coordmask = (0x8000 << size) - 0x800;
     if ((bgcnt & 0x2000u) == 0u && ((x | y) & ~(coordmask | 0x7FF)) != 0)
@@ -2166,8 +1894,7 @@ bool WideBG(int bg, int nx, uint modes, uint left, uint right)
     return nx - 255 <= int((right >> uint(bg * 8)) & 0xFFu);
 }
 
-// the screen column a Wide_Repeat wing pixel repeats: the last two columns on that side, every
-// other one, so a dithered row keeps its pattern (PokeDaisy's EXPAND does the same)
+// The screen column a Wide_Repeat wing pixel repeats: the last two columns alternate, so a dithered row keeps its pattern.
 int RepeatColumn(int nx)
 {
     return nx < 0 ? (nx & 1) : 254 + (nx & 1);
@@ -2184,9 +1911,7 @@ ivec4 PlaneBytes(uint word)
     return ivec4(int(word & 0xFFu), int((word >> 8) & 0xFFu), int((word >> 16) & 0xFFu), int((word >> 24) & 0xFFu));
 }
 
-// SoftRenderer::ColorBlend4, ColorBlend5, ColorBrightnessUp and ColorBrightnessDown (GPU2D_Soft.h), on
-// plane words, with the same packed u32 maths (highp uint wraps like u32), so any EVA/EVB/EVY the
-// block holds gives the CPU's result
+// SoftRenderer's ColorBlend4/5 and brightness up/down on plane words, with the same packed u32 maths, so EVA/EVB/EVY match the CPU.
 uint ColorBlend4(uint val1, uint val2, uint eva, uint evb)
 {
     uint r =  (((val1 & 0x00003Fu) * eva) + ((val2 & 0x00003Fu) * evb) + 0x000008u) >> 4;
@@ -2232,8 +1957,7 @@ uint ColorBrightnessDown(uint val, uint factor, uint bias)
     return rb | g | 0xFF000000u;
 }
 
-// the 2nd target bit a stack entry's flag byte stands for in BLDCNT: sprites 0x1000, 3D 0x0100,
-// BGs and the backdrop their own bit << 8
+// The 2nd target bit a stack entry's flag byte stands for in BLDCNT: sprites 0x1000, 3D 0x0100, others their bit << 8.
 uint BlendTarget2(uint flag)
 {
     if ((flag & 0x80u) != 0u) return 0x1000u;
@@ -2241,8 +1965,7 @@ uint BlendTarget2(uint flag)
     return flag << 8;
 }
 
-// SoftRenderer::ColorComposite. blend is the block's W_Blend (BLDCNT, EVA, EVB), evy the unit's EVY, and
-// win the pixel's window mask (WindowMask[i]), whose bit 0x20 enables the BLDCNT effect there
+// SoftRenderer::ColorComposite; win's bit 0x20 enables the BLDCNT effect at the pixel.
 uint ColorComposite(uint val1, uint val2, uint blend, uint evy, uint win)
 {
     uint coloreffect = 0u;
@@ -2300,9 +2023,7 @@ uint ColorComposite(uint val1, uint val2, uint blend, uint evy, uint win)
     return val1;
 }
 
-// DrawScanline_BGOBJ's accelerated planes from a pixel's stack (top, second, third). unit A takes one
-// of its four branches: 3D on top blending, 3D on top normal or fade, 3D on bottom blending, or no
-// 3D involved. unit B is ColorComposite with planes 1 and 2 cleared
+// DrawScanline_BGOBJ's accelerated planes from a pixel's stack (top, second, third); unit B is ColorComposite with planes 1 and 2 cleared.
 uvec3 StackPlanes(uint top, uint second, uint third, bool unitB, uint blend, uint blendEVY, uint win)
 {
     uint blendCnt = blend & 0xFFFFu;
@@ -2325,8 +2046,7 @@ uvec3 StackPlanes(uint top, uint second, uint third, bool unitB, uint blend, uin
     }
     if (!unitB && (flag2 & 0xC0u) == 0x40u && (blendCnt & 0x01C0u) == 0x0140u)
     {
-        // 3D on bottom, blending. the CPU works out the sprite's EVA and EVB here but only keeps
-        // the effect: the compositor blends with the unit's
+        // 3D on bottom, blending: the CPU works out the sprite's EVA and EVB here but keeps only the effect.
         uint effect = 1u;
         uint target1;
         if      ((flag1 & 0x80u) != 0u) target1 = 0x0010u;
@@ -2340,11 +2060,7 @@ uvec3 StackPlanes(uint top, uint second, uint third, bool unitB, uint blend, uin
     return uvec3(ColorComposite(top, second, blend, blendEVY, win), 0u, 0x07000000u);
 }
 
-// UnitState::CalculateWindowMask's scan of one window up to column x, in closed form. coords is the
-// block's W_Win0 or W_Win1 (x1 in byte 0, x2 in byte 1), winState Win0Active or Win1Active as the line
-// starts. the X state (bit 1) is the carry-in from the line before until an edge at or left of x, then
-// the later of the two edges decides: x1 opens, x2 closes. x2 is checked first, so x1 == x2 only
-// closes. inside takes the Y state (bit 0) too. the recorder keeps lines with other bits set on the CPU
+// UnitState::CalculateWindowMask's scan of one window up to column x in closed form; x2 is checked first, so x1 == x2 only closes.
 bool InsideWindow(int x, uint coords, uint winState)
 {
     int x1 = int(coords & 0xFFu);
@@ -2361,9 +2077,7 @@ bool InsideWindow(int x, uint coords, uint winState)
     return open && (winState & 0x1u) != 0u;
 }
 
-// CalculateWindowMask's WindowMask[x] for column x 0..255: WINOUT, over it the OBJ window where an
-// OBJ window sprite drew (objWin), then window 1, then window 0. winCnt is the block's W_WinCnt
-// (WinCnt[0-3]: WIN0 in, WIN1 in, WINOUT, the OBJ window)
+// CalculateWindowMask's WindowMask[x]: WINOUT, then the OBJ window, then window 1, then window 0.
 uint WindowMask(int x, uint dispcnt, uint win0, uint win1, uint winCnt, uint winState, bool objWin)
 {
     uint mask = (winCnt >> 16) & 0xFFu;
@@ -2376,8 +2090,7 @@ uint WindowMask(int x, uint dispcnt, uint win0, uint win1, uint winCnt, uint win
     return mask;
 }
 
-// a word's bits as a signed int, and a halfword's sign-extended, by arithmetic (no conversion that
-// would have to keep the bit pattern)
+// A word's bits as a signed int, and a halfword sign-extended, by arithmetic.
 int AsInt(uint w)
 {
     return (w & 0x80000000u) != 0u ? -int(~w) - 1 : int(w);
@@ -2390,16 +2103,13 @@ int S16(uint w)
 }
 
 #ifdef SHADOW2D_PLANES
-// DrawPixel_Accel's 3-entry stack, top first (pushes past the third only count), and the same stack
-// without the BGs the composite samples at sub-pixels
+// DrawPixel_Accel's 3-entry stack, top first (pushes past the third only count), and the same without the BGs sampled per sub-pixel.
 #define PUSH(v) { if (found == 0) top = (v); else if (found == 1) second = (v); else if (found == 2) third = (v); found++; }
 #define PUSH_NA(v) { if (foundNA == 0) na0 = (v); else if (foundNA == 1) na1 = (v); else if (foundNA == 2) na2 = (v); foundNA++; }
 
 void main()
 {
-    // one native pixel: PlanesTex's rows are the lines with no gap between the screens, and its
-    // columns start SHADOW_OFFSET left of X 0, so the native X is signed: the wings are negative or
-    // past 255
+    // One native pixel: PlanesTex rows are the lines with no gap; columns start SHADOW_OFFSET left of X 0, so native X is signed.
     highp ivec2 frag = ivec2(gl_FragCoord.xy);
     int row = frag.y;
     int line = row >= 192 ? row - 192 : row;
@@ -2424,9 +2134,7 @@ void main()
     bool bg0Is3D = (flags & 0x800u) != 0u;
     bool wing = nx < 0 || nx > 255;
 
-    // Shadow2D::Wide_Repeat: on a line where a BG in that mode shows a pixel at the screen's edge
-    // column, the wing on that side is the screen's last two columns again, everything in them, so
-    // this pixel is worked out as theirs (the composite takes the 3D from there too)
+    // Shadow2D::Wide_Repeat: a BG pixel at the edge column makes the wing repeat the last two columns, so work this pixel out as theirs.
     bool repeat = false;
     if (wing && (s6.z & 0xAAu) != 0u)
     {
@@ -2444,8 +2152,7 @@ void main()
         }
     }
 
-    // BG2 and BG3 as rotation/scaling BGs (Shadow2D::F_AffineShift and F_ExtShift), and the ones of
-    // them the composite samples at sub-pixels (F_HiresShift), as BG bits
+    // BG2 and BG3 as rotation/scaling BGs, and those the composite samples at sub-pixels, as BG bits.
     uint affineMask = ((flags >> 25) & 0x3u) << 2;
     uint rotMask = affineMask | (((flags >> 27) & 0x3u) << 2);
     uint hiresMask = ((flags >> 18) & 0x3u) << 2;
@@ -2456,8 +2163,7 @@ void main()
         s4 = texelFetch(LineStateTex, ivec2(4, row), 0);    // BG3 rotation C-D, window 0-1 coords, WINCNT
     }
 
-    // the line's OBJ pixel, if the BG pass shows sprites (LayerEnable bit 4). past the edge only in
-    // the sprites' wide mode 1, or 3 (Shadow2D::Wide_Behind3D) for a sprite behind the 3D layer
+    // The line's OBJ pixel if the BG pass shows sprites; past the edge only in sprite wide mode 1, or 3 for a sprite behind the 3D.
     uint obj = 0u;
     uint objWide = (s6.z >> 8) & 0x3u;
     if ((flags & (0x10u << 3)) != 0u && (!wing || objWide == 1u || objWide == 3u))
@@ -2471,10 +2177,7 @@ void main()
             obj = 0u;
     }
 
-    // the pixel's window mask, DrawScanline_BGOBJ's WindowMask[i]: bits 0-3 the BGs (BG0 also the 3D
-    // layer), 4 the sprites, 5 the BLDCNT effect, all set with windows off. past the edges it's the
-    // edge column's, and with the edge patch (WideView or WideCheck, Shadow2D::F_WinEdge) columns 0
-    // and 255 have their neighbour's, the OBJ window included
+    // The pixel's window mask (bits 0-3 BGs, 4 sprites, 5 BLDCNT effect); past the edges it's the edge column's.
     uint win = 0xFFu;
     if ((dispcnt & 0xE000u) != 0u)
     {
@@ -2487,13 +2190,7 @@ void main()
         win = WindowMask(wx, dispcnt, s4.y, s4.z, s4.w, s5.x, objWin);
     }
 
-    // DrawScanlineBGMode's order backwards (priority 0 first, and in a priority the sprites, then
-    // BG0 to BG3): the first three opaque layers are DrawPixel_Accel's stack. the 3D layer is the
-    // placeholder, opaque everywhere its window bit is set. a rotation/scaling BG is at the CPU's
-    // rotX and rotY for the pixel, the line's latched reference point plus nx steps of A and C.
-    // the composite's stack leaves out the BGs it samples at sub-pixels, so it goes on to the first
-    // three opaque layers of the rest, and keeps where those BGs come in it (3 for nowhere: below
-    // its third entry, or not drawn at this pixel)
+    // DrawScanlineBGMode's order backwards: the first three opaque layers are DrawPixel_Accel's stack; the 3D layer is a placeholder.
     uint top = 0u, second = 0u, third = 0u;
     int found = 0;
     uint na0 = 0u, na1 = 0u, na2 = 0u;
@@ -2550,12 +2247,6 @@ void main()
             }
         }
     }
-    // then the backdrop, and under it the second plane as the pass starts: 0. SoftRenderer clears it
-    // with EngineBNoHold (debug builds, where check runs). without it, unit A's pass starts with
-    // what unit B's last pass left, which is always 0, but unit B's starts with unit A's leftover
-    // from the same line: the recorder keeps the unit B lines that could read it (a backdrop alpha
-    // blend) on the CPU. the third plane's leftover under that is never read: with nothing over
-    // the backdrop, the planes only take ColorComposite(backdrop, plane 2)
     uint backdrop = ColorWord((s6.x >> 16) & 0xFFFFu, 0x20000000u);
     PUSH(backdrop)
     PUSH_NA(backdrop)
@@ -2567,16 +2258,12 @@ void main()
     oStack = uvec4(na0, na1, na2, win | (uint(at2) << 8) | (uint(at3) << 10) | (repeat ? 0x1000u : 0u));
 }
 #else
-// the composite's output pixel: its PlanesTex row (the lines with no gap between the screens), its
-// native X, floor(sub-pixel / scale), signed (the wings are negative or past 255), and where it is in
-// that native pixel (0..scale-1 each way). fTexcoord gets the pixel's center as the compositor's
-// vertex shader would give it
+// The composite's output pixel: its PlanesTex row, signed native X (wings are negative or past 255), and its sub-pixel in that pixel.
 void OutputPixel(out int row, out int nx, out ivec2 sub)
 {
     highp ivec2 frag = ivec2(gl_FragCoord.xy);
     int scale = int(u3DScale);
-    // the output has 2 padding lines between the screens, and the top screen's lines start WIDE_TOP
-    // rows down (the margins are never drawn here, see GLCompositor::BuildShadow2DQuads)
+    // The output has 2 padding lines between the screens and the top screen starts WIDE_TOP rows down; margins are never drawn here.
     int screen = frag.y >= (194 + 2 * WIDE_MARGIN) * scale ? 1 : 0;
     int subY = frag.y - (screen != 0 ? 194 + 2 * WIDE_MARGIN : WIDE_TOP) * scale;
     row = screen * 192 + subY / scale;
@@ -2628,9 +2315,7 @@ vec4 ShadowColor(uint p0, uint p1, uint p2, int row)
 }
 
 #ifdef SHADOW2D_AFFINE
-// the run's constants (Shadow2D::PackAffineLine, GLCompositor::RunShadow2D): its first line's (uAffineRow)
-// reference points (X2, Y2, X3, Y3), BG2's and BG3's A, B, C and D, then the flags, DISPCNT's BG
-// bases and extended palette bit with EVY in the low byte, BGCNT 2-3, and BLDCNT with EVA and EVB
+// The run's constants: its first line's reference points, BG2 and BG3's A, B, C, D, then flags, DISPCNT bits, BGCNT 2-3 and BLDCNT.
 uniform ivec4 uAffineRef;
 uniform ivec4 uAffineRot2;
 uniform ivec4 uAffineRot3;
@@ -2638,8 +2323,7 @@ uniform uvec4 uAffineLine;
 uniform int uAffineRow;
 // set for a run of lines whose constants change: each fragment reads its line's from the block
 uniform bool uAffinePerLine;
-// the planes pass's stack without the BGs sampled here (GLCompositor::RunShadow2D binds it on
-// PlanesTex's unit, which this doesn't read)
+// The planes pass's stack without the BGs sampled here; bound on PlanesTex's unit, which this doesn't read.
 uniform highp usampler2D StackTex;
 
 int FloorDiv(int a, int b)
@@ -2647,8 +2331,7 @@ int FloorDiv(int a, int b)
     return a >= 0 ? a / b : -((b - 1 - a) / b);
 }
 
-// DrawPixel_Accel's stack with v pushed in at position at (0 = on top): what was there and below
-// moves down, and the third falls out
+// DrawPixel_Accel's stack with v pushed in at position at (0 = top); the rest moves down and the third falls out.
 void StackInsert(inout uint t0, inout uint t1, inout uint t2, uint v, int at)
 {
     if (at == 0)
@@ -2714,10 +2397,7 @@ void main()
     bool unitB = (flags & 0x1u) != 0u;
     uint affineMask = (flags >> 25) & 0x3u;
 
-    // each BG at the sub-pixel's own position: the CPU's rotX and rotY at the native pixel (the
-    // reference point plus nx steps of A and C), plus sub.x/scale of a step along the line and
-    // sub.y/scale of a line's (B and D), all in integers, floored. the native pixel's first
-    // sub-pixel is the CPU's pixel exactly
+    // Each BG at the sub-pixel's own position: rotX and rotY at the native pixel plus sub/scale of a step, in integers, floored.
     uint a2 = 0u, a3 = 0u;
     if (at2 < 3)
         a2 = RotBGPixel(2, ref.x + nx * rot2.x + FloorDiv(sub.x * rot2.x + sub.y * rot2.y, scale),
@@ -2728,8 +2408,7 @@ void main()
                            ref.w + nx * rot3.z + FloorDiv(sub.x * rot3.z + sub.y * rot3.w, scale),
                         (affineMask & 0x2u) == 0u, unitB, dispcnt, bgcnt3);
 
-    // the deeper one goes in first, so the other's position still holds. in the same priority
-    // BG3 is drawn first, under BG2
+    // The deeper one goes in first so the other's position still holds; in the same priority BG3 is drawn first, under BG2.
     if ((bgcnt3 & 0x3u) >= (bgcnt2 & 0x3u))
     {
         if (a3 != 0u) StackInsert(t0, t1, t2, a3, at3);
@@ -2767,8 +2446,7 @@ void main()
         fTexcoord.x += float(RepeatColumn(nx) - nx);
     else if (nx < 0 || nx > 255)
     {
-        // a box carried past the edge (Shadow2D::W_CarryLeft and W_CarryRight, Carry_*): the edge
-        // column of the row the line takes its color from, its 3D and brightness included
+        // A box carried past the edge: the edge column of the row the line takes its color from, 3D and brightness included.
         uint carry = nx < 0 ? texelFetch(LineStateTex, ivec2(0, row), 0).y : texelFetch(LineStateTex, ivec2(7, row), 0).w;
         int d = nx < 0 ? -nx : nx - 255;
         if ((carry & 0x80000000u) != 0u && d <= int((carry >> 20) & 0xFu))
@@ -3491,18 +3169,6 @@ void main()
 }
 )";
 
-// the frontend's depth of field (GLCompositor::RenderDepth): the top half's depth, drawn over the
-// main draw's half 0 quad into an RGBA8 target of the output's width by the half's rows, after
-// kCompositorVS (WIDE defined for a wide view). each pixel takes the 3D pixel at its center, so a
-// capped output reads one rather than an average. 24-bit values in RGB, high byte in R: the 3D's
-// depth (GLRenderer::ResolveDepth, at least 1) where 3D shows on top, 0xFFFFFF where its 3D is
-// transparent and what's behind it shows, and 0 where there's nothing to blur: 2D on top (compmode 1
-// blends 2D over the 3D, 5-7 have none), another display mode, or a hi-res captured line. A holds
-// flags: 1 for those 0 pixels, 2 for the transparent ones, 4 where the 3D read is W-buffered, 8
-// where a polygon under another camera than the frame's (DepthCamera) drew the 3D that shows, 16
-// where such a polygon's sun shadow falls on it (SunShadows), and 32 where a light texture's polygon
-// (Renderer3D::SetLightTextures) drew it. where a UI texture's polygon (Renderer3D::SetUiTextures)
-// drew it, the 3D counts as 2D on top: 0 with flags 1 and 64. 128 is kept for later
 const char* kCompositorDepthFS = R"(#version 320 es
 
 precision highp float;
@@ -3548,9 +3214,7 @@ vec4 EncodeDepth(ivec2 value)
                 float(value.y)) / 255.0;
 }
 
-// the 3D at native position (xpos, row) of the target, with the same maths as Fetch3D: its depth
-// and its flags where it's drawn, BEHIND_3D where it's transparent or past the target's sides, and
-// NO_DEPTH as 2D on top where a UI texture drew it
+// The 3D at native position (xpos, row) with Fetch3D's maths: depth and flags, BEHIND_3D where transparent, NO_DEPTH under a UI texture.
 ivec2 Depth3D(float xpos, float row)
 {
 #ifdef WIDE
@@ -3572,8 +3236,7 @@ ivec2 Depth3D(float xpos, float row)
 
 void main()
 {
-    // half 0's texture coordinates run from -top to 192 + bottom (GLCompositor::SetupCompVertices),
-    // and a margin pixel takes its edge line's control word, as the main draw's does (MarginEdge)
+    // Half 0's texture coordinates run from -top to 192 + bottom, and a margin pixel takes its edge line's control word.
 #ifdef WIDE
     float row3D = fTexcoord.y + float(uWideTop);
 #else
@@ -3587,9 +3250,7 @@ void main()
     ivec2 depth = ivec2(NO_DEPTH, FLAG_2D);
     if (fTexcoord.x < 0.0 || fTexcoord.x >= 256.0 || fTexcoord.y < 0.0 || fTexcoord.y >= 192.0)
     {
-        // a wing or margin pixel: only the 3D goes there, on the lines that show it (WingPixel). a
-        // wing whose row carries the screen's edge (bit 19 left, bit 20 right, GLCompositor::RunWideField)
-        // shows that 2D instead; the margin rows keep the 3D
+        // A wing or margin pixel: only the 3D goes there, on lines that show it; a carried wing shows that 2D instead.
 #ifdef WIDE
         bool carried = uWideField != 0 && fTexcoord.y >= 0.0 && fTexcoord.y < 192.0
                        && (mbright.b & (fTexcoord.x < 0.0 ? 0x08 : 0x10)) != 0;
@@ -3624,10 +3285,7 @@ void main()
 )";
 
 
-// the field edge carry: GLCompositor::RunWideField's draw over the wings, scissored to one of them.
-// a flagged row's wing pixel takes one of the last two columns on its side, alternating so a
-// dithered band keeps its pattern (the shadow's RepeatColumn picks the same), at the same
-// sub-pixel, from the copy of the output's edges (DS columns 0, 1, 254, 255, each uScale texels wide)
+// The field edge carry draws one scissored wing at a time, alternating the last two edge columns so dither keeps its pattern.
 const char* kWideFieldFS = R"(#version 320 es
 
 precision highp float;

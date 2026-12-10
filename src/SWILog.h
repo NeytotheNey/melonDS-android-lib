@@ -19,13 +19,7 @@
 #ifndef MELONDS_SWILOG_H
 #define MELONDS_SWILOG_H
 
-// SWI boundary logging hooks, only built with MELONADE_SWI_LOG (the PC test
-// harness in tools/swi-harness). The core only reports SWI entries and jumps;
-// the harness implements these functions and decides what to record.
-//
-// Only state visible at the SWI boundary is passed on: the SVC instruction in
-// the caller's code, the caller's registers, and jumps that land back on the
-// caller's return address. Nothing executed inside the BIOS is reported.
+// SWI boundary hooks (MELONADE_SWI_LOG only), clean room: the core reports only what the caller can see at the SWI boundary.
 
 #ifdef MELONADE_SWI_LOG
 

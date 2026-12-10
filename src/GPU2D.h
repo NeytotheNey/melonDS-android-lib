@@ -29,8 +29,7 @@ class GPU;
 namespace GPU2D
 {
 
-// the Unit state the renderer reads. Unit is built around it, so a line's snapshot is a plain copy
-// (see LineJob). the registers only the CPU or the per-line updates use stay in Unit
+// The Unit state the renderer reads, so a line snapshot is a plain copy.
 struct UnitState
 {
     u32 Num;
@@ -115,8 +114,7 @@ public:
 
     void CheckWindows(u32 line);
 
-    // per-line state updates that go with drawing a scanline. the renderer only reads snapshots
-    // of the Unit, so these run around taking them in GPU::StartHBlank (line = VCount)
+    // Per-line state updates run around the snapshots in GPU::StartHBlank.
     void PreDrawScanline(u32 line);
     void PostDrawScanline(u32 line);
     void ResetOBJMosaicCounters();
@@ -147,36 +145,19 @@ private:
     melonDS::GPU& GPU;
 };
 
-// the accelerated line format (OpenGL/Compute 3D, or the wide check): per line, planes 0-2 of 256
-// words and a control word. after a screen's 192 lines come its WideMelon wing planes: per line,
-// planes 0-2 of the left wing's pixel, then of the right one's, as SoftRenderer::DrawWingPlanes
-// writes them on lines with 3D wings (control word bit 18). they're in the screen's buffer so they
-// always belong to the frame being composited, POWCNT's screen swap included
 constexpr int AccelLineWords = 256*3 + 1;
 constexpr int WingPlanesWords = 6;
 constexpr int AccelWingPlanesStart = AccelLineWords * 192;
-// then the GPU 2D shadow renderer's per-line state (Shadow2DRecorder, GPU_Shadow2D.h): ShadowStateWords
-// per line, written when each line's job is built while the recorder is on. it's in the screen's
-// buffer for the same reason as the wing planes, and GPU::LogHash2D doesn't read it
 constexpr int ShadowStateWords = 32;
 constexpr int AccelShadowStateStart = AccelWingPlanesStart + WingPlanesWords * 192;
-// then, in unit A's buffer only, the weather layer (GPU::SetWideWeather): per line, 256 words, the
-// weather sprites' pixels as SoftRenderer::DrawWeatherLayer writes them on lines with 3D wings while
-// it's on (r, g, b as in plane 0, the top byte nonzero where a sprite is opaque)
 constexpr int AccelWeatherStart = AccelShadowStateStart + ShadowStateWords * 192;
 constexpr int AccelFramebufferWords = AccelWeatherStart + 256 * 192;
-// the OAM slots the weather layer draws: White 2's rain and snow
-// (perf_logs/2026-12-09-w2-weather/FINDINGS.md)
+// The OAM slots the weather layer draws: White 2's rain and snow.
 constexpr u32 WeatherFirstSlot = 4, WeatherLastSlot = 27;
-// in a wing's plane 2, next to the compmode (bits 24-27): show the 3D pixel as opaque, whatever
-// the 3D at the edge is (see SoftRenderer::DrawWingPlanes)
+// Wing plane 2 bits 24-27 beside the compmode: show the 3D pixel as opaque.
 constexpr u32 WingRaw3D = 1u << 28;
 
-// one HBlank's worth of 2D drawing: the BG/OBJ pass of the current line and the sprites of the
-// next one, for both Units. GPU::StartHBlank builds it on the emulator thread, and the renderer
-// draws only from it plus VRAM (and its flat copies), and palette and OAM through its pointers.
-// with threaded 2D, jobs wait in a ring until the 2D thread draws them, and display capture lines
-// with an accelerated 3D renderer wait until line 192 (see GPU::Begin2DJob)
+// One HBlank of 2D drawing built by GPU::StartHBlank; the renderer draws only from it plus VRAM.
 struct LineJob
 {
     bool DrawBG;            // DrawScanline(Line) for both Units
@@ -193,10 +174,10 @@ struct LineJob
     u32* Framebuffer[2];    // per Unit, as assigned when the job was built (POWCNT can swap them)
     u32* Line3D;            // unit A's 3D line, or null when this line didn't fetch it (the renderer keeps the last one)
     bool Fetch3DLine;       // held for display capture: Line3D is fetched when the job is drawn (GPU::Flush2DDeferred)
-    bool Abort3DLine;       // and GPU3D::AbortFrame as it was when the job was built (RenderXPos is above). set on every line that captures 3D
+    bool Abort3DLine;       // GPU3D::AbortFrame as it was when the job was built, set on every line that captures 3D
     u32 VRAMMap_LCDC;       // VRAM display and display capture only use LCDC banks
     bool ScreensEnabled;    // POWCNT1 bit 0 as latched at the frame start: clear = both screens black
-    bool HiresCapture;      // Accelerated, GPU::HiresCapture and the compositor's pass would run: capture lines fill the record, VRAM display lines get the flag
+    bool HiresCapture;      // Accelerated, GPU::HiresCapture and the compositor's pass would run: capture lines fill the record
     bool EngineBNoHold;     // GPU::EngineBNoHold: passes can follow each other in any order, so each starts with its second plane clear
     bool EngineBDrawn;      // held for display capture: engine B's part is drawn already, only engine A's is left
     const u8* Palette;      // palette and OAM as they were when the job was built: a copy for a queued job (see GPU::Start2DJob)
@@ -209,8 +190,7 @@ struct LineJob
 
     u16 DispFIFOBuffer[256]; // unit A's, only copied when it uses the display FIFO
 
-    // queued jobs keep their own copy of the 3D line (Line3D points here), since the 3D renderer
-    // reuses its line buffer before the 2D thread gets to the job
+    // Queued jobs keep their own copy of the 3D line, since the 3D renderer reuses its buffer.
     u32 Line3DBuffer[256];
 };
 
@@ -221,13 +201,11 @@ public:
 
     virtual ~Renderer2D() {}
 
-    // the only drawing entry point: everything a line needs comes in the job. engines says which
-    // units' parts of it to draw, in order
+    // The only drawing entry point: the job carries everything a line needs.
     virtual void RunJob(const LineJob& job, u32 engines = EngineA | EngineB) = 0;
 
     virtual void VBlankEnd(Unit* unitA, Unit* unitB) = 0;
-    // GPU::SetWideWeather: forgets the weather sprites drawn ahead for the next line, for a reset or a
-    // savestate load, so the next weather row starts empty instead of showing older pixels
+    // Forgets weather sprites drawn ahead, on reset or savestate load.
     virtual void DropWeatherSprites() {}
 
     void SetFramebuffer(u32* unitA, u32* unitB)

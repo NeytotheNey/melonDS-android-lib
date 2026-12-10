@@ -1,17 +1,4 @@
-/*
-    Test runner of the SWI test ROM, built once per CPU (-DARM9 / -DARM7).
-    Runs the generated test table (tests_arm9.h / tests_arm7.h from
-    gen_tests.py) and writes one fixed-size record per test to the results
-    area in main RAM (layout.h). See gen_tests.py for the record layout.
-
-    -DTWL (DSi-mode ROM) adds two test kinds (SWI sequences for SHA1/RSA,
-    flag-only source checks), the DSi7 IF2 check bits in the IRQ tests, and a
-    stricter rule for registers GBATEK gives no result for: they are stored
-    only when they are a small value (up to FFh), equal to an input or a
-    RAM/IO/VRAM address (02000000h-06FFFFFFh);
-    anything else is only flagged, so no word the DSi BIOS loaded from itself
-    can reach the results.
-*/
+/* Test runner of the SWI test ROM, built per CPU (-DARM9 / -DARM7); writes one record per test to the results area (layout.h). */
 
 #include "layout.h"
 
@@ -176,8 +163,7 @@ static volatile u32* irq_flags(void)
 #endif
 }
 
-/* clean room: values that look like BIOS addresses (or data loaded from the
-   BIOS) are never stored raw, only flagged */
+/* clean room: values that look like BIOS addresses or BIOS data are never stored raw, only flagged */
 static int bios_range(u32 v)
 {
 #if defined(ARM9)
@@ -193,8 +179,7 @@ static int bios_range(u32 v)
 #if defined(TWL)
 static int store_ok(u32 v, const u32* in, int n)
 {
-    /* small values up to FFh (a byte at most; on the ARM7 that range is the BIOS
-       exception vectors), an input value, or an address in RAM/IO/VRAM */
+    /* small values up to FFh, an input value, or an address in RAM/IO/VRAM */
     if (v <= 0xFF) return 1;
     for (int i = 0; i < n; i++)
         if (v == in[i]) return 1;
@@ -224,9 +209,7 @@ static u32 fnv_word(u32 h, u32 val)
     return h;
 }
 
-/* every hash starts from the platform and the test id, so equal data in two
-   tests (or in DS and DSi mode) gives different hashes: only the same test
-   on the two BIOSes can be compared */
+/* every hash starts from the platform and test id, so only the same test on the two BIOSes compares */
 #if defined(TWL)
 #define HASH_PLATFORM 0x004C5754    /* "TWL" */
 #else
@@ -280,9 +263,7 @@ static void irq_reset(void)
 }
 
 #if defined(TWL) && defined(ARM7)
-/* a real IF2 IRQ for the IntrWait tests: the AES engine (GBATEK "DSi AES I/O
-   Ports") with our own key encrypts one block, started by the IRQ handler on
-   the first timer 3 IRQ (aes_kick), and raises IF2 bit 12 when done */
+/* a real IF2 IRQ for the IntrWait tests: our own key's AES block, started on the first timer 3 IRQ, raises IF2 bit 12 */
 extern volatile u32 aes_kick;
 #define REG_AES_CNT   0x04004400
 #define REG_AES_BLK   0x04004404
@@ -314,9 +295,7 @@ static void aes_stop(void)
 #endif
 
 #if defined(TWL)
-/* flags-only record (source checks, calls that get address 0 as an input):
-   bit 0 output region unchanged, bits 1-4 r0-r3 unchanged, bit 5 r0 = 0,
-   bit 6 r0 = 1 (F_FLAGSONLY only); no bytes, hash, registers or cycles */
+/* The bit layout is in docs/code-notes.md. */
 static void flags_only(const test_t* t, swi_io* io, volatile u32* rec, u32 base)
 {
     u32 f = 1;
@@ -415,8 +394,7 @@ static void run_test(const test_t* t, volatile u32* rec)
     u32 scratch = 0;
     if (t->kind == K_TABLE)
     {
-        /* GBATEK table SWIs: never store what they return, only a salted hash of
-           r0 (the result) and, for r1-r3, whether they stayed as passed in */
+        /* GBATEK table SWIs: never store what they return, only a salted hash of r0 and whether r1-r3 stayed */
         u32 cycles = 0;
         scratch = 0xE;
         for (u32 n = 0; n < t->p[1]; n++)
@@ -433,10 +411,7 @@ static void run_test(const test_t* t, volatile u32* rec)
     }
     else if (t->kind == K_PROCS)
     {
-        /* GetBootProcs returns BIOS addresses: two calls with r2 = p[0] and p[1],
-           and only these flags per register n (bits 4n+0..3): zero in both calls,
-           equal to the r2 passed in both calls, the same in both calls, equal to
-           the register passed in (both calls) */
+        /* GetBootProcs returns BIOS addresses: store only per-register flags from two calls (zero, equal, same, equal to input) */
         u32 o[2][4], cycles = 0, f = 0;
         for (int c = 0; c < 2; c++)
         {
@@ -490,8 +465,7 @@ static void run_test(const test_t* t, volatile u32* rec)
         }
         io.cycles = cycles;
         extra[0] = calls;
-        /* SHA1 context callback field (p[1] = its offset in the output region + 1):
-           BIOS addresses are stored as 0, our own callback as a marker */
+        /* SHA1 context callback field: BIOS addresses are stored as 0, our own callback as a marker */
         if (t->p[1])
         {
             u32 a = dst_base(t) + t->p[1] - 1;
@@ -517,8 +491,7 @@ static void run_test(const test_t* t, volatile u32* rec)
     else if (t->kind == K_IRQ)
     {
         irq_reset();
-        /* start every IRQ test at the same point of the frame (VCOUNT 100) so
-           VBlank timing does not depend on how long the earlier tests took */
+        /* start every IRQ test at VCOUNT 100 so VBlank timing doesn't depend on earlier tests */
         while (REG16(REG_VCOUNT) == 100) {}
         while (REG16(REG_VCOUNT) != 100) {}
         volatile u32* flags = irq_flags();
@@ -638,9 +611,7 @@ static void run_test(const test_t* t, volatile u32* rec)
     Hdr[HDR_CURRENT] = 0xFFFFFFFF;
 }
 
-/* called by the traps in crt.S (jump to 0, CPU exception) with what they
-   saved: kind, CPSR, lr, r0-r3. BIOS-range values are only flagged in
-   HDR_TRAP bits 8 (lr) and 9-12 (r0-r3). */
+/* called by the crt.S traps with kind, CPSR, lr, r0-r3; BIOS-range values are only flagged in HDR_TRAP bits 8-12 */
 extern volatile u32 trap_save[8];
 
 void trap_finish(void)
@@ -658,9 +629,7 @@ void trap_finish(void)
     halt_forever();
 }
 
-/* ------------------------------------------------------------------ */
-/* SoftReset (mode 2). Variants 0-4 are ARM9, 5-6 ARM7; see gen_tests.py */
-/* ------------------------------------------------------------------ */
+/* SoftReset (mode 2): variants 0-4 are ARM9, 5-6 ARM7; see gen_tests.py. */
 
 #define SR_ID_BASE 0xF000
 
@@ -735,8 +704,7 @@ void sr_finish(void)
     volatile u32* rec = (volatile u32*)(RES_BASE + REC_SIZE);
     rec[W_ID] = SR_ID_BASE + variant;
     rec[W_STATUS] = ST_RETURNED;
-    /* r0-r12 and the banked sp/lr: BIOS-range values are only flagged (bit n
-       of W_START+11 = sr_save word n) */
+    /* r0-r12 and banked sp/lr: BIOS-range values are only flagged (bit n of W_START+11 = sr_save word n) */
     u32 masked = 0;
     u32 v[21];
     for (int i = 0; i < 21; i++)

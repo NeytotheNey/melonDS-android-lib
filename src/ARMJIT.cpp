@@ -190,8 +190,7 @@ bool Enabled = false;
 namespace
 {
 
-// the JIT's memory regions (ARMJIT_Memory::ClassifyAddress9/7), with VRAM split by where it's mapped and palette, OAM
-// and the GBA slot taken out of memregion_Other
+// The JIT's memory regions, with VRAM split by mapping and palette, OAM and GBA slot out of memregion_Other.
 enum
 {
     Region_Main,
@@ -360,8 +359,7 @@ void NoteTransfer(u32 num, bool write, u32 addr, u32 words, const void* returnAd
     if (words > 1 && ClassifyRegion(nds, num, addr + (words - 1) * 4) != region)
         stream.Cross++;
 #if defined(__aarch64__)
-    // a block transfer compiled with a fast path has its slow path in the second code region, reached only once the fault
-    // handler patched the fast path into a call to it (RewriteMemAccess)
+    // A fast-path block transfer's slow path sits in the second code region, reached after RewriteMemAccess.
     if (nds.JIT.JITCompiler.IsOutOfLineCode(returnAddress))
         stream.Patched++;
     else
@@ -447,11 +445,7 @@ void EndFrame() noexcept
 
 }
 
-// melonade: the whole block transfer straight in host memory when every word is in one plain region (debug.melonade.ldmdirect).
-// ARM9: ITCM, DTCM or main RAM at 0x02xxxxxx; ARM7: main RAM at 0x02xxxxxx, or ARM7 WRAM at 0x038xxxxx-0x03Fxxxxx on the DS.
-// Same words, same order and the same code invalidation per word as SlowRead/SlowWrite would do; false (nothing done) for
-// anything else: another region, a transfer that leaves its region, wraps inside its memory or wraps the address space.
-// addr is word aligned already
+// Direct host-memory block transfer when all words are in one plain region; false means nothing was done.
 template <bool Write, int ConsoleType>
 bool DirectBlockTransfer9(u32 addr, u64* data, u32 num, ARMv5* cpu)
 {
@@ -484,8 +478,7 @@ bool DirectBlockTransfer9(u32 addr, u64* data, u32 num, ARMv5* cpu)
     if (addr < cpu->ITCMSize)
         return false;
 
-    // DTCM next. It's one aligned block (DTCMMask is all high bits), [DTCMBase, DTCMBase | ~DTCMMask]. When it's off
-    // (base FFFFFFFF, mask 0) no word aligned address is in it, which matches (addr & 0) != FFFFFFFF
+    // DTCM is one aligned block; when off (base FFFFFFFF, mask 0) no aligned address matches.
     u32 dtcmStart = cpu->DTCMBase;
     u32 dtcmEnd = cpu->DTCMBase | ~cpu->DTCMMask;
     if (addr >= dtcmStart && last <= dtcmEnd)
@@ -507,8 +500,7 @@ bool DirectBlockTransfer9(u32 addr, u64* data, u32 num, ARMv5* cpu)
     if (addr <= dtcmEnd && last >= dtcmStart)
         return false;
 
-    // main RAM, which ARM9Read32/ARM9Write32 (NDS and DSi) read and write at MainRAM[addr & MainRAMMask], invalidating code
-    // first on writes. The DSi's mirror at 0x0C000000 takes the per-word path
+    // Main RAM is accessed at MainRAM[addr & MainRAMMask], invalidating code first on writes.
     if ((addr >> 24) != 0x02 || (last >> 24) != 0x02)
         return false;
     // DSi::ARM9Read32's region lock hack reads FFFFFFFF there
@@ -557,7 +549,7 @@ bool DirectBlockTransfer7(u32 addr, u64* data, u32 num)
     }
     else if (ConsoleType == 0 && (addr & 0xFF800000) == 0x03800000 && (last & 0xFF800000) == 0x03800000)
     {
-        // ARM7 WRAM and its mirrors. On the DSi the new shared WRAM can be mapped over it, so the DSi takes the per-word path
+        // ARM7 WRAM and its mirrors; the DSi takes the per-word path as its shared WRAM can be mapped over it.
         offset = addr & (ARM7WRAMSize - 1);
         if (offset + bytes > ARM7WRAMSize)
             return false;

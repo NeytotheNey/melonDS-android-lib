@@ -48,9 +48,7 @@ static inline s64 GLStatsNowNs()
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// what the OpenGL renderer's GPU timers tell apart (GPU::GLTimers): GLRenderer::RenderFrame's passes,
-// the capture readback, then the compositor's parts, from Comp on in the order of ComputePass's
-// (GPU3D_ComputeStats.h), which GPU_OpenGL.cpp passes to BeginGPUTimer
+// What the OpenGL renderer's GPU timers tell apart: RenderFrame passes, capture readback, compositor parts.
 namespace GLPass
 {
 enum
@@ -63,55 +61,12 @@ enum
 };
 }
 
-// debug builds only, OpenGL renderer: the GLTIME log (debug.melonade.gltimers, see DebugProperties.h).
-// the renderer makes one at the first RenderFrame with the switch on. emulator thread only, GL context
-// current.
-//
-// gltimers 1, GPU time from GL_EXT_disjoint_timer_query, as the compute renderer's COMPTIME does it:
-// one GL_TIME_ELAPSED_EXT query at a time, so the passes are timed back to back (a pass runs up to the
-// next Begin). each RenderFrame that draws, each capture readback and each Blit fills a set of queries
-// from a ring, and a set is read once its last query is available, some frames later. nothing waits.
-// while the ring is full, sets go untimed. a disjoint operation drops every set not read yet.
-// gltimers 2, the same passes timed on the CPU between glFinish calls, like COMPSYNC: a glFinish
-// before a set's first pass and after each one, and a pass is the time between two. every set is
-// timed, the emulator runs much slower and every pass reads longer than it is, so read its shares.
-//
-// GLTIME, once a second:
-//   mode           queries, or glfinish (the times are inflated, compare the share list)
-//   frames skipped line 215 renders, and of those the ones RenderFrame left out as identical
-//   timed          the render, capture and Blit sets read this second, which the averages are over
-//   upload..fog    µs per timed render: upload is the UBO, texture and vertex uploads, clear the clear
-//                  quad (or bitmap), opaque pass 1, clear0 pass 2 (translucent polygons over a clear
-//                  plane with alpha 0, only then), trans pass 3 (translucent, shadow masks and
-//                  shadows), edge and fog the final passes with the depth buffer's detach
-//   capture        µs per timed capture readback (the downscale blit and its glReadPixels)
-//   comp compx     µs per timed Blit: the compositor's draw, and everything else it runs (the GPU 2D
-//                  shadow, filtered 2D, held wings, hi-res capture)
-//   total          upload..fog + capture + comp + compx
-//   untimed        sets left out because the ring was full, disjoint the disjoint operations seen,
-//                  bad the sets dropped for a pass over a second (a negative time read as unsigned)
-//   comp_hd .. cx_hicap
-//                  the compositor's parts (GLCompositor::RenderFrame), µs per timed Blit like comp
-//                  and compx, a Blit a part didn't run in counting 0. comp_hd is the part of comp
-//                  from Blits that showed hi-res captures (the draw reads the copies then), and the
-//                  cx_ ones add up to compx: cx_misc the state setup and CPU work between the parts
-//                  (and before the first one), cx_sobj the GPU 2D shadow's uploads, OBJ pass
-//                  and planes pass (three queries summed, one after each framebuffer bind, so a
-//                  tiler reordering the two passes can't give a query a negative time), cx_up the screen texture uploads (planes, control words, wing planes), cx_filter
-//                  filtered 2D's key and MMPX passes (not on a frame that reuses the map), cx_shadow
-//                  the shadow's composite, cx_wings the held wings' copy, cx_hicap the hi-res
-//                  capture pass with its uploads. each but cx_misc has an _n, the timed Blits it ran
-//                  in, so µs per run is the value x blits (timed's third) / _n. a part's pass runs up
-//                  to the next one, so on a tiled GPU a draw's resolve can land in the part after it.
-//                  with glfinish, the CPU time between two parts goes to the first
-//   share          glfinish only: each pass's part of total, in %
 struct GLTimerStats
 {
     enum SetKind { Set_Render, Set_Capture, Set_Blit, Set_Kinds };
 
     static constexpr int SetCount = 24;
-    // a render uses up to 7, a capture readback 1, a Blit up to 11 (CompExtra twice, CompShadowObj
-    // three times and each other compositor part once). past this a Begin only ends the pass before
+    // A render uses up to 7 queries, a capture readback 1, a Blit up to 11.
     static constexpr int SetQueries = 12;
     static_assert(GLPass::Count <= 32, "the passes a set ran are a u32 mask");
 
@@ -177,8 +132,7 @@ struct GLTimerStats
         LogStartNs = now;
     }
 
-    // the queries of one RenderFrame, capture readback or Blit, from here to EndSet. one still open
-    // is ended first
+    // The queries of one RenderFrame, capture readback or Blit, from here to EndSet.
     void BeginSet(SetKind kind)
     {
         if (Open || SyncOpen)
@@ -286,8 +240,7 @@ private:
     // the passes the open set has run, for Counters::PassSets
     u32 SyncSeen = 0;
 
-    // waits for the GPU to finish everything so far, which ends the pass before and starts this
-    // one (-1 for none). the first of a set has no pass before it, so older work isn't charged
+    // Waits for the GPU so the pass before ends; the first of a set has no pass before it.
     void SyncMark(int pass)
     {
         if (!SyncOpen || (pass < 0 && SyncPass < 0))
@@ -364,8 +317,7 @@ private:
 
             if (!checked)
             {
-                // a disjoint operation (the GPU changing its clock, say) since the flag was last read
-                // makes the times wrong. any set not read yet could have run across it
+                // A disjoint operation (the GPU changing its clock) makes any unread times wrong.
                 GLint disjoint = 0;
                 glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
                 checked = true;
@@ -379,8 +331,6 @@ private:
                 }
             }
 
-            // the Adreno 640 can give a pass a negative time, which reads as nearly 2^64, when the GPU
-            // is far behind (OnePlus, 11-17): a set with a pass over a second is dropped whole
             GLuint64 ns[SetQueries] {};
             bool bad = false;
             for (int i = 0; i < set.Count; i++)
@@ -432,8 +382,7 @@ private:
             total += us[i];
         }
 
-        // comp and compx as they were before the compositor's parts were split out. every pass is
-        // timed apart from the others, so total is still the sum of them all
+        // comp and compx as before the compositor split; total is still the sum.
         double comp = us[Comp] + us[CompHires];
         double compx = 0.0;
         for (int i = CompExtra; i < Count; i++)
@@ -462,10 +411,7 @@ private:
     }
 };
 
-// a ring of small SSBOs of N counters that shaders add to, read back some frames later without
-// waiting: BeginFrame zeroes one and binds it (or a scratch buffer that's never read while the ring
-// is full), EndFrame puts a fence after the frame's dispatches or draws, and Collect adds the
-// finished ones' counts, each over its frame's pixel count, to Sums
+// A ring of small SSBOs shaders add to, read back frames later without waiting.
 template <int N>
 struct GLCounterRing
 {
@@ -578,24 +524,6 @@ private:
     int Head = 0, Count = 0, CurSlot = -1;
 };
 
-// debug builds only, OpenGL renderer, GPU::SceneStats 2: the SCENEFRAGS log. the render programs are
-// rebuilt with kRenderFSFragCount (see GLRenderer::SetupFragCount), which adds one to a counter of an
-// SSBO for every fragment they run, before anything can discard it, so a count is every fragment
-// rasterized (with discard and gl_FragDepth in these programs, early depth tests can't leave any out
-// anyway). the counter is the pass's: pass 1 opaque, pass 2 the clear-alpha-0 translucent pass, pass 3
-// translucent, masks and shadows. the covered pixels are counted two ways. with a clear alpha other
-// than 0, after the frame, a full-screen draw with the stencil test and early fragment tests counts
-// stencil low 7 bits not 0x7F, which every polygon draw leaves where it draws but a translucent one
-// with polygon ID 63, and shadow masks never do (pass 2's masks, which can, only run with a clear
-// alpha of 0). with a clear alpha of 0, before fog, a compute pass counts the color target's pixels
-// with alpha: every polygon pixel has some then and a clear pixel none, but a clear bitmap's own
-// pixels with alpha count too.
-//
-// SCENEFRAGS, once a second, every value per screen pixel (target width x height) and per counted frame:
-//   slow           a reminder: the counting programs are slower than the real ones
-//   counted        frames counted, dropped frames left out as the ring was full
-//   opaque clear0 trans  fragments the pass's draws ran
-//   shaded         their sum. covered: pixels a polygon drew. ratio: shaded / covered
 struct GLFragCounter
 {
     enum { Frag_Opaque, Frag_Clear0, Frag_Trans, Frag_Cover, Frag_Count };
@@ -630,17 +558,6 @@ private:
     s64 LogStartNs = 0;
 };
 
-// debug builds only, compute renderer, GPU::ComputeDepthStats: the COMPDEPTH log. DepthBlend is
-// rebuilt with three counters (see AddDepthStats in GPU3D_Compute.cpp), summed per work group in
-// shared memory and added to an SSBO once per group.
-//
-// COMPDEPTH, once a second, every value per screen pixel (the dispatch's tile-rounded width x height)
-// and per counted frame:
-//   counted dropped  frames read back, and left out as the ring was full
-//   visited          polygons DepthBlend walked per pixel (every work tile binned there)
-//   colored          of those, the ones with a non-zero color, for which it then reads depth
-//   failed           of those, the ones that failed the first depth test (shadow masks included)
-//   colored_pct failed_pct  the same as shares of visited
 struct ComputeDepthCounter
 {
     enum { Depth_Visited, Depth_Colored, Depth_Failed, Depth_Count };
@@ -675,30 +592,6 @@ private:
     s64 LogStartNs = 0;
 };
 
-// debug builds only, OpenGL renderer, GPU::SceneStats: the GLTRANS log, on experiment T1
-// (GPU::GLTransSkip, docs/plan-gpu-discovery.md). the classes are counted whatever the switch is, the
-// skips only when it's on. SCENESTATS is the CPU's view of the scene for any renderer, so this is
-// its own line.
-//
-// GLTRANS, once a second, every value per drawn frame (renders with polygons RenderFrame didn't skip):
-//   frames gltrans     those frames, and the switch
-//   needopaque         translucent polygons with polygon alpha 31 (an A3I5 or A5I3 texture), drawn
-//                      opaque and then translucent in each translucent pass
-//   full partial mixed neither
-//                      of those, the ones whose fragments can only come out at alpha 31, only at
-//                      1-30, at both, or at neither (every texel alpha 0). textures that couldn't be
-//                      scanned count as mixed
-//   textures texels    textures scanned (once a frame each), and their texels
-//   skip0              pass 3 opaque redraws bit 0 left out
-//   skip1_opaque skip1_trans
-//                      opaque and translucent draws bit 1 left out (both passes; not ones bit 0 did)
-//   scan_us peak_scan_us
-//                      CPU µs of the classification, and the most in one frame
-//   clear0_frames fetch_frames
-//                      counts, not per frame: frames with a clear alpha of 0 and translucent
-//                      polygons (the ones that need the clear0 pass), and of those the ones bit 2
-//                      drew without it, with framebuffer fetch. fetch_frames stays 0 without
-//                      GL_EXT_shader_framebuffer_fetch
 struct GLTransStats
 {
     struct Counters
@@ -738,53 +631,6 @@ private:
     s64 LogStartNs = 0;
 };
 
-// debug builds only, OpenGL renderer, GPU::SceneStats: the GLOPAQUE log, a count for experiment R1
-// (docs/plan-gpu-discovery.md: opaque programs without `discard`, so the GPU can use early-Z). it
-// changes no drawing: GLRenderer::CountOpaqueR1 sorts the polygons the opaque shader (uRenderMode 0)
-// draws by whether that shader's `discard` (col.a < 30.5/31) can ever fire for them. only Z-buffer
-// frames matter for R1: the W-buffer build writes gl_FragDepth, which blocks early-Z anyway.
-//
-// GLOPAQUE, once a second:
-//   frames zframes wframes  drawn frames with polygons, and how many used the Z / W-buffer
-//                           (RenderPolygonRAM[0]->WBuffer, as RenderSceneChunk picks the shader)
-//   then per Z-buffer frame, polygons and area (screen fractions: the shoelace area of the
-//   polygon's 1x FinalPosition vertices over 256x192, summed, so overdraw counts again):
-//   op op_area              polygons the opaque pass draws (not translucent, not shadow masks)
-//   untex decal texpal texop
-//                           of those, the ones that can't discard: polygon alpha 31 and texturing
-//                           off (DISP3DCNT bit 0) or no texture; textured with decal or shadow
-//                           blending (the fragment's alpha is the vertex's); textured, modulate or
-//                           toon/highlight, with a palette texture (I2/I4/I8) whose color 0 isn't
-//                           transparent (TexParam bit 29 off, nothing to scan); the same with any
-//                           other texture that has no texel the shader returns with alpha under 31
-//                           (full-texture scan)
-//   alpha0 color0 direct0 comp0 oob
-//                           the rest: polygon alpha 0 (wireframe, every fragment discards); a
-//                           palette texture (I2/I4/I8) with color 0 transparent that has index-0
-//                           texels; direct color with alpha-bit-0 texels; 4x4 compressed with
-//                           transparent texels (index 3 in modes 0 and 1); a texture past TexMem
-//   nf nm nn                need-opaque polygons (translucent with polygon alpha 31, so A3I5 or
-//                           A5I3), whose opaque draw runs the same shader: nf can't discard (every
-//                           texel full, or decal / untextured, T1's AlphaClass_Full only), nm has
-//                           texels under 31 and needs the discard, nn has no full texel and T1
-//                           (gltrans bit 1) leaves its opaque draw out
-//   qual                    (untex + decal + texpal + texop + nf) area over (op + nf + nm) area: the share
-//                           of opaque-shader area a no-discard program could take in Z frames
-//   w_qual                  the same share in W-buffer frames, for reference only
-//   textures bytes scan_us  per frame: textures scanned (GLRenderer::ScanOpaqueTexture, which keeps
-//                           its results across frames until texture VRAM under them changes, so this
-//                           counts the scans its cache didn't have, whoever asked: this count or
-//                           GPU::GLNoDiscard bit 1), bytes read, and this count's CPU µs
-//   then GPU::GLNoDiscard's (R1 steps 1 and 2) work, per Z-buffer frame:
-//   nd nd_area              opaque polygons drawn with the no-discard program (0 with the switch off);
-//                           with bit 1 on, texop's too
-//   draws draws_base        the opaque pass's draw calls, and how many the same polygons take
-//                           without the no-discard key bit (the switch's extra draws are the
-//                           difference)
-//   prog_switches           glUseProgram calls the switch adds: between the two opaque programs in
-//                           the pass, and back to the normal one after it
-//   nd_scan_us              per frame: CPU µs of bit 1's pass over the polygons (MarkScannedNoDiscard:
-//                           cache lookups and the scans they make; bit 2 drops the cache every frame)
 struct GLOpaqueStats
 {
     enum Class
@@ -851,38 +697,6 @@ private:
     s64 LogStartNs = 0;
 };
 
-// debug builds only, OpenGL renderer: the GLTEXCACHE log, GPU::GLTexCache's texel heap (experiment T2
-// step 1, docs/plan-t2-texcache.md), with GPU::SceneStats on and the heap there. once a second, per
-// frame AssignTexCache ran in (frames, the 3D frames drawn):
-//   mode                    the switch's value
-//   polys area              textured polygons (texturing on, a format, not shadow masks) and their area
-//                           in screens (the shoelace area of the 1x vertices, overdraw counted)
-//   served cover cover_area those the heap served, and their share of the polygons and of the area
-//   hit kept decoded redecoded
-//                           served polygons by how: already current, rehashed the same after a VRAM
-//                           write, decoded now, decoded again after their bytes changed
-//   range palette volatile budget full
-//                           polygons/area on the old path by why: the texture reads past TexMem or the
-//                           palette rows (by TexParam), a 4x4 block's palette does (by its data), it
-//                           changed in 3 of the last 8 frames it was used in, the frame's decode budget
-//                           is spent, no room in the heap or the entry table
-//   a3i5 .. direct          per format, served area over textured area
-//   entries heap_used       heap entries (textures seen, served or not) and texels in blocks, averaged
-//   texels uploads upload_kb
-//                           decoded texels, glTexSubImage2D calls and their KB per frame
-//   decode_us upload_us hash_us hash_kb
-//                           CPU µs per frame decoding, in the upload calls and hashing, and KB hashed
-//   assign_us assign_peak_us
-//                           CPU µs per frame of AssignTexCache, all of the above in it, and the most in
-//                           one frame
-//   evictions volatiles removed
-//                           this second: blocks freed for room, textures that went volatile, entries
-//                           dropped from a full table
-//   s2_full s2_draws s2_draws_base s2_switches
-//                           step 2: polygons drawn with the twins that have the old decode path (the
-//                           fallback ones, 0 in step 1), the opaque and translucent polygons' batches
-//                           in list order with and without that key bit (the extra draws are the
-//                           difference), and the program switches between the two forms it adds
 struct GLTexCacheStats
 {
     struct Counters
@@ -894,13 +708,10 @@ struct GLTexCacheStats
         u64 Entries = 0, UsedTexels = 0;
         s64 AssignNs = 0, AssignPeakNs = 0;
         u64 FullPolys = 0, Draws = 0, DrawsBase = 0, Switches = 0;
-        // GPU::GLTexCache 128 (step 4a): served polygons that read the color plane, and with 256
-        // the served ones without one that went to the twins
+        // GLTexCache 128: served polygons that read the color plane, and served ones without one that used the twins.
         u64 ColorPolys = 0, ColorFullPolys = 0;
         double ColorArea = 0, ColorFullArea = 0;
-        // step 4b: served color-format polygons that read their records because the entry is
-        // palette-volatile, or its plane needed a re-resolve the budget didn't allow; and the
-        // palette-volatile entries, summed over frames
+        // Step 4b: served color-format polygons that read their records, and palette-volatile entries, summed over frames.
         u64 ColorVolPolys = 0, ColorBudgetPolys = 0, PalVolEntries = 0;
         double ColorVolArea = 0, ColorBudgetArea = 0;
     };

@@ -16,51 +16,6 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-// Headless WideMelon check (plan-widemelon.md step 2). Run all the games with
-//
-//   sh tools/swi-harness/wide_check.sh
-//
-// or one with swi-harness.exe <rom.nds> --wide-check W --frames N --out <dir> [--state <file.mlN>]
-// [--tap KEY@FRAME ...] [--box-test wide] [--timing native] [--wide-polys 1]. Writes summary.txt, frames.tsv and
-// diffs.txt to <dir>. Exits 0 on PASS, 1 on FAIL, 2 if it couldn't run, 3 if INCONCLUSIVE.
-//
-// Two emulators run the same frames in lockstep with FreeBIOS: one with WideMelon off, one with
-// the view W wide (GPU3D::WideCheck). After every frame it compares what the game can see and
-// what the middle 256 shows, and fails on any difference:
-// - both screens' 2D planes 0-2 (the accelerated line format, where the 3D layer is a placeholder),
-//   plane 1 and 2 only on display mode 1 lines, as GPU::LogHash2D does;
-// - the control words with the wings bits masked (18-22, and 8-12, the old wings fade EVY);
-// - main RAM, shared and ARM7 WRAM, ITCM, DTCM, all VRAM banks (so the capture banks), palette, OAM;
-// - timing, so a slip shows up the frame it happens instead of when it reaches memory: the ARM9,
-//   ARM7 and geometry engine timestamps, GXSTAT, the GX FIFO level and DISP3DCNT but bit 13 (the
-//   polygon/vertex RAM overflow flag: the wider view keeps more polygons, so it can fill the RAM
-//   where the native one doesn't, as the drop counter counts; reported).
-// With --box-test wide the game sees other box test results by design and runs differently, so
-// memory and timing are then only reported.
-// A wide run (W > 256) that never drew 3D, or whose wide view never kept a different number of
-// polygons than the native one, didn't exercise the wide path (a hung game, a broken savestate,
-// a 2D-only scene): it's INCONCLUSIVE, not a PASS.
-// Left out on purpose, since they differ by design:
-// - the 3D pixels: software 3D draws the squeezed scene into 256 columns, so both runs hand
-//   display capture the same fixed pattern instead (GPU3D::GetLine);
-// - geometry timing: the wider view keeps more polygons, which keep the pipeline busy longer. WideMelon
-//   times each polygon by the native view's clip result instead, so the game should see stock timing,
-//   but by default both runs time every polygon alike (GPU3D::SubmitPolygon), so a slip there can't
-//   hide other differences; --timing native checks WideMelon's own timing;
-// - box test results: answered as stock in both runs, unless --box-test wide, which squeezes them
-//   as WideMelon does and then only reports memory differences;
-// - the window edge fix (native columns 0 and 255 take their neighbor's window mask), which changes
-//   the middle and display capture on purpose: done in both runs (GPU2D_Soft DrawScanline_BGOBJ);
-// - the polygon RAM counts, reported (with how often the game read them).
-// With --wide-polys 1 (GPU::WidePolys in both runs) the wide run keeps its scene in WideMelon's wide
-// list and the game sees the native view's counts, so DISP3DCNT bit 13 is compared like the rest, the
-// wide run's native counts have to be the 256 run's real ones every frame, and the values the game
-// read from the count registers (a hash of them, GPU3D::WideCheckCountHash) have to match.
-// The wings themselves are drawn by the GL compositor, so there's no wing picture here.
-//
-// SWI_HARNESS_SHADOW2D=on (the wide run) or both (both runs) also turns the GPU 2D shadow recorder on
-// (GPU_Shadow2D.h, mode all, with its self-check), which only records: every result has to stay as it
-// is. summary.txt then has a line with its block errors and how many lines it found eligible.
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -319,8 +274,7 @@ int RunWideCheck(const WideCheckOptions& opts)
         lastDrops += drops;
         dropFrames += drops > 0;
         maxFrameDrops = std::max(maxFrameDrops, drops);
-        // the on run's estimate of the native view's polygon RAM counts against the off run's real ones.
-        // with the wide list the game reads them, so they have to match (a fail)
+        // The on run's estimate of the native polygon RAM counts against the off run's real ones; with the wide list they must match.
         bool nativeMiss = false, countHashMiss = false;
         if (opts.Width != 256)
         {
@@ -363,8 +317,7 @@ int RunWideCheck(const WideCheckOptions& opts)
     const GPU3D& g0 = off->GPU.GPU3D;
     const GPU3D& g1 = on->GPU.GPU3D;
 
-    // a wide run has to show the wide path ran: 3D drawn, and the wide view keeping another polygon
-    // count than the native one at least once. without that a PASS proves nothing about it
+    // A wide run must show the wide path ran (3D drawn, a different polygon count at least once), or a PASS proves nothing.
     const char* inconclusive = nullptr;
     if (!failFrames && opts.Width > 256)
     {

@@ -32,72 +32,6 @@
 namespace melonDS
 {
 
-// debug only (debug.melonade.capreads, GPU::CapReads): how often games really read what display
-// capture wrote, per capture, to size up "lazy capture" (keep the capture on the GPU and only copy
-// it to the CPU when something needs it). it only counts: nothing here changes emulation.
-//
-// display capture only writes a bank mapped to LCDC (SoftRenderer::DoCapture), and a bank has one
-// mapping at a time (GPU::MapVRAM_AB/CD), so what a capture wrote can be read in these ways only:
-// - must-copy: an ARM9 or DMA read through GPU::ReadVRAM_LCDC, or a VRAMCNT change that hands the
-//   bank to BG, OBJ, texture or ARM7. both count however much of the bank they touch.
-// - the GPU could do it: display mode 2 (GPU::Snapshot2DScanline, when the line's job is built) and
-//   capture source B (DoCapture). these go by the row they read, and the compositor says per frame
-//   and per bank whether its hi-res copy was what got used (NoteHiresDisplay, NoteHiresSrcB).
-// - a savestate or rewind snapshot being saved.
-//
-// a capture holds the bank rows (512 bytes each) it wrote, until later captures have replaced all of
-// them and it has ended. so captures into different parts of a bank are alive side by side, and a
-// read later on counts for each of them. a CPU write doesn't end a capture: it's only flagged, as the
-// rest of the capture can still be read. a capture that ended unread is "ow" if the CPU wrote to the
-// bank meanwhile, and "owrow" if that was in the rows it held.
-//
-// all of this runs on the emulator thread. capture lines are never drawn on the 2D thread
-// (GPU::Begin2DJob), and display mode 2 is counted when the job is built, not when it's drawn.
-//
-// the same switch also traces why held capture lines get drawn early (CAPFLUSH once a second, and
-// CAPTRACE per frame): GPU::Flush2DDeferred says what asked for it and whether it maps the 3D
-// readback, DMA and NDMA starts reading LCDC VRAM are noted, and each frame's reads of a captured
-// bank are judged against the lines a barrier that only cares about rows would still be holding:
-//
-// - ModelRows is what those lines would have written. a held line adds its destination row when its
-//   job is built, whether or not the real barrier has drawn it since: the real flush for a read
-//   empties the real held lines, which says nothing about what the row-precise barrier would hold.
-// - any other barrier empties ModelRows (NoteBarrier and the non-read causes in NoteFlush), as it
-//   would flush the same lines in that world too. that includes those that found nothing to do for
-//   real because a read had just flushed. a read doesn't empty it, unless it hits a row in it.
-// - a read of a row in ModelRows is an overlap: it needs what held lines wrote, so even that barrier
-//   has to flush, and from there it holds nothing until the next line is held. any other read while
-//   lines are modeled as held is disjoint, including a row a later line will overwrite, which
-//   correctly gets the old data. rows are 512 bytes, and a 128-wide capture counts for its whole row.
-//
-// a frame's verdict: "ovl" with at least one overlap, "dis" with reads while lines were held and no
-// overlap, "noheld" when all reads came with no lines held (so they never were an early flush, as
-// with a DMA after line 192), "noread" for a capture frame with no reads of a captured bank. only
-// "dis" and "ovl" say anything about a narrower barrier. reads of LCDC addresses outside banks A-D
-// or of unmapped ones flush too and hit no row: they count as "stray" and make the frame "dis".
-//
-// the flat VRAM barrier gets a closer look (CAPDIRTY per frame, and the "dirty" part of CAPFLUSH): each
-// check of the flat copies that finds something dirty while lines are held says which tracker fired,
-// which held lines it flushes, who wrote since the last check, and whether those lines could care.
-// a line job holds both engines (LineJob::BG[2], OBJ[2], drawn together by SoftRenderer::RunJob), so
-// a write on either engine's copy flushes both engines' lines. display capture only reads engine A's
-// output, so a write to engine B's copy can only change engine B's held lines, never the capture.
-// with GPU::EngineBNoHold, engine B's part is drawn right away and only engine A's stays held: a dirty
-// engine B copy is no barrier, used and effect only ask about engine A, and engine B's writes are only
-// added up as bskip (checks with lines held), bchg and bsame.
-//
-// "used" is one-sided: used=no means no enabled layer on any held line of that engine can read a dirty
-// page, so the barrier wasn't needed for it. used=yes only means it can't be ruled out. it works at
-// 512-byte page granularity (the trackers' own), and takes a whole layer's range from its BGCNT and
-// DISPCNT: all of its map and all 1024 (or 256) of its tiles or its whole bitmap, whatever the scroll,
-// the line, the windows or the map really select, so most of its error is a yes that could be a no.
-// OBJ is coarser still: any held line with sprites on counts as using all of that engine's OBJ VRAM,
-// and any BG or OBJ extended palette in use counts for the slot or the whole palette. "effect" asks the
-// same about only the pages where a write changed the value (with no write seen, a mapping change or
-// so, all dirty pages count as changed). that's by page number modulo 16 KB, to catch a small bank's
-// mirrors, so it can say yes for a page that didn't change. a write changing a word and one changing it
-// back both count as changed. a mapping change in the same line as a write isn't seen, and with several
-// banks overlapping a location the value compared is them ORed together: those two can make a wrong no.
 struct CaptureFlatDirty
 {
     u32 Tracker;
@@ -151,8 +85,7 @@ struct CaptureReadCounter
         u32 Mode2, Mode2Hi, Mode2Nat, SrcB, SrcBHi, SrcBNat, State, SrcBOnly;
     };
 
-    // eight is more than four captures in 64-row pieces can ever need. if a bank runs out, its oldest
-    // capture is counted as ended early and Overflow says so: its later reads would go uncounted
+    // Eight is more than four captures in 64-row pieces need; on overflow the oldest counts as ended early.
     static constexpr u32 SlotsPerBank = 8;
 
     Slot Slots[4][SlotsPerBank] {};
@@ -182,8 +115,7 @@ struct CaptureReadCounter
         FlushCauseStats Causes[CapFlush_Count];
         u32 Disjoint, Overlap, NoHeld, NoRead, Stray;   // frames, and stray reads that flushed
         u32 DMA[9];         // starts: DMA modes 0-7, then NDMA
-        // GPU::BlitAfterReadback: Blits run after the 3D render, readbacks made right after it, and
-        // of those the ones line 0 used for a capture
+        // Blits run after the 3D render, readbacks made right after it, and those line 0 used for a capture.
         u32 BlitsAfter3D, EarlyReadbacks, EarlyUsed;
     };
 
@@ -219,8 +151,7 @@ struct CaptureReadCounter
         u32 FirstPC;
         bool FirstByDMA;
         DMASetup FirstDMA;
-        // which pages got a new value, by page number modulo 16 KB. a bank smaller than its mapping shows
-        // up at several offsets of a copy, 16 KB apart at the least, and they all change together
+        // Pages that got a new value, by page number modulo 16 KB; a small bank mirrors at several offsets.
         u32 ChangedPages;
     };
 
@@ -291,11 +222,7 @@ struct CaptureReadCounter
         FrameDirty Dirty;
     };
 
-    // how many capture frames get CAPTRACE and CAPDIRTY lines: the first ones of a session, then every
-    // so often. a frame counts if it held or drew a capture line, read a captured bank or started a
-    // DMA from LCDC VRAM. the frontend's log drops what's over 50 lines a second from one call site
-    // (DebugLog.cpp), so there's a limit under that: past it a frame goes unlogged, and the first
-    // ones just take longer to fill up
+    // The first captured frames, then every so often, get trace lines, kept under the log's 50 lines a second.
     static constexpr u32 TraceFirstLines = 120;
     static constexpr u32 TraceEvery = 60;
     static constexpr u32 TraceLinesPerSecond = 40;
@@ -324,8 +251,7 @@ struct CaptureReadCounter
     bool ReadFlushOpen = false; // a read asked for a flush, and hasn't shown up in NoteRead yet
     s64 MapStartNs = 0, MapStartWaitNs = 0, MapStartSpinNs = 0;
 
-    // GPU::Snapshot2DScanline, for a line about to be held. the destination row as DoCapture will
-    // work it out, if it will write one
+    // For a line about to be held: the destination row DoCapture will write, if any.
     void NoteHeldLine(u32 captureCnt, bool latch, u32 vcount, u32 lcdcMap) noexcept
     {
         Frame.Capture = true;
@@ -384,8 +310,7 @@ struct CaptureReadCounter
             if (FirstBit(d) < 0)
                 continue;
 
-            // what no flush can be for without lines held. this check runs after the BG pass's, so
-            // when that flushed there's nothing held here, and a dirty OBJ copy says nothing
+            // No flush is for an idle OBJ copy; the BG pass ran first, so nothing is held if it flushed.
             if (!numHeld && d.Tracker == CapTrack_AOBJ) { Frame.Dirty.ObjIdleA++; DirtyTotal.ObjIdleA++; }
             if (!numHeld && d.Tracker == CapTrack_BOBJ) { Frame.Dirty.ObjIdleB++; DirtyTotal.ObjIdleB++; }
 
@@ -492,8 +417,7 @@ struct CaptureReadCounter
         FlushTotal.EarlyUsed++;
     }
 
-    // DMA::Start and DSi_NDMA::Start, with the source in LCDC VRAM. a start mode that repeats
-    // starts again each time it fires, so an HBlank one comes here once per line: those are added up
+    // DMA starts reading LCDC VRAM; repeating modes come once per start, so an HBlank one is added per line.
     void NoteDMA(u32 channel, bool ndma, u32 mode, u32 src, u32 dst, u32 words, u32 wordSize, bool repeat, u32 vcount) noexcept
     {
         u32 bucket = ndma ? 8 : (mode & 0x7);
@@ -555,9 +479,7 @@ struct CaptureReadCounter
         }
     }
 
-    // MapVRAM_AB/CD, with the new VRAMCNT value of banks A-D. a bank moving to LCDC needs nothing.
-    // A and B have MST 0-3, C and D 0-4 and C can't reach OBJ or D BG on engine B; the other values
-    // map the bank nowhere, and the palette mappings are only for banks E-I
+    // New VRAMCNT of banks A-D; a bank moving to LCDC needs nothing.
     void NoteRemap(u32 bank, u8 cnt) noexcept
     {
         u32 flag = Flag_Off;
@@ -589,9 +511,7 @@ struct CaptureReadCounter
         NoteRowUse(bank, row, Flag_Mode2 | Flag_Mode2Frame);
     }
 
-    // a line DoCapture is about to write into `row` of the destination bank. srcBank is the bank
-    // source B reads `srcRow` of, or -1. the source goes first: a line reads before it writes, so
-    // a feedback capture reads the last capture's row
+    // A line DoCapture will write into row of the destination bank; the source goes first, so feedback reads the old row.
     void NoteCaptureLine(u32 line, u32 captureCnt, u32 row, s32 srcBank, u32 srcRow) noexcept
     {
         if (srcBank >= 0)
@@ -622,9 +542,7 @@ struct CaptureReadCounter
         NoLCDCLines++;
     }
 
-    // the compositor, once a frame it draws with hi-res capture on: the banks whose mode 2 lines
-    // showed the hi-res copy, and the ones with lines left native. a frame with no answer counts
-    // as native, as nothing else can have shown them
+    // Once a frame with hi-res capture: the banks whose mode 2 lines showed the hi-res copy, and those left native.
     void NoteHiresDisplay(u8 hires, u8 native) noexcept
     {
         Mode2HiMask |= hires;
@@ -698,10 +616,7 @@ struct CaptureReadCounter
         LogLine();
     }
 
-    // one line per second. the first part is that second, with the flags of the captures that ended
-    // in it. the second part is the session so far: there the flags include the captures still
-    // alive, while noread, ow, owrow, skipok and skip3d are ended captures only, and openunread is how many
-    // alive ones have had no must-copy read yet. so the last line in a log is the final answer
+    // One line per second: that second, then the session so far (the last line in a log is the final answer).
     void LogLine() noexcept
     {
         Stats total = Total;
@@ -1006,8 +921,7 @@ private:
                 ev.Setup = w.FirstDMA;
             }
 
-            // the dirty pages that may hold a new value. with no write seen the copy changed some
-            // other way, so every dirty page counts as changed
+            // Dirty pages that may hold a new value; with no write seen, every dirty page counts as changed.
             u64 changedBits[16];
             u64 pattern = (w.ARM9 || w.DMA) ? ((u64)w.ChangedPages | ((u64)w.ChangedPages << 32)) : ~0ull;
             for (u32 j = 0; j < d.Words; j++)
@@ -1221,10 +1135,7 @@ private:
             text = (length < end - text) ? text + length : (char*)end;
     }
 
-    // a flush is cause@VCount/held lines, with "m" when it maps the readback. map_us is the time
-    // spent in that map; wait_us and spin_us are CAPWAIT's numbers for it (0 outside the compute
-    // renderer in debug builds). "reads" is words of a captured bank, first at VCount/bank/row, then
-    // the row range in that bank, then what the row-precise barrier would hold at the first read
+    // A flush is cause@VCount/held lines, 'm' when it maps the readback; map_us, wait_us and spin_us time it.
     void LogFrame(const char* verdict) const noexcept
     {
         char text[860];
@@ -1279,9 +1190,7 @@ private:
         Platform::Log(Platform::LogLevel::Info, "CAPTRACE %s\n", text);
     }
 
-    // first=... is the frame's first flat flush: the tracker, its dirty pages and what they are in VRAM,
-    // the bank mask behind them, the lines held at it (all, capturing, with a BG on engine A and B), who
-    // wrote since the last check, and the used and effect estimates. frame=... adds up all of them
+    // first= is the frame's first flat flush (tracker, pages, bank mask, held lines, writers); frame= adds them all.
     void LogDirty() const noexcept
     {
         char text[700];
@@ -1324,8 +1233,7 @@ private:
         Platform::Log(Platform::LogLevel::Info, "CAPDIRTY %s\n", text);
     }
 
-    // the running totals of the flat flushes: per engine, by who wrote since the check, the writes'
-    // values, the used and effect estimates, and the PCs and DMAs behind the most flushes
+    // Running totals of the flat flushes by engine, writer, values, and the used and effect estimates.
     void FormatDirtyStats(char* text, size_t size) const noexcept
     {
         char* p = text;
@@ -1365,8 +1273,7 @@ private:
         return names[mode & 0x7];
     }
 
-    // only the causes that happened, each as count/maps@VCount range/time in those maps. the rest of
-    // the causes are cut off with "..." rather than running past the log's line limit
+    // Only the causes that happened, as count/maps@VCount range/time; the rest is cut with '...' at the log's line limit.
     static void FormatFlushStats(char* text, size_t size, const FlushStats& s) noexcept
     {
         char* p = text;
@@ -1400,8 +1307,7 @@ private:
         if (s.DMA[8])
             Append(p, end, " ndma=%u", s.DMA[8]);
 
-        // last, so it's what a full line cuts. blitafter3d: Blits after the 3D render. early:
-        // readbacks made at line 215, and the ones line 0 used for a capture
+        // Last, so a full line cuts it: blits after the 3D render and early readbacks.
         Append(p, end, " blitafter3d=%u early=%u/%u", s.BlitsAfter3D, s.EarlyReadbacks, s.EarlyUsed);
     }
 
@@ -1480,10 +1386,7 @@ private:
             stats.SrcBHi++;
     }
 
-    // noread: no must-copy read. skipok: lazy capture would never have had to copy it, with no
-    // must-copy read, no savestate, no native mode 2 or source B and no CPU write into its rows.
-    // skip3d, the headline number: the skipok ones that would map the 3D readback, which is the
-    // blocking wait lazy capture is meant to remove. a source B only capture never maps it
+    // skip3d: captures lazy capture would never copy that would map the 3D readback, the blocking wait to remove.
     void EndSlot(Slot& slot) noexcept
     {
         for (Stats* stats : {&Second, &Total})

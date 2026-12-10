@@ -25,11 +25,7 @@
 namespace melonDS
 {
 
-// debug only (GPU::Hash3DLogging, Renderer3D::QueueHash3D): the HASH3D line's checksum, a 64-bit
-// FNV-1a over the 256x192 words of a 3D image in GetLine's format (r, g and b in 6 bits in bytes 0
-// to 2, alpha in 5 bits in byte 3), the same as HASH2D's. every renderer hashes that format, so
-// their lines can be compared with each other as well as with another build's. HASH3DF's is the
-// same over the compute renderer's full-resolution RGBA8 words
+// Debug only: the HASH3D checksum, a 64-bit FNV-1a over a 3D image in GetLine's format, same as HASH2D.
 inline u64 Hash3DImage(const u32* pixels, int stride, int width = 256, int height = 192) noexcept
 {
     u64 h = 0xCBF29CE484222325ULL;
@@ -42,8 +38,7 @@ inline u64 Hash3DImage(const u32* pixels, int stride, int width = 256, int heigh
     return h;
 }
 
-// the OpenGL renderer's color target as read back (bytes b, g, r, a in 8 bits) in GetLine's format,
-// the conversion GLRenderer::GetLine does
+// The OpenGL color target as read back, converted to GetLine's format as GLRenderer::GetLine does.
 inline u32 Hash3DFromGLColor(u32 p) noexcept
 {
     u32 rb = ((p & 0x000000FC) << 16) | ((p & 0x00FC0000) >> 16);
@@ -51,9 +46,7 @@ inline u32 Hash3DFromGLColor(u32 p) noexcept
     return (rgb >> 2) | ((p & 0xF8000000) >> 3);
 }
 
-// logs a frame's line. two call sites, taking turns: the Android frontend lets 50 lines a second
-// through from one, and a game at 60 FPS needs a line every frame. the format strings differ (the
-// %.0s prints nothing), so the linker can't fold them into one
+// Two call sites take turns: the format strings differ so the linker cannot fold them, and 60 FPS needs a line per frame.
 inline void LogHash3D(u32 frame, u64 hash) noexcept
 {
     if (frame & 1)
@@ -86,20 +79,14 @@ inline void LogHash3DDropped(u32 frame, const char* why, bool full = false) noex
 namespace melonDS
 {
 
-// the OpenGL and compute renderers' HASH3D readbacks: Queue reads the 256x192 image bound for reading
-// into a pixel buffer of a ring, with a fence after it, and a later Queue (or Collect) hashes and logs
-// the ones the GPU has finished, oldest first, so frames stay in order. nothing waits for the GPU: a
-// frame that finds the ring full is logged as dropped. emulator thread only, GL context current
+// HASH3D readback ring with a fence per slot; a full ring logs a drop and nothing waits for the GPU.
 struct Hash3DReadback
 {
     // HASH3DF's slots are whole full-resolution images (12 MB each at 8x), so its ring is shorter
     static constexpr int MaxSlots = 6;
     static constexpr int FullSlots = 3;
 
-    // GL_RGBA / GL_UNSIGNED_BYTE from the OpenGL renderer's downscale target (converted with
-    // Hash3DFromGLColor), or GL_RGBA_INTEGER / GL_UNSIGNED_BYTE from the compute renderer's low res
-    // image, which is GetLine's format already. with a width, HASH3DF's: width x height of GL_RGBA /
-    // GL_UNSIGNED_BYTE (the compute renderer's full-resolution image), hashed as they are
+    // Accepted formats: GL RGBA bytes from OpenGL or integer RGBA from compute, or width x height for HASH3DF.
     explicit Hash3DReadback(bool glColor, int width = 0, int height = 0)
         : GLColor(glColor), Full(width > 0), Width(Full ? width : 256), Height(Full ? height : 192),
           Slots(Full ? FullSlots : MaxSlots)
@@ -144,8 +131,7 @@ struct Hash3DReadback
         }
     }
 
-    // with the image to hash bound to GL_READ_FRAMEBUFFER and its read buffer set. leaves every
-    // binding it changes as it found it
+    // The image is bound to GL_READ_FRAMEBUFFER; every changed binding is restored.
     void Queue(u32 frame)
     {
         Collect();

@@ -29,26 +29,13 @@ namespace melonDS
 namespace ComputeRendererShaders
 {
 
-/*
-    SporkGL (GPU::SporkGL, GPU3D_Compute_Spork.cpp): the GPU's rasteriser picks the pixels, each
-    polygon's grown hull drawn in polygon order, and a fragment shader runs Rasterise's per-pixel
-    body and DepthBlend's visit, the same text as Compute's programs, on the state framebuffer fetch
-    gives. so it does what DepthBlend's walk over the bin masks does, in the same order on the same
-    values. the state is three RG32UI targets with DepthBlend's six words and an R32UI one with the
-    stencil and prevIsShadowMask, which the final pass reads (FinalFromTexturesHead) instead of
-    ResultValue
-*/
+/* SporkGL: the GPU rasteriser picks pixels from grown hulls and a fragment shader runs Rasterise and DepthBlend's text. */
 
-// a triangle's corner: x and y in pixels, and in z the polygon's index (bits 0 to 15), in batched
-// programs with its texture unit above bit 15. ScreenWidth, ScreenHeight and MaxVariants are
-// defines put before it. it reads the polygon's words and hands the fragment shader
-// the fields it uses as flat varyings, so the fragment shader reads no polygon buffer (and a vertex
-// shader no storage block, which Mali doesn't allow)
+// A triangle corner: x, y in pixels, z holds the polygon index and texture unit; fields go out as flat varyings.
 inline const char* const SporkVertex = R"(
 layout (location = 0) in ivec3 SporkCorner;
 
-// RenderPolygonMemory as R32UI texels: a polygon's 10 words, Polygon's fields in order, from its
-// index times 10 (ComputeRenderer::DrawSpork)
+// RenderPolygonMemory as R32UI texels, 10 words a polygon.
 layout (binding = 1) uniform highp usamplerBuffer SporkPolygonWords;
 // Rasterise's InvTextureSize uniform for each of the render's variants, in .xy
 layout (std140, binding = 1) uniform SporkVariantBlock
@@ -91,16 +78,13 @@ void main()
 }
 )";
 
-// with Rasterise defined, so Common and XSpanSetupBuffer have the functions Rasterise's programs
-// have, and a kind's defines as Rasterise's (ComputeRenderer::CompileSporkStep). the bin test after
-// coverage, DivB and textureLod are always on
+// Rasterise is defined so Common and XSpanSetupBuffer have the same functions; bin test, DivB and textureLod are on.
 inline const std::string SporkFragment = R"(
 #define SporkBinAfterCover
 #define SporkDivB
 #define SporkTextureLod
 )" + PolygonStruct + XSpanSetupBuffer + TileAttrPacking + R"(
-// the layers DepthBlend keeps per pixel, .x the first and .y the second (uvec4: Adreno rejects
-// an inout uvec2), and the stencil (bits 0-1) with prevIsShadowMask (bit 2)
+// The layers DepthBlend keeps per pixel as uvec4 (Adreno rejects an inout uvec2), plus stencil and prevIsShadowMask.
 layout (location = 0) inout highp uvec4 SporkColor;
 layout (location = 1) inout highp uvec4 SporkDepth;
 layout (location = 2) inout highp uvec4 SporkAttr;
@@ -113,17 +97,13 @@ flat in highp uint vPolygonAttr;
 flat in highp float vPolygonLayer;
 flat in highp vec2 InvTextureSize;
 
-// the polygon as main makes it from those, so the shared lines' Polygons[polygonIdx] reads them,
-// with polygonIdx 0
+// The polygon as main builds it, so the shared lines' Polygons[polygonIdx] reads it, with polygonIdx 0.
 Polygon Polygons[1];
 
 layout (binding = 0) uniform highp usampler2DArray CurrentTexture;
 
 #if defined(SporkBatchDraws) && defined(UseTexture)
-// batched draws: the draw's textures on units 3 to 10 (ComputeRenderer::SporkMaxBatchUnits), each
-// with its sampler, and the polygon's unit. GLSL ES indexes a sampler array only with a value that
-// is the same for the whole draw, so a switch with constant indices picks it. the same texture and
-// sampler on another unit give the same texel
+// GLSL ES needs a draw-uniform sampler index, so a switch with constant indices picks the batched texture.
 flat in highp uint vUnit;
 layout (binding = 3) uniform highp usampler2DArray SporkTextures[8];
 
@@ -145,8 +125,7 @@ uvec4 SporkTexel(vec3 coord)
 }
 #endif
 
-// ComputeRenderer::SetColorDither, not hardware behaviour. no layout location: Adreno's framebuffer
-// fetch takes uniform locations of its own, which explicit ones can collide with (looked up)
+// No layout location: Adreno's framebuffer fetch takes uniform locations of its own, so they are looked up.
 uniform uint ColorDither;
 
 )" + DitherFunctions + R"(
@@ -159,8 +138,7 @@ uint AttrTiles[1];
 #endif
 
 #ifdef SporkRowBin
-// GPU::SporkRowBin: the x range of the row that passes both of the tests below, from the
-// SporkRowBin pass, lo | hi << 16
+// SporkRowBin: the x range of the row that passes both tests, lo | hi << 16.
 layout (binding = 2) uniform highp usamplerBuffer SporkRowBins;
 
 bool BinnedPixel(ivec2 position, uint polygonIdx)
@@ -172,8 +150,7 @@ bool BinnedPixel(ivec2 position, uint polygonIdx)
 #else
 )" + BinPolygonFunction + R"(
 
-// Compute's binning (BinCombined with computebin 0 or 1): a polygon is visited in a fine tile only if
-// BinPolygon takes it for the tile's coarse tile and then for the fine tile
+// Compute's binning (computebin 0 or 1): a fine tile is visited only if BinPolygon takes its coarse and fine tile.
 bool BinnedPixel(ivec2 position, uint polygonIdx)
 {
     Polygon polygon = Polygons[polygonIdx];
@@ -186,10 +163,6 @@ bool BinnedPixel(ivec2 position, uint polygonIdx)
 }
 #endif
 
-// divide B: the quotient (x*W0 << 8) / den is at most 256, so a float estimate is within 1 of it,
-// and one 64-bit multiply-back decides the correction. a = x*W0, num = (numHi, numLo) = a << 8.
-// the app repo's tools/divcheck/divcheck.cpp checked it equal to Div64_32_32 for W0 and W1 up to
-// 0xFFFF and spans up to 4096 pixels; outside that CalcYFactorXB keeps the exact divide
 uint DivB(uint a, uint numHi, uint numLo, uint den)
 {
     uint q = uint(float(a) * 256.0 / float(den));
@@ -231,8 +204,7 @@ int CalcYFactorXB(XSpanSetup span, int x)
     }
 }
 
-// Rasterise's work for one pixel of the polygon (RasteriseTile), its tile memory one pixel's worth.
-// returns the tile color, 0 where Rasterise leaves the pixel out
+// Rasterise's work for one pixel; returns the tile color, 0 where the pixel is left out.
 uint RasterisePixel(ivec2 position)
 {
     const uint polygonIdx = 0U;
@@ -250,9 +222,7 @@ uint RasterisePixel(ivec2 position)
 
 )" + PlotTranslucentFunction + R"(
 
-// DepthBlend's visit of the polygon at one pixel (ProcessCoarseMask), on the state the fetch gave.
-// every continue there comes after prevIsShadowMask is set and keeps what the visit changed before
-// it, so here it ends the loop of one and main writes the state back, not a discard
+// DepthBlend's visit at one pixel; every continue keeps the changes, so here it ends the loop of one, not a discard.
 void BlendVisit(uint tileColor, inout uvec2 color, inout uvec2 depth, inout uvec2 attr, inout uint stencil,
     inout bool prevIsShadowMask)
 {
@@ -288,12 +258,7 @@ void main()
 
 )";
 
-// GPU::SporkRowBin: for each X span, after InterpSpans, the x range of its row where BinnedPixel's
-// two BinPolygon tests pass, lo | hi << 16 (lo > hi for none). a test's y part goes by the tile's
-// rows, so it is the same along the row, and its x part passes from the tile holding minXL to the
-// tile holding maxXR. tile widths are powers of two, so the first x of the one and the last of the
-// other are minXL & -size and maxXR | (size - 1), exact for any int. the app repo's
-// tools/rowbincheck checks this against BinPolygon
+// SporkRowBin: each X span's x range where BinnedPixel's two BinPolygon tests pass; tile widths are powers of two.
 inline const std::string SporkRowBin = PolygonBuffer + XSpanSetupBuffer + R"(
 layout (local_size_x = 32) in;
 
@@ -302,8 +267,7 @@ layout (binding = 2, r32ui) uniform writeonly highp uimageBuffer SporkRowBins;
 // the render's setup indices: the threads past them, from the dispatch's round up, do nothing
 layout (location = 0) uniform int SporkRowBinCount;
 
-// BinPolygon for the tiles size wide over rows top to bot: the first and last x where it passes.
-// a copy of BinPolygonFunction's y part, so Compute's source stays the same: change both
+// A copy of BinPolygonFunction's y part so Compute's source stays unchanged: change both together.
 ivec2 RowBinRange(Polygon polygon, int top, int bot, int size)
 {
     if (polygon.YTop > bot || polygon.YBot <= top)
@@ -350,8 +314,7 @@ void main()
 }
 )";
 
-// in place of ResultBuffer in FinalPass, whose ResultValue reads are made texelFetches of these
-// (MakeFinalFromTextures in GPU3D_Compute_Spork.cpp)
+// In place of ResultBuffer in FinalPass, whose ResultValue reads become texelFetches (MakeFinalFromTextures).
 inline const char* const FinalFromTexturesHead = R"(
 layout (binding = 0) uniform highp usampler2D ResultColorTex;
 layout (binding = 1) uniform highp usampler2D ResultDepthTex;
@@ -368,9 +331,7 @@ layout (binding = 0) uniform highp usampler2D SporkColorTex;
 layout (binding = 1) uniform highp usampler2D SporkDepthTex;
 layout (binding = 2) uniform highp usampler2D SporkAttrTex;
 
-// the mismatches of each word (color, depth and attr of the first layer, then of the second), the
-// lowest pixel index with any, the mismatching pixels counted, then a slot for each of the first 8
-// to get one: its pixel index, SporkGL's six words, DepthBlend's six words
+// Mismatch counts per word, the lowest bad pixel index, then slots for the first 8 mismatches.
 layout (std430, binding = 4) buffer SporkCheckBuffer
 {
     uint SporkCheckOut[8 + 8 * 13];

@@ -50,49 +50,16 @@ public:
     [[nodiscard]] int GetScaleFactor() const noexcept { return Scale; }
     [[nodiscard]] int GetScale3D() const noexcept { return Scale3D; }
 
-    // WideMelon: the output is viewWidth x scale wide, and the wide shader is only built when
-    // PrepareWide() is first called. it returns false if that failed, then only 256 works.
-    // GPU::OutputCap (experiment K4): the 3D the renderer draws is at scale3D, which is scale or a
-    // whole multiple of it up to 4, or (GPU::OutputCap bit 2) between scale and twice it (see
-    // CappedScale). above scale, the main draw uses the view's DOWN3D program, built here the first
-    // time it's needed (with the hi-res capture pass's while that's on, see SetOutputCap3D): each
-    // output pixel composites the 3D pixels under it and averages them, each weighted by how much of
-    // it the output pixel covers. when the program doesn't build, the output stays at scale3D. a call
-    // that changes the output's scale works like a scale change, so the hi-res copies, which are at
-    // the output's scale, start over
-    // [margin] is the 3D's vertical margin (camera stage 2, 0 unless viewWidth is wide): the 3D
-    // target is 192 + 2 x margin rows tall, all shown in the top half, which the output's layout
-    // follows (OutputLayout::TopMargin): (192 + 2 x margin) x scale rows, the 2 x scale padding rows,
-    // then the bottom screen's 192 x scale. a margin row has no 2D line, so it's drawn as a wing
-    // pixel of the nearest DS line (0 or 191), with the 3D at its own row and column (MarginEdge).
-    // [shiftX] and [shiftY] are the 3D's view shift (GPU3D::ViewShiftX, only the GL renderer's): the
-    // native 256 x 192 starts WingLeft() columns and RowsAbove() rows into the top half
     void SetRenderSettings(int scale, int scale3D, int viewWidth, int margin, int shiftX = 0, int shiftY = 0) noexcept;
-    // GPU::OutputCap: the output scale for 3D at [scale] when what shows the output needs [need]x:
-    // the smallest s >= need that divides scale with scale / s up to 4 or, with [anyRatio] (GPU::OutputCap
-    // bit 2), is also above scale / 2 (8x gives 5x-7x, 12x 7x-11x, 16x 9x-15x), so an output pixel
-    // covers 3 3D pixels a side at most. need 0 (unknown), or none of those, keeps scale
+    // OutputCap: the output scale for 3D at [scale] when the frontend needs [need]x; need 0 or no fit keeps scale.
     [[nodiscard]] static int CappedScale(int scale, int need, bool anyRatio) noexcept;
-    // GPU::OutputCap: whether CappedScale may take an output scale that doesn't divide the 3D's: always
-    // with bit 2, never with bit 4 (and not bit 2), otherwise while the frontend debands
-    // (GPU::OutputCapDeband). [why] says which, for the OUTCAP line
+    // OutputCap: whether CappedScale may take a non-dividing scale: bit 2 always, bit 4 never, else while the frontend debands.
     [[nodiscard]] static bool OutputAnyRatio(const GPU& gpu, const char** why = nullptr) noexcept;
-    // GPU::OutputCap: the need the renderers cap the output by (see Renderer's SetOutputNeed), from
-    // the frontend's need, or GPU::OutputCapNeed over it, or 0 for no cap: with OutputCap off, and while
-    // anything that reads the 3D at the output's scale and isn't ported to the DOWN3D programs is on
-    // (the GPU 2D shadow, unless its programs failed, and filtered 2D's identity mode)
+    // OutputCap: the need the renderers cap by, from the frontend's need or OutputCapNeed; 0 means no cap.
     [[nodiscard]] int OutputNeed(const GPU& gpu, int frontendNeed) const noexcept;
-    // GPU::OutputCap3D: the mode the capped draw and the capped hi-res capture pass use from now on
-    // (0-3), whether hi-res capture is on (GPU::HiresCapture) and whether filtered 2D is
-    // (GPU::Filter2D, but for its identity mode, which isn't capped). called with every SetOutputNeed,
-    // before it: a change while a cap is asked for builds the programs it needs here, once (through
-    // SetRenderSettings, which drops the cap while filtered 2D's don't build and asks for it again once
-    // they're not needed), and a cap that starts later builds them with the exact ones
+    // OutputCap3D: the mode the capped draw and capture pass use from now on; builds needed programs once.
     void SetOutputCap3D(const GPU& gpu) noexcept;
-    // GPU::OutputCap, debug: logs the cap's outcome and why (the switch, an excluded feature, the
-    // need, the scale, a wide view, a program that didn't build), one line each time any of it
-    // changes. the renderers call it at the end of every SetOutputNeed with the need the frontend
-    // gave them, so it only costs a few compares in a frame that changes nothing
+    // Debug: logs the cap's outcome and why, one line per change; cheap in frames that change nothing.
     void LogOutputCap(const GPU& gpu, int frontendNeed) noexcept;
     [[nodiscard]] int GetViewWidth() const noexcept { return ViewWidth; }
     [[nodiscard]] int GetMargin() const noexcept { return Margin; }
@@ -106,23 +73,15 @@ public:
     void SetOutputDepthTexture(int buf, GLuint texture) noexcept;
     // GPU::Comp1x: see Renderer3D::TakeOutputLayout
     bool TakeOutputLayout(int buf, OutputLayout& layout) noexcept;
-    // drops the held WideMelon wings (see WingHold), for a reset or a savestate load.
-    // CPU state only, so it needs no GL context
+    // Drops the held WideMelon wings for a reset or savestate load; CPU state only, no GL context needed.
     void ResetWingHold() noexcept;
-    // drops the hi-res capture copies (see HiresCap), for a reset or a savestate load. CPU state
-    // only too: the textures stay for the next capture
+    // Drops the hi-res capture copies for a reset or load; CPU state only, the textures stay.
     void ResetHiresCapture() noexcept;
-    // makes the next frame redo the filtered 2D map (see Filter2DState::MapPasses), for a reset or
-    // a savestate load. CPU state only too
+    // Makes the next frame redo the filtered 2D map, for a reset or load; CPU state only.
     void ResetFilter2D() noexcept;
-    // makes the next frame that draws GPU 2D shadow lines upload all of their memory again, for a
-    // reset or a savestate load. CPU state only too
+    // Makes the next frame with GPU 2D shadow lines upload all their memory again, for a reset or load.
     void ResetShadow2D() noexcept;
-    // whether the capture pass would run now (see RunHiresCapture): above 1x, or at 1x in the
-    // check mode (GPU::HiresCaptureDebug 2), and while the capture program hasn't failed: with the
-    // output capped (GPU::OutputCap), the capped one in the draw's mode, or the exact one the pass
-    // falls back to. GPU only records capture lines and flags VRAM display lines while it does
-    // (GPU::Start2DJob)
+    // Whether the capture pass would run now: above 1x or in check mode, and the capture program hasn't failed.
     [[nodiscard]] bool RunsHiresCapture(int debug) const noexcept
     {
         bool failed = Scale3D != Scale ? HiresCap.Down3D[Down3DVariant()].Failed && HiresCap.Down3D[0].Failed
@@ -132,14 +91,12 @@ public:
 
     // the fragment shader sources, as assembled around kCompositePixelFS
     static std::string CompositorFS();
-    // GPU::OutputCap: the 256 view's or, [wide], a wide view's program for an output below the 3D's
-    // scale, in GPU::OutputCap3D mode [mode] (DOWN3D_MODE)
+    // OutputCap: the 256 or wide view's program for an output below the 3D's scale, in OutputCap3D mode [mode].
     static std::string Down3DFS(int mode, bool wide, bool filter = false);
     static std::string HiresCaptureFS();
     // GPU::OutputCap: the hi-res capture pass's program for a capped output, in GPU::OutputCap3D mode [mode]
     static std::string HiresCaptureDown3DFS(int mode);
-    // the GPU 2D shadow programs' fragment shaders: 0 the middle-only composite, 1 the wide one,
-    // 2 the check one (planes at 1x), and the OBJ pass
+    // The GPU 2D shadow programs' fragment shaders: middle-only composite, wide, check, and the OBJ pass.
     static std::string Shadow2DFS(int variant);
     static std::string Shadow2DObjFS();
 
@@ -148,9 +105,7 @@ public:
 private:
     GLCompositor(GLuint CompShader) noexcept;
 
-    // debug only: the renderer whose GPU timers time the compositor's parts (ComputePass, from
-    // Comp on), only during a RenderFrame with them on, null otherwise. a part starts its pass right
-    // before its GL work, once it knows it runs, so a part that's left out has no query
+    // Debug only: the renderer whose GPU timers time the compositor's parts; null otherwise.
     Renderer3D* GPUTimers = nullptr;
     void BeginGPUTimer(int pass) noexcept;
 
@@ -182,8 +137,7 @@ private:
         std::array<int, 2> TopWingLines {};
         std::array<int, 2> TopMargin {};
 
-        // the check mode's target, made the first time a check runs and freed with the switch off:
-        // GL_RGBA8 CheckW x 384 at CheckScale, half h at it from row h * 192 * CheckScale
+        // The check mode's target, made on the first check and freed when the switch is off.
         GLuint CheckTex = 0, CheckFB = 0;
         int CheckW = 0, CheckScale = 0;
         u32 CheckFrames = 0;
@@ -202,12 +156,7 @@ private:
     };
     Comp1xState OneX {};
 
-    // the field edge carry (GPU::WideField), after the main draw and the shadow's, before the held
-    // wings are copied. EdgesTex holds the output's two edge columns a side (DS columns 0-1, then
-    // 254-255) at the output's scale, all its rows; the program draws the flagged rows' wings from
-    // it. Rows has a bit per output line (half * 192 + line), the left wing's 12 words, then the
-    // right's. a program or target that fails leaves the pass off for the compositor's life (Failed).
-    // the counts and Readback are only for the check (GPU::WideField 4)
+    // The field edge carry (GPU::WideField) draws the flagged rows' wings from EdgesTex, a copy of the output's edge columns.
     struct WideFieldState
     {
         GLuint Program = 0, EdgesTex = 0, EdgesFB = 0;
@@ -229,10 +178,7 @@ private:
     void LogWideField(u32 left, u32 right) noexcept;
     void FreeWideField() noexcept;
 
-    // the frontend's depth of field (Renderer3D::SetOutputDepthTexture): its texture for each buffer
-    // and the framebuffer that draws into it, and the depth pass's program for each view (kCompositorDepthFS,
-    // [1] wide), built the first time a buffer has a texture. a program or target that fails leaves the
-    // frame without depth, never the frame. the textures are the frontend's
+    // The frontend's depth of field: its texture, framebuffer and depth pass program per view; a failure leaves the frame without depth.
     struct DepthProgram
     {
         GLuint Program = 0;
@@ -254,9 +200,7 @@ private:
     bool RenderDepth(Renderer3D& renderer, int backbuf, bool hiresDisplay, int halvesAt1x) noexcept;
     void FreeDepthOut() noexcept;
 
-    // how a frame's halves at 1x are drawn: with the main draw's program, at DrawScale (1, or the
-    // filter map's with filtered 2D), whose u3DScale is at ScaleLoc and, for the filter's program,
-    // uFilterRowOffset at RowOffsetLoc (-1 for the others)
+    // How a frame's halves at 1x are drawn: the main draw's program at DrawScale, with uniform locations.
     struct SmallHalfDraw
     {
         int DrawScale = 1;
@@ -271,18 +215,14 @@ private:
     void FreeComp1xCheck() noexcept;
 
     int Scale = 0;
-    // GPU::OutputCap: the 3D's scale, Scale times the ratio the DOWN3D program averages over (Scale
-    // itself without a cap)
+    // OutputCap: the 3D's scale, Scale times the ratio the DOWN3D program averages over.
     int Scale3D = 0;
-    // GPU::OutputCap: Scale3D / Scale in lowest terms, p / q, for the DOWN3D programs' u3DRatio: an
-    // output pixel spans p / q 3D pixels a side (q is 1 at a whole ratio)
+    // OutputCap: Scale3D / Scale in lowest terms, p / q, for the DOWN3D programs' u3DRatio.
     void Down3DRatio(int& p, int& q) const noexcept;
     int ViewWidth = 256;
-    // the vertical margin (see SetRenderSettings), and the output rows the top half's DS line 0 and the
-    // bottom half start at, in native rows (0 and 194 without a margin)
+    // The vertical margin and the output rows where the top half's DS line 0 and the bottom half start.
     int Margin = 0;
-    // the view shift (see SetRenderSettings): the columns left and right of the native 256, and the
-    // top half's rows above DS line 0
+    // The view shift: columns left and right of the native 256, and rows above DS line 0.
     int ShiftX = 0, ShiftY = 0;
     [[nodiscard]] int WingLeft() const noexcept { return (ViewWidth - 256) / 2 + ShiftX; }
     [[nodiscard]] int WingRight() const noexcept { return (ViewWidth - 256) / 2 - ShiftX; }
@@ -294,20 +234,11 @@ private:
     GLuint CompShader {};
     GLuint CompScaleLoc = 0;
     GLuint CompHiresCapLoc = 0;
-    // CompShader was built for a scale above 8, with highp floats (or that build was tried and the
-    // mediump one kept): at mediump, which can be fp16, the 3D fetch's coordinates on the right of
-    // the screen only step by 1/8 of a native pixel and its texel index past 2048 by 2, so 12x and
-    // 16x 3D would show at about 6x-8x there. below 9x the program stays the mediump one it always was
     bool CompShaderForHighScale = false;
     void SetupCompShader() noexcept;
     void BuildCompShader(bool highScale) noexcept;
 
-    // GPU::OutputCap: the programs with DOWN3D defined (always highp), for an output below the 3D's
-    // scale, the 256 view's ([0]) and a wide view's ([1], with WIDE too), one per GPU::OutputCap3D mode
-    // (DOWN3D_MODE, see kCompositorFS_Down3D_Entry). the view's exact one (0) is made the first time
-    // SetRenderSettings caps the output in it, with the mode's alongside it, and another mode's when
-    // GPU::OutputCap3D changes while capped (SetOutputCap3D): never per frame. the wide ones' uniforms
-    // past HiresCapLoc are only found in them
+    // OutputCap: highp DOWN3D programs per view and OutputCap3D mode, made when first needed, never per frame.
     struct Down3DProgram
     {
         GLuint Program {};
@@ -326,25 +257,19 @@ private:
         GLint RowOffsetLoc = -1;
     };
     std::array<std::array<Down3DProgram, 4>, 2> Down3D {};
-    // the GPU::OutputCap3D mode SetOutputCap3D was last given, and whether hi-res capture and
-    // filtered 2D (not its identity mode) were on
+    // The OutputCap3D mode last given to SetOutputCap3D, and whether hi-res capture and filtered 2D were on.
     int Down3DMode = 0;
     bool Down3DHiresCapture = false;
     bool Down3DFilter2D = false;
     // the output scale SetRenderSettings was last asked for, which SetOutputCap3D asks for again
     int AskedScale = 0;
-    // GPU::OutputCap3D 1 and 3: a GL_LINEAR sampler, bound to the 3D's unit (1) only for the capped main
-    // draw and the capped capture pass, so the 3D texture itself stays GL_NEAREST for everything that
-    // texelFetches it
+    // OutputCap3D 1 and 3: a GL_LINEAR sampler bound to unit 1 only for the capped draws, so the 3D stays GL_NEAREST elsewhere.
     GLuint Down3DSampler {};
     // [filter]: filtered 2D's variant (FILTER2D, Filter2DState::Down3D)
     bool PrepareDown3D(bool wide, int mode, bool filter = false) noexcept;
-    // what a capped output in GPU::OutputCap3D mode [mode] needs: the view's program and, while hi-res
-    // capture is on, the capture pass's (see HiresCaptureState::Down3D). false when the view's didn't
-    // build (a capture program that didn't only skips the capture passes)
+    // What a capped output needs: the view's program and, with hi-res capture on, the capture pass's; false if the view's failed.
     bool PrepareCapped(bool wide, int mode) noexcept;
-    // with filtered 2D on, what a capped output needs too: the view's filtered program in mode [mode],
-    // or the exact filtered one if that didn't build. false when neither did
+    // With filtered 2D on, also the filtered program in mode [mode] or the exact one; false when neither built.
     bool PrepareCappedFilter(bool wide, int mode) noexcept;
     void MakeDown3DSampler() noexcept;
     // the mode the capped draw uses: Down3DMode once the view's program for it built, the exact one otherwise
@@ -389,16 +314,11 @@ private:
     GLint CompWideTopLoc = -1;
     GLint CompWideWeatherLoc = -1;
 
-    // the wide programs' wing planes (see GPU2D::AccelWingPlanesStart), GL_RGBA8UI, 6 texels per
-    // line, both screens' 192 lines like the screen texture. made with the wide program and
-    // uploaded with the frame's lines, so it's always the composited frame's
+    // The wide programs' wing planes: GL_RGBA8UI, 6 texels per line, uploaded with the frame's lines.
     static constexpr int WingPlanesUnit = 10;
     GLuint WingPlanesTex = 0;
 
-    // GPU::SetWideWeather: the frame's weather layer (GPU2D::AccelWeatherStart), GL_RGBA8UI 256 x 192,
-    // made the first frame that has it and uploaded only in frames that do (PrepareWideWeather). the
-    // wide programs read it in their wings while their uWideWeather is set (WingPixel and WingDown3D
-    // in GPU_OpenGL_shaders.h), the depth pass too. a unit nothing else binds
+    // The frame's weather layer (GL_RGBA8UI 256 x 192), uploaded only in frames that have it; a unit nothing else binds.
     static constexpr int WideWeatherUnit = 16;
     GLuint WideWeatherTex = 0;
     // whether this frame's wings show it, for the shadow's and the depth pass's programs
@@ -406,11 +326,7 @@ private:
     // uploads and binds the frame's layer, from unit A's buffer; false when the frame has none
     bool PrepareWideWeather(const GPU& gpu, int backbuf) noexcept;
 
-    // WideMelon wing hold. games with 3D on both screens move unit A (and the 3D) to the other
-    // screen every frame, so each half only gets 3D wings every other frame. the frames in
-    // between reuse the half's wings from the last frame that had them, kept in HeldWingsTex
-    // (both wings side by side, full output height, or with a margin the output's size, everything
-    // where it is in the output, as the margin rows are held full width). see PrepareWingHold
+    // Wing hold: games with 3D on both screens swap unit A each frame, so in-between frames reuse the last 3D wings from HeldWingsTex.
     static constexpr int WingHoldNever = 1000;
     struct WingHoldHalf
     {
@@ -422,14 +338,6 @@ private:
     std::array<WingHoldHalf, 2> WingHold {};
     std::array<bool, 2> WingCopy {};
     std::array<u32, 12> WingHoldLines {};   // one bit per output line (0-383): held
-    // the control words (column 256*3 of the screen texture) of both halves as uploaded over the
-    // frame's, when the wing hold or the hi-res capture display rewrites them: WingHeldBit set on
-    // the held lines and cleared on the others, and HiresDisplayBits cleared on the lines that
-    // don't show a hi-res copy. the master brightness field only uses bits 0-4 and 14-15 there:
-    // bits 5-7 are the 2D renderer's hi-res capture flag (bit 7) and bank (5-6), 8-12 are kept
-    // clear in a wide view, and 13 was free. once PrepareHiresDisplay rewrote them, bit 7 means
-    // the line shows a hi-res image, and bit 5 that it's the stream's (HiresStreamTex) instead of
-    // the VRAM display bank's (HiresBankTex)
     static constexpr u32 WingHeldBit = 1u << 13;
     static constexpr u32 HiresDisplayFlag = 1u << 7;
     static constexpr u32 HiresStreamBit = 1u << 5;
@@ -443,14 +351,7 @@ private:
     int PrepareWingHold(const GPU& gpu, int backbuf) noexcept;
     void CopyHeldWings(int backbuf) noexcept;
 
-    // hi-res display capture (see GPU::HiresCapture). one copy per capture bank (A-D, the only
-    // capture targets), GL_R16UI, 256 x 256 bank rows at Scale (the output's, which GPU::OutputCap can
-    // put below the 3D's), holding the bank's words. a copy
-    // only counts over the rows its last capture pass wrote (anything else is native, with no
-    // rows kept from older passes), and only while nothing else wrote the bank. the textures are
-    // made the first time a pass needs them and freed when the scale changes.
-    // each texture, the scratch one too, is half of a pair with the native words of the capture it
-    // holds (see HiresNativeRows), which regular display lines are compared with
+    // Hi-res display capture: one GL_R16UI copy per capture bank (A-D) at the output scale, valid only over the rows its last pass wrote.
     struct HiresBankState
     {
         bool Valid = false;
@@ -459,11 +360,7 @@ private:
 
         bool Covers(int row) const noexcept { return Valid && row >= RowStart && row < RowStart + Rows; }
     };
-    // the native words of the capture a texture holds, as the pass found them in VRAM (256 per bank
-    // row, for the rows below 192), and the rows that capture covered. nothing but the pass that
-    // redoes the texture changes them: unlike the bank state, which says whether VRAM display can
-    // still show the copy, a later write to the bank doesn't matter here, as a line that equals
-    // these words proves by its pixels that it's this image
+    // The native words of the capture a texture holds, and the rows it covered; a line equal to them proves it shows that image.
     struct HiresNativeRows
     {
         HiresBankState State;
@@ -475,8 +372,7 @@ private:
     {
         std::array<HiresBankState, 4> Banks {};
         std::array<GLuint, 4> BankTex {};
-        // the pass draws here, then swaps it with the destination's texture, so a capture that
-        // reads its own destination as source B reads the old copy with no copy made
+        // The pass draws here, then swaps it with the destination's texture, so a capture reading its own destination sees the old copy.
         GLuint ScratchTex = 0;
         std::array<HiresNativeRows, 4> BankNative {};
         HiresNativeRows ScratchNative {};
@@ -488,9 +384,7 @@ private:
         bool ShaderFailed = false;
         GLuint ScaleLoc = 0, WideOffsetLoc = 0, DstRowLoc = 0;
         GLint WideTopLoc = -1;
-        // GPU::OutputCap: the pass's programs for a capped output, one per GPU::OutputCap3D mode
-        // (HiresCaptureDown3DFS), which read the 3D at its own scale. made alongside the compositor's
-        // (PrepareCapped) while hi-res capture is on, or by the first capped pass that needs one
+        // OutputCap: capture pass programs for a capped output, one per OutputCap3D mode, made with the compositor's or on first need.
         struct Down3DShader
         {
             GLuint Program = 0;
@@ -502,8 +396,7 @@ private:
 
         // the bank the frame's VRAM display lines show from (bound on unit 3), or -1
         int ShowBank = -1;
-        // the image the frame's regular display lines show from (bound on unit 8): a bank's, the
-        // scratch one's (HiresStreamScratch), or -1
+        // The image the frame's regular display lines show from (unit 8): a bank's, the scratch one's, or -1.
         int StreamSource = -1;
         // GPU::ScreenSwap of the last frame, or -1 after a reset
         int LastScreenSwap = -1;
@@ -534,13 +427,7 @@ private:
     void CheckHiresCapture(const u8* bankNative, int bank, int rowStart, int rows) noexcept;
 #endif
 
-    // filtered 2D (see GPU::Filter2D and RunFilter2D). everything here is made the first time a
-    // frame needs it, and the textures go at a scale change or when the filter goes off. the map is
-    // at the scale the full-scale draw would use, by the 3D's scale, also when GPU::OutputCap puts the
-    // output below it (see PrepareFilter2D). the
-    // compositor programs are the usual ones with FILTER2D defined, one for each of the view's
-    // widths, so a frame without the filter runs exactly what it would without this. a frame whose
-    // pre-pass would get the same keys as the one that made the map reuses it (see UpdateFilter2DKeys)
+    // Filtered 2D: everything here is made on first need; the map is at the scale the full-scale draw would use.
     static constexpr int Filter2DMapUnit = 9;
     struct Filter2DProgram
     {
@@ -558,22 +445,17 @@ private:
         GLuint Map2xTex = 0, Map2xFB = 0;   // GL_RG32UI 512x768: the first pass's, when a second one reads it
         GLuint MapTex = 0, MapFB = 0;       // GL_R16UI 256x384 at MapScale: what the compositor reads
         int MapScale = 0;
-        // what's in MapTex: the passes that made it (0 for nothing, as at the start, after a reset or
-        // a savestate load and once the textures went), whether they wrote identity coordinates,
-        // and the keys they read, 256 per line in UpdateFilter2DKeys's form
+        // What's in MapTex: the passes that made it (0 for nothing), whether they wrote identity coordinates, and the keys they read.
         int MapPasses = 0;
         bool MapIdentity = false;
         std::vector<u32> Keys;
-        // GPU::Filter2DRows: the lines (half * 192 + line) whose keys UpdateFilter2DKeys last found
-        // changed, and the row runs each pass redraws (see RunFilter2D), kept for their capacity
+        // Filter2DRows: the lines whose keys last changed and the row runs each pass redraws, kept for their capacity.
         std::array<bool, 384> LineChanged {};
         std::array<std::vector<Filter2DRowRun>, 3> Runs {};
         u32 RowCheckRuns = 0;
 
         bool Failed = false;                // a program didn't build or a target isn't complete
-        // GPU::OutputCap: the DOWN3D programs with FILTER2D defined, for a capped output with filtered
-        // 2D, [wide][GPU::OutputCap3D mode], made as the compositor's are (see PrepareCappedFilter). one
-        // that doesn't build only drops the cap (its own Failed), not the filter
+        // OutputCap: DOWN3D programs with FILTER2D for a capped output, [wide][mode]; one that fails only drops the cap, not the filter.
         std::array<std::array<Down3DProgram, 4>, 2> Down3D {};
         GLuint KeyShader = 0;
         GLuint KeyHiresCapLoc = 0;
@@ -586,9 +468,7 @@ private:
         u32 LogFrames = 0;
         u32 LogRan = 0, LogSkipped = 0, LogChangedLines = 0;
         s64 LogCheckNs = 0, LogCheckMaxNs = 0;
-        // of the frames that ran, how many redrew only some rows, and the rows each pass drew (key,
-        // first MMPX pass, second) over all of them; with GPU::Filter2DRows 2, the checks and the
-        // texels that differed
+        // Of the frames that ran: how many redrew only some rows, rows per pass, and Filter2DRows 2 check results.
         u32 LogPartial = 0;
         std::array<u64, 3> LogRows {};
         u32 LogRowChecks = 0, LogRowMismatches = 0;
@@ -606,20 +486,12 @@ private:
     void FreeFilter2D() noexcept;
     void LogFilter2D(const GPU& gpu, int passes) noexcept;
 
-    // the GPU 2D shadow renderer (GPU_Shadow2D.h, docs/plan-gpu-2d-shadow.md), while GPU::Shadow2D is on.
-    // the recorder decides what a line can be drawn from, PrepareShadow2D which lines are drawn this
-    // frame (the copy of their blocks with Shadow2D::F_Drawn), uploads what they read and runs the OBJ
-    // pass and the planes pass (RunShadow2DPlanes), and RunShadow2D draws the lines over the
-    // compositor's output from those planes. everything is made the first time a frame draws a line
-    // and freed once the recorder is off. units 11-13 and 15 are its textures (14 is for the page log
-    // of increment 1b)
+    // The GPU 2D shadow renderer's state, while GPU::Shadow2D is on; made on the first frame that draws a line.
     static constexpr int Shadow2DMemUnit = 11;
     static constexpr int Shadow2DStateUnit = 12;
     static constexpr int Shadow2DObjUnit = 13;
     static constexpr int Shadow2DPlanesUnit = 15;
-    // the programs (Shadow2DFS): the composite in the middle only and wide, the planes pass in the 256
-    // view and wide, and the affine composite, for the lines with BGs sampled at sub-pixels
-    // (Shadow2D::F_HiresShift), in the middle only and wide
+    // The shadow programs: composite, planes pass and affine composite, each in a middle-only and a wide variant.
     enum { Shadow2DComp, Shadow2DCompWide, Shadow2DPlanes, Shadow2DPlanesWide, Shadow2DAffine, Shadow2DAffineWide,
            Shadow2DPrograms };
     struct Shadow2DProgram
@@ -647,9 +519,7 @@ private:
         int ObjW = 0;
         GLuint InstanceBuffer = 0, InstanceVAO = 0;
         GLuint QuadBuffer = 0, QuadVAO = 0;
-        // GL_RGBA32UI ViewWidth x 384: each drawn native pixel's planes 0-2, and whether a 2D layer drew it.
-        // StackTex, the same size, is PlanesFB's second target: the stack without the BGs sampled at
-        // sub-pixels, for the affine composite (drawn into every frame)
+        // GL_RGBA32UI ViewWidth x 384: each drawn native pixel's planes 0-2; StackTex is PlanesFB's second target.
         GLuint PlanesTex = 0, StackTex = 0, PlanesFB = 0;
         int PlanesW = 0;
         int PlanesTargets = 0;              // PlanesFB's draw buffers: 2, or 1 with gpu2daffine 2
@@ -698,22 +568,15 @@ private:
         std::array<float, 2> Position {};
         std::array<float, 2> Texcoord {};
     };
-    // 0-5 half 1's quad (output rows from 194 * Scale, the bottom screen: the top of clip space, as
-    // the frontend reads the output upside down) and 6-11 half 0's. GPU::Comp1x: 12-17 half 0 over a
-    // whole viewport, 18-23 half 1 (see DrawHalfAt1x). with a margin, half 0's texture coordinates
-    // run from -(margin + shiftY) to 192 + margin - shiftY over its 192 + 2 x margin rows (SetupCompVertices)
+    // Quad vertices: 0-5 half 1 (bottom screen, top of clip space), 6-11 half 0, 12-23 the Comp1x whole-viewport quads.
     std::array<CompVertex, 2*3*2*2> CompVertices {};
     void SetupCompVertices(int margin, int shiftY) noexcept;
 
     GLuint CompScreenInputTex = 0;
-    // the compositor's own output textures only exist while a buffer is drawn into without a
-    // frontend texture (see PrepareOutput): at 4x they're 6 MiB each, and a frontend that passes
-    // its own through SetOutputTexture every frame never draws into them. OutputTexW/H is the
-    // size of the one a buffer has, 0 without one
+    // The compositor's own output textures only exist while a buffer is drawn into without a frontend texture (6 MiB each at 4x).
     std::array<GLuint, 2> CompScreenOutputTex {};
     std::array<int, 2> OutputTexW {}, OutputTexH {};
-    // each framebuffer draws into the frontend's texture while OutputExternal is set, and into
-    // CompScreenOutputTex (nothing while that's 0) otherwise
+    // Each framebuffer draws into the frontend's texture while OutputExternal is set, else into CompScreenOutputTex.
     std::array<bool, 2> OutputExternal {};
     std::array<GLuint, 2> CompScreenOutputFB {};
 

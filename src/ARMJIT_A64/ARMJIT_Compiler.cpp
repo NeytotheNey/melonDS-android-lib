@@ -453,14 +453,7 @@ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
     Gen_DispatchStubs();
 }
 
-// melonade (jitdispatch): one round of ARMv5/ARMv4::Execute's JIT loop without leaving generated code.
-// A block exit jumps here instead of ARM_Ret. In the plain case (StopExecution clear, the timestamp
-// still before the target, the PC inside the CPU's lookup window and a block in the table for it) it
-// does what ARM_Ret, the loop and ARM_Dispatch would: add Cycles to the timestamp and clear them,
-// look the block up as LookUpBlock does, store Cycles and CPSR as ARM_Ret does and jump to the
-// block. Anything else goes to ARM_Ret at the point where it stopped, so the loop carries on from
-// the same state: before the add when StopExecution is set, after it otherwise (Cycles are 0 by
-// then, and the loop adds 0 again).
+// One round of the JIT loop without leaving generated code; anything unusual goes to ARM_Ret.
 void Compiler::Gen_DispatchStubs()
 {
     // the LDP below reads the target with the timestamp
@@ -870,9 +863,7 @@ JitBlockEntry Compiler::CompileBlock(ARM* cpu, bool thumb, FetchedInstr instrs[]
 
                     if (cond < 0xE)
                     {
-                        // Reload on the executed path only, so an early exit
-                        // below keeps the interpreter's cycles and CPSR, and
-                        // the skip path keeps the C it adds to RCycles.
+                        // Reload on the executed path only, so an early exit keeps the interpreter's cycles and CPSR.
                         LoadCycles();
                         LoadCPSR();
                         reloadAfterInterp = false;
@@ -883,11 +874,7 @@ JitBlockEntry Compiler::CompileBlock(ARM* cpu, bool thumb, FetchedInstr instrs[]
                     (this->*comp)();
                 }
 
-                // The interpreter charges a skipped instruction C, and a run
-                // one whatever its handler charges. If this instruction only
-                // added C to ConstantCycles, both paths cost the same and
-                // nothing else is needed. Otherwise its constant part moves
-                // to run time on the executed path, and the skip path adds C.
+                // A skip costs C and a run costs the handler's cycles; move the constant part to run time unless equal.
                 bool skipAddsC = false;
                 if (cond < 0xE)
                 {
@@ -966,10 +953,7 @@ s32 Compiler::CyclesC()
         : ((R15 & 0x2) ? 0 : CurInstr.CodeCycles);
 }
 
-// A plain C costs the same whether a conditional instruction runs or is
-// skipped, so it goes to ConstantCycles. CompileBlock moves it to run time
-// if the same instruction also has irregular cycles.
-// forceNonConstant adds it at run time, for code that only runs on one path.
+// A plain C costs the same run or skipped, so it is constant unless CompileBlock moves it to run time.
 void Compiler::Comp_AddCycles_C(bool forceNonConstant)
 {
     s32 cycles = CyclesC();
@@ -1002,9 +986,7 @@ void Compiler::Comp_AddCycles_CI(u32 c, ARM64Reg numI, ArithOption shift)
         NDS.ARM7MemTimings[CurInstr.CodeCycles][Thumb ? 0 : 2]
         : ((R15 & 0x2) ? 0 : CurInstr.CodeCycles)) + c;
 
-    // Unconditional: the fixed part is known at compile time, only the
-    // register part is added at run time. Conditional: both are added at
-    // run time, so they only count when the instruction actually runs.
+    // Conditional instructions add the fixed part at run time too, so it counts only when they run.
     if (Thumb || CurInstr.Cond() >= 0xE)
         ConstantCycles += cycles;
     else

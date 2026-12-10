@@ -32,107 +32,12 @@ class GPU;
 class GPU3D;
 struct Polygon;
 
-// a bank of the polygon and vertex RAM as the DS has it, and as GPU3D keeps it: WideMelon's wide list
-// (GPU::WidePolys, see GPU3D::SubmitPolygon) can hold twice that. here as GPU3D.h includes this first
+// A bank of polygon and vertex RAM as the DS has it; WideMelon's wide list can hold twice that.
 constexpr u32 NativePolygonRAMSize = 2048, NativeVertexRAMSize = 6144;
 constexpr u32 PolygonRAMSize = 4096, VertexRAMSize = 12288;
 // a bank's sorted polygons (GPU3D::RenderPolygonRAM)
 using RenderList = std::array<Polygon*, PolygonRAMSize>;
 
-// experiment, behind the Smooth 30 FPS setting (mode 4, quiet) and, in debug builds, debug.melonade.halfcam
-// (see DebugProperties.h). for games that draw a new
-// 3D scene every other frame: the frame a new scene B arrives shows scene B's own geometry seen from a
-// camera halfway between scene A's and B's, and the next frame shows real B, so only the 3D is a frame
-// late. the shelved polygon matching (docs/frame-interpolation.md) isn't needed for geometry
-// that doesn't move, and clipping and culling run again for the polygons scene B sent. it can't bring
-// back what the game itself culled for B (BoxTest per block and per prop), so geometry leaving the view
-// can be gone from the in-between scene, which is a frame early at that screen edge.
-//
-// the scene's commands are recorded as they execute (the FIFO words between two swaps), plus the
-// geometry state at its start. that was picked over a per-vertex record because then lighting, texture
-// coordinates, matrix stacks, strips and anything else come out of the same code as the real scene, and
-// a matrix pushed or multiplied after the camera load picks up the halfway camera by itself. all of it
-// runs in a second GPU3D (Shadow), which has its own matrices, polygon RAM and vertex RAM and is never
-// serialized. the commands don't touch anything outside it: the FIFOs, the IRQs and the DMAs are in
-// ExecuteCommand's FIFO read, which replay doesn't go through.
-//
-// the camera is found from the data: the position-mode MTX_LOAD_4x3 with the most vertices under it,
-// counted over the recorded stream at the swap. every load of it in scene B is replaced by the average
-// with scene A's, which puts each vertex at the midpoint of its two view space positions. other 4x3
-// loads close to the camera are moved by the same amount, as the character scene sends its own load.
-//
-// characters (mode 2 and up): BillboardActorScene_Draw (White 2 0x0204ebdc) sends, per actor, PUSH,
-// MTX_MULT_4x3 (billboard rotation and position), MTX_MULT_3x3, SCALE, material, BEGIN, a quad by the
-// 0x488 and 0x48C ports, END, POP. a "batch" is therefore the few vertices drawn after an MTX_MULT_4x3 in
-// a position mode, under a camera load. batches whose words aren't in the other scene are moving ones,
-// which are paired by order of appearance, by shape (primitive type and vertex count), within a distance
-// on screen and with close rotation words, and the paired ones get the average of the MTX_MULT_4x3's 12
-// words. their scale and vertices stay B's. the others stay at B's placement. static geometry is never
-// paired, its words are the same in both scenes.
-//
-// the lines below are the logging of modes 1 to 5. a quiet HalfCamera, which is what the setting uses, logs none of
-// them, and otherwise behaves the same as that mode.
-//
-// HALFCAM sec, once a second:
-//   vb scenes interp      VBlanks, swaps, in-between scenes drawn
-//   nolock ...            scenes that showed the real one instead, by reason:
-//     nolock   the swaps aren't on every other frame
-//     render   the renderer can't draw it (only the compute and OpenGL renderers do)
-//     cap      display capture ran recently, is armed, or was armed by line 215 (capab) or line 0 (capre).
-//              a line 0 redraw reads VRAM later than line 215 would, so with capre above 0, or loadre (the
-//              redraw after a state load or reset that interrupted an in-between frame), a run can't be
-//              treated as bit-exact
-//     stream   no full stream for A or B: after a reset or state load, or an overflow (recovf)
-//     share    A or B has no 4x3 load with at least 90% of the vertices
-//     far      the cameras are too far apart (a cut or transition, see MaxRotationStep)
-//     still    same camera hash and nothing paired can move, so it would draw the same picture
-//     empty    no polygons
-//     full     the replay ran out of polygon or vertex RAM
-//   sharepct minshare     vertices under the top load over this second, and the lowest scene's
-//   near nearstatic       commands of other 4x3 loads close to the camera: moved with it, and left alone
-//                         because the same load is in the previous scene. added up
-//   paired unpaired       moving batches of B with and without a partner, added up
-//   pairrot               of unpaired, those that only failed on the rotation words (a mirrored sprite)
-//   batchovf              batches over the table size
-//   anaus replayus maxus  average analysis time per scene, average and worst replay time
-//   subv poly             average vertices submitted and polygons kept per replay
-//
-// HALFCAM cam, per scene in mode 3 and up: the top load's translation, its delta from the last scene's, the
-// largest change in a rotation word, its hash and share, and what was done with the scene
-//
-// billboards (mode 4 is mode 3 plus this): NitroSystem's SBC BB and BBY commands read the position matrix back
-// on the CPU and send it as an MTX_LOAD_4x3 (see NextReadbackStep). replay can't see that read, so those words
-// carry scene B's camera, and modes 1 to 3 draw the object at B's view position in a world that's halfway: half
-// a camera step off, every in-between frame. an object the camera follows, like the player, hardly moves in view
-// space, so it doesn't show on those. mode 4 reads the shadow's matrix at that point instead of using the sent
-// translation, and keeps the batch open through that load, so walking objects are paired by their placement as
-// well. the loads themselves aren't paired. their rotation and scale stay B's. a pair now moves the object for
-// real, so mode 4 doesn't pair by order either (see MatchMoving): in modes 2 and 3 the load hides a wrong pair.
-//
-// HALFCAM diag, once a second in mode 3 and up, as batches/vertices:
-//   dom same chg noload   runs of vertices under the top load, under another load also in the last scene, under
-//                         another load that isn't; and vertices under no load of this scene
-//   pair unp              moving batches paired and not
-//   pairid pairpos        mode 4: of pair, with the same palette and texture format, and with only the format
-//   pairfar pairmax       mode 4: the nearest partner was still too far on screen, and the longest pair, in the
-//                         units of the batch's matrix (world units if nothing scaled it)
-//   bb                    readback loads
-//   bbcam bbstill bbother of those matched by order in the last scene with a moved camera: moved exactly like the
-//                         camera (a world position from B's camera, which is what mode 4 fixes), didn't move
-//                         (following the camera), or anything else (walking, or culling shifted the order)
-//   bbfix bbmax           mode 4: translations replaced, and the largest change to a word, in view units. it
-//                         should be about half the camera step plus half the object's own step, and it's capped
-//                         at half the camera step plus 6
-//   bbunp bbrej           mode 4: left at B's because the object moved and has no partner, and because they were
-//                         over that cap, which means it probably isn't what was read back
-//   bbflush bbovf         the billboard path of the other flush types, where the load isn't the read back matrix
-//                         and nothing is fixed, and loads over the table size
-//
-// HALFCAM pair, mode 5, per in-between scene with anything moving: n=<scene> m=<moving in B>/<moving in A>, then per
-// moving batch of B (at most 8): v<vertices>g<billboard loads>@<x,y,z of its placement, in its matrix's units>, then
-// :<tier><index in A>,d<distance> for a pair, tier a same palette and texture address, p same palette, i only the same
-// texture format, or :far :rot :none for none. then after | the moving batches of A nobody took (at most 4), the ones
-// that vanished: <index in A>v<vertices>g<billboard loads>@<x,y,z>
 class HalfCamera
 {
 public:
@@ -152,8 +57,7 @@ public:
             IsOverflowed = true;
     }
 
-    // first thing at VBlank: goes back to the real scene's list. returns whether the last frame drew
-    // the in-between scene, which means this one must draw even if nothing changed
+    // First thing at VBlank: go back to the real scene's list; returns whether the last frame was in-between.
     bool OnVBlank();
     // with a finished scene in the stream, just before the polygon RAM banks swap
     void OnSwap();
@@ -164,9 +68,7 @@ public:
     void NoteCapture(u32 captureCnt) noexcept;
     // before the render at line 215: a capture armed by now gets the real scene instead
     void BeforeRender();
-    // at the start of line 0, the last moment before GPU2D's VBlankEnd reads the 3D back: a capture
-    // armed after line 215 needs the frame drawn again without the in-between scene, and so does
-    // anything after a load that interrupted an in-between frame
+    // At the start of line 0: redraw without the in-between scene for a late capture or an interrupted frame.
     [[nodiscard]] bool NeedsRedraw() const noexcept;
     void Redraw(GPU& gpu);
     // at line 215: whether the renderer can leave this render out to let the GPU catch up
@@ -174,8 +76,7 @@ public:
 
     // a reset or a state load: nothing recorded so far can be trusted
     void Invalidate();
-    // between frames: while paused, nothing is recorded or analyzed and only real scenes are shown. pausing goes
-    // through Invalidate, so it ends an in-between frame the same way a state load does
+    // While paused nothing is recorded and only real scenes show; pausing goes through Invalidate.
     void SetPaused(bool isPaused);
     // what a savestate has to contain: never the in-between scene
     void GetRealRenderList(const RenderList*& list, u32& numPolygons) const noexcept;
@@ -254,13 +155,11 @@ private:
 
     GPU3D& Main;
     int Mode;
-    // no logging, no timers and no CountDiagnostics. the plain counters in Total still run, spread through the
-    // analysis and the replay, but nothing reads them, and the 32-bit ones just wrap
+    // Quiet mode: no logging, timers or CountDiagnostics; the plain counters still run and nothing reads them.
     bool IsQuiet;
     bool IsPaused = false;
 
-    // only ever used on the emulator thread, and not freed until the emulator goes away or the switch
-    // is set again before a game starts, never from VBlank
+    // Emulator thread only; freed at emulator exit or a switch change before a game, never from VBlank.
     std::unique_ptr<GPU3D> Shadow;
 
     std::unique_ptr<RecordEntry[]> Records;
@@ -273,15 +172,13 @@ private:
     // the scene being finished and the last one, by [Bank] and [Bank ^ 1]
     std::array<std::unique_ptr<SceneInfo>, 2> Scenes;
     u32 Bank = 0;
-    // moving batches, as indices into the scene's batches. the previous scene's are only moving compared
-    // to the current scene, so they aren't kept with it
+    // Moving batches as indices into the scene's batches; the previous scene's are only moving relative to this one.
     std::unique_ptr<u16[]> MovingCurrent;
     std::unique_ptr<u16[]> MovingPrevious;
     u32 NumMovingCurrent = 0;
     u32 NumMovingPrevious = 0;
     u32 PairCursor = 0;
-    // mode 4: per moving batch of the current scene, its partner in MovingPrevious or -1, the tier that found it, and
-    // whether a candidate was only left out for its rotation. worked out before each replay
+    // Mode 4: per moving batch, its partner or -1, the tier, and whether rotation alone excluded a candidate.
     struct PairCandidate
     {
         s64 Distance;

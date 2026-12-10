@@ -647,11 +647,7 @@ void Unit::UpdateMosaicCounters(u32 line)
 
 void Unit::ResetOBJMosaicCounters()
 {
-    // reset those counters here
-    // TODO: find out when those are supposed to be reset
-    // it would make sense to reset them at the end of VBlank
-    // however, sprites are rendered one scanline in advance
-    // so they need to be reset a bit earlier
+    // Reset the counters here; TODO find when hardware does it, sprites render a line ahead.
 
     OBJMosaicY = 0;
     OBJMosaicYCount = 0;
@@ -665,9 +661,7 @@ void Unit::PreDrawScanline(u32 line)
 
     if (!Enabled) return;
 
-    // enabling BG/OBJ layers or disabling forced blank takes two scanlines to apply (one for the
-    // sprite pass, which runs a line ahead). disabling layers or enabling forced blank applies
-    // immediately. this runs at every HBlank, so writes during VBlank have settled by line 0
+    // Enabling layers or leaving forced blank applies two lines later; the reverse is immediate.
     DispCntLatch[2] = DispCntLatch[1];
     DispCntLatch[1] = DispCntLatch[0];
     DispCntLatch[0] = DispCnt;
@@ -675,9 +669,7 @@ void Unit::PreDrawScanline(u32 line)
     OBJEnable = ((DispCntLatch[1] & DispCnt) >> 12) & 0x1;
     ForcedBlank = ((DispCntLatch[2] | DispCnt) >> 7) & 0x1;
 
-    // the renderer draws the line from the reference points latched here. a BG with vertical
-    // mosaic keeps the ones latched at the start of its mosaic row (while the running ones go on
-    // adding rotB/rotD), and text BGs use the row's first line instead of their own
+    // The renderer draws from the latched reference points; vertical mosaic keeps the row-start ones.
     if (BGMosaicLatch)
         BGMosaicLine = line;
 
@@ -693,17 +685,14 @@ void Unit::PreDrawScanline(u32 line)
 
 void Unit::PostDrawScanline(u32 line)
 {
-    // these used to be done by the renderer as it drew the line, so they have to
-    // skip exactly the cases it skips (see SoftRenderer::DrawScanline and DrawScanline_BGOBJ).
-    // the line's snapshot for DrawScanline is taken before this, the one for DrawSprites after
+    // These used to run in the renderer, so skip exactly the cases it skips.
 
     // the unit is disabled by POWCNT1: nothing is drawn
     if (!Enabled) return;
 
     // the counters below keep running during forced blank: it only blanks the output
 
-    // window X state carries over to the next line. CalculateWindowMask leaves it as set by
-    // the last edge it crosses: open if x1 > x2, closed otherwise (x1 == x2 closes)
+    // Window X state carries over: open if x1 > x2, closed otherwise.
     if (DispCnt & (1<<14))
     {
         if (Win1Coords[0] > Win1Coords[1]) Win1Active |=  0x2;
@@ -715,8 +704,7 @@ void Unit::PostDrawScanline(u32 line)
         else                               Win0Active &= ~0x2;
     }
 
-    // affine reference points advance on every line their BG is enabled (as latched above),
-    // whatever the BG mode
+    // Affine reference points advance on every line their BG is enabled, in any BG mode.
     for (int i = 0; i < 2; i++)
     {
         if (!(LayerEnable & (4<<i)))
@@ -726,8 +714,7 @@ void Unit::PostDrawScanline(u32 line)
         BGYRef[i] += BGRotD[i];
     }
 
-    // the BG mosaic size is copied to an internal register when the row restarts (the OBJ one is
-    // checked against MOSAIC directly, see UpdateMosaicCounters); the next line latches the row
+    // The BG mosaic size is latched when the row restarts; the OBJ one reads MOSAIC directly.
     if (BGMosaicY == BGMosaicYMax)
     {
         BGMosaicYMax = BGMosaicSize[1];
@@ -761,8 +748,7 @@ void Unit::VBlank()
 void Unit::VBlankEnd()
 {
     // TODO: find out the exact time this happens
-    // the running reference points restart from the values the CPU wrote, and line 0 starts a
-    // mosaic row (PreDrawScanline then latches both for the renderer)
+    // Running reference points restart from the CPU-written values, and line 0 starts a mosaic row.
     BGXRef[0] = BGXRefReload[0];
     BGXRef[1] = BGXRefReload[1];
     BGYRef[0] = BGYRefReload[0];
