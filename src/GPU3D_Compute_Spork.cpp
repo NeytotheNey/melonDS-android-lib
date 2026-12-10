@@ -128,6 +128,7 @@ void ComputeRenderer::UpdateSporkMode(const GPU& gpu) noexcept
     {
         ShaderBatch = {};
         ShaderBatchNs = 0;
+        BatchFailures = 0;
     }
 }
 

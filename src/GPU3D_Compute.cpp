@@ -278,7 +278,8 @@ bool ComputeRenderer::CompileShader(GLuint& shader, const std::string& source, c
         std::string full = shaderFileName + ShaderConfigSuffix();
         std::string name = breakName;
         bool qualified = name.size() > shaderFileName.size() + 2 && name.compare(0, shaderFileName.size() + 2, shaderFileName + "_s") == 0;
-        if (name == shaderFileName || (qualified && full.compare(0, name.size(), name) == 0))
+        qualified = qualified && full.compare(0, name.size(), name) == 0 && (full.size() == name.size() || full[name.size()] == '_');
+        if (name == shaderFileName || qualified)
             shaderSource.insert(shaderSource.find('\n') + 1, "#error MELONADE_SHADER_BREAK\n");
     }
 #endif
@@ -292,7 +293,7 @@ std::string ComputeRenderer::ShaderConfigSuffix() const
     return "_s" + std::to_string(ScaleFactor) + "_t" + std::to_string(TileSize) + "_o" + std::to_string(OptMask)
         + "_w" + std::to_string(TargetWidth) + "_m" + std::to_string(TargetMargin) + "_b" + std::to_string(BinMode)
         + "_c" + std::to_string(CalcMode) + "_f" + std::to_string(FlatMode) + "_x" + std::to_string(SetupSSBO ? 1 : 0)
-        + "_p" + std::to_string(PreciseZ ? 1 : 0);
+        + "_p" + std::to_string(PreciseZ ? 1 : 0) + "_n" + std::to_string(MaxPolygons) + "_d" + std::to_string(DepthStatsOn ? 1 : 0);
 }
 
 // MELONADE_SHADER_DUMP names a directory, read once; each file is named by its defines and ShaderConfigSuffix.
@@ -364,8 +365,8 @@ void ComputeRenderer::ShaderCompileStep(int& current, int& count)
     }
 #endif
 
-    // RenderFrame draws nothing while one of the 33 programs every frame needs is missing.
-    if (current == count - 1)
+    // After the last of the 33 (not a SporkGL-only batch): RenderFrame draws nothing while one of them is missing.
+    if (current == 32)
     {
         MissingPrograms = CountMissingPrograms();
         MissingLogged = false;
@@ -2728,6 +2729,9 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
             ClearImages();
             Platform::Log(Platform::LogLevel::Error, "COMPFAIL %d of the 33 programs didn't build, the 3D isn't drawn\n", MissingPrograms);
         }
+        // The blank image has nothing stale to redraw, and the first render after the programs return must draw.
+        PaceStale = false;
+        ForceRender = true;
         return;
     }
 
