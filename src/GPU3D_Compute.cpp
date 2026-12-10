@@ -233,11 +233,13 @@ std::string ComputeRenderer::ShaderPrelude(const std::string& source, const char
     return shaderSource;
 }
 
-bool ComputeRenderer::CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines)
+bool ComputeRenderer::CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines,
+    bool cached)
 {
     std::string shaderFileName = "shader_";
     std::string shaderName;
-    bool zSource = &source == &ComputeRendererShaders::InterpSpans || &source == &ComputeRendererShaders::Rasterise;
+    bool zSource = &source == &ComputeRendererShaders::InterpSpans || &source == &ComputeRendererShaders::Rasterise
+        || &source == &ComputeRendererShaders::FusedTile;
     std::string shaderSource = ShaderPrelude(source, defines.begin(), defines.size(), false, zSource, shaderFileName, shaderName);
 #ifdef MELONADE_DEBUG_TOOLS
     // debug only: DepthBlend with the COMPDEPTH counters (GPU::ComputeDepthStats)
@@ -284,7 +286,7 @@ bool ComputeRenderer::CompileShader(GLuint& shader, const std::string& source, c
     }
 #endif
 
-    return OpenGL::CompileComputeProgram(shader, shaderSource.c_str(), shaderName.c_str(), UseShaderCache ? &ShaderBatch : nullptr);
+    return OpenGL::CompileComputeProgram(shader, shaderSource.c_str(), shaderName.c_str(), UseShaderCache && cached ? &ShaderBatch : nullptr);
 }
 
 #ifdef MELONADE_DEBUG_TOOLS
@@ -537,6 +539,10 @@ std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
     result->MaxTexBufferSize = maxTexBuffer;
     // What SporkGL needs: coherent framebuffer fetch and a storage block in a fragment shader.
     glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &result->MaxFragmentSSBOs);
+    // computefuse: FusedTile's sampler array
+    GLint computeUnits = 0;
+    glGetIntegerv(GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS, &computeUnits);
+    result->FuseUnits = std::min(32, (int)computeUnits);
     {
         GLint extensions = 0;
         glGetIntegerv(GL_NUM_EXTENSIONS, &extensions);
@@ -689,6 +695,11 @@ ComputeRenderer::~ComputeRenderer()
     DeleteShaders();
     DeleteSporkObjects();
     glDeleteProgram(ShaderWarmZero);
+    for (GLuint buffer : { FuseStateBuffer, FuseCheckBuffer, FuseVariantBuffer, FuseCheckOut })
+    {
+        if (buffer)
+            glDeleteBuffers(1, &buffer);
+    }
     // the binaries in memory are only for compiles, and the file has every one a batch added
     OpenGL::ReleaseShaderCache();
 }
@@ -739,6 +750,8 @@ void ComputeRenderer::DeleteShaders()
     }
     // SporkGL's, which the next batch builds again with its targets
     DeleteSporkPrograms();
+    // computefuse's, built again at their next use
+    DeleteFusePrograms();
 #ifdef MELONADE_DEBUG_TOOLS
     // the next programs' first dispatches count again (COMPSLOW)
     DispatchedPrograms.clear();
@@ -759,6 +772,7 @@ void ComputeRenderer::Reset(GPU& gpu)
     SporkRowBinWanted = gpu.SporkRowBin;
     CaptureSpinUs = ResolveCaptureSpinUs(gpu.CaptureSpinUs);
     UpdateSporkMode(gpu);
+    UpdateFuseMode(gpu);
     // Homebrew and no-cart have no rooms; DSiWare loads as a cart (MelonInstance::loadRom) so it has them.
     UseRooms = gpu.ComputeGrow && gpu.ComputeRooms;
     WarmEnabled = gpu.ComputeWarm;
@@ -1138,7 +1152,7 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
     ForceRender = true;
 
     s64 allocStart = SteadyNowNs();
-    if (!deferWork)
+    if (!deferWork && !FuseSkipsTileMemory())
         AllocStartTileMemory();
     s64 tileAllocNs = SteadyNowNs() - allocStart;
 
@@ -1291,7 +1305,7 @@ void ComputeRenderer::AllocStartTileMemory()
 void ComputeRenderer::AllocComputeWork()
 {
     ComputeWorkAlloc = AllocComputeBuffers(true);
-    if (WorkTileRoom == 0)
+    if (WorkTileRoom == 0 && !FuseSkipsTileMemory())
         AllocStartTileMemory();
     AllocRetryWait = ComputeWorkAlloc ? 0 : std::clamp(AllocRetryWait * 2, 16, 512);
     AllocRetryIn = AllocRetryWait;
@@ -2676,6 +2690,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     WideList = gpu.GPU3D.RenderWideList;
     // Read GPU::SporkGL first: the resize and the batch's first step go by it.
     UpdateSporkMode(gpu);
+    UpdateFuseMode(gpu);
     // SporkGL on: drop Compute's work buffers before SporkGL's targets exist so both are not held at once.
     if (ComputeWorkFreeAsked)
     {
@@ -3213,6 +3228,13 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
 #endif
     // whether SporkGL draws this render, else why not (counted for the SPORK line)
     const bool spork = SporkWanted != 0 && SporkFallback(gpu, totalTileBound) == SporkWhy_Draw;
+    // computefuse: FusedTile draws this render (mode 1) or runs after Compute's passes to compare (mode 2), else why not
+    const int fuseMode = FuseMode();
+    if (fuseMode != 0)
+        LogFuse();
+    const int fuseWhy = fuseMode != 0 ? FuseFallback(gpu, totalTileBound, numPolygons, numVariants, variants) : FuseWhy_Count;
+    const bool fused = fuseMode == 1 && fuseWhy == FuseWhy_Draw;
+    const bool fuseCheck = fuseMode == 2 && fuseWhy == FuseWhy_Draw;
 #ifdef MELONADE_DEBUG_TOOLS
     // SPORK line times before the hulls and of the hulls, counted once the render is sure to be drawn.
     s64 setupNs = 0, hullNs = 0;
@@ -3235,7 +3257,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     }
     SLOW_LAP(Setup);
     // Compute's passes draw this render: all in Compute mode, as a fallback in SporkGL, or both in check mode.
-    const bool computePasses = !spork || SporkWanted == 2;
+    const bool computePasses = (!spork || SporkWanted == 2) && !fused;
     // Give Compute's work buffers storage if SporkGL left them empty, unless retries are paused (AllocRetryIn).
     if (computePasses && !ComputeWorkAlloc)
     {
@@ -3285,6 +3307,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         // Not counted as SporkGL's in the SPORK line (check mode, or an X span room too small).
         if (spork)
             SporkLog.Renders[SporkWhy_Draw]--;
+        if (fuseWhy == FuseWhy_Draw)
+            FuseLog.Renders[FuseWhy_Draw]--;
 #ifdef MELONADE_DEBUG_TOOLS
         LogSlow(numPolygons, numVariants, totalTileBound, numSetupIndices);
 #endif
@@ -3399,6 +3423,11 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     // SporkGL draws the render, else Compute's passes do; check mode (2) compares SporkGL's targets with DepthBlend's.
     if (spork && SporkWanted != 2)
         Greg::RunFrame(*this, gpu, numPolygons, numSetupIndices, numYSpans, variants, meta);
+    else if (fused)
+    {
+        DrawFused(gpu, numPolygons, numSetupIndices, numYSpans);
+        RunFinalPass(gpu, false);
+    }
     else
     {
         bool wbuffer = DrawCompute(gpu, numPolygons, numVariants, numSetupIndices, numYSpans, variants, variantTileBound,
@@ -3411,6 +3440,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
             // numbered like HASH3DF (GPU3D::VCount215)
             CheckSpork(meta.DispCnt, gpu.GetHashFrame() + 1);
         }
+        if (fuseCheck)
+            CheckFused(gpu, numPolygons, numYSpans, wbuffer);
         RunFinalPass(gpu, false);
     }
 
@@ -3725,6 +3756,416 @@ void ComputeRenderer::Stop(const GPU &gpu)
 {
     CurGLCompositor.Stop(gpu);
     DropEarlyCapture();
+    // the renders since the last FUSE line
+    if (FuseMode() != 0)
+        LogFuse(true);
+}
+
+/* computefuse prototype (docs/plan-compute-fused.md) */
+
+// GPU::ComputeFuse 0 drops the programs and the session fallback, as GPU::SporkGL 0 does SporkGL's.
+void ComputeRenderer::UpdateFuseMode(const GPU& gpu) noexcept
+{
+    FuseWanted = std::clamp(gpu.ComputeFuse, 0, 7);
+    if (FuseWanted == 0 && (FuseBuilt || FuseFailed))
+    {
+        DeleteFusePrograms();
+        FuseFailed = false;
+    }
+}
+
+void ComputeRenderer::DeleteFusePrograms() noexcept
+{
+    for (GLuint* program : { &ShaderFuseBin, &ShaderFused[0][0], &ShaderFused[0][1], &ShaderFused[1][0], &ShaderFused[1][1],
+        &ShaderFuseCheck })
+    {
+        if (*program)
+            glDeleteProgram(*program);
+        *program = 0;
+    }
+    FuseBuilt = false;
+    FuseCheckFailed = false;
+}
+
+// FuseBin and the four FusedTile programs, past the program cache; one that doesn't build turns fused mode off.
+bool ComputeRenderer::BuildFusePrograms()
+{
+    FuseBuilt = true;
+    glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &FuseOffsetAlign);
+    // a chunk's variant range starts at a multiple of 4096 bytes
+    if (FuseUnits < 1 || FuseOffsetAlign <= 0 || (int)sizeof(FuseVariantData[0]) % FuseOffsetAlign != 0)
+    {
+        Platform::Log(Platform::LogLevel::Warn, "FUSE unavailable: units=%d ssbo alignment=%d. Drawing with Compute\n",
+            FuseUnits, FuseOffsetAlign);
+        FuseFailed = true;
+        return false;
+    }
+    const std::string units = "FuseUnits " + std::to_string(FuseUnits);
+    auto build = [this](GLuint& program, const std::string& source, std::initializer_list<const char*> defines, const char* name)
+    {
+        s64 start = SteadyNowNs();
+        bool ok = CompileShader(program, source, defines, false);
+        Platform::Log(ok ? Platform::LogLevel::Info : Platform::LogLevel::Warn, "FUSEPROG %s ok=%d ms=%.1f scale=%d tile=%d units=%d\n",
+            name, ok ? 1 : 0, (SteadyNowNs() - start) / 1e6, ScaleFactor, TileSize, FuseUnits);
+        if (!ok)
+        {
+            std::string error = OpenGL::LastShaderError();
+            for (char& ch : error)
+                if (ch == '\n' || ch == '\r')
+                    ch = ' ';
+            Platform::Log(Platform::LogLevel::Warn, "FUSE unavailable: %s didn't build: %s. Drawing with Compute\n", name, error.c_str());
+        }
+        return ok;
+    };
+    using ComputeRendererShaders::FusedTile;
+    bool ok = build(ShaderFuseBin, ComputeRendererShaders::BinCombined, {"BinCombined", "FuseBin"}, "FuseBin")
+        && build(ShaderFused[0][0], FusedTile, {"FusedTile", "Rasterise", "ZBuffer", units.c_str()}, "FusedTile_Z_toon")
+        && build(ShaderFused[0][1], FusedTile, {"FusedTile", "Rasterise", "ZBuffer", units.c_str(), "FuseHighlight"}, "FusedTile_Z_highlight")
+        && build(ShaderFused[1][0], FusedTile, {"FusedTile", "Rasterise", "WBuffer", units.c_str()}, "FusedTile_W_toon")
+        && build(ShaderFused[1][1], FusedTile, {"FusedTile", "Rasterise", "WBuffer", units.c_str(), "FuseHighlight"}, "FusedTile_W_highlight");
+    if (!ok)
+    {
+        DeleteFusePrograms();
+        FuseBuilt = true;
+        FuseFailed = true;
+    }
+    return ok;
+}
+
+// Whether FusedTile can draw (or check) this render, else why Compute's passes draw it; counted for the FUSE line.
+int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPolygons, u32 numVariants, const Variant* variants)
+{
+    if (!FuseBuilt && !FuseFailed)
+        BuildFusePrograms();
+    bool debug = gpu.ComputeCheck > 0 || gpu.ComputeDepthStats;
+#ifdef MELONADE_DEBUG_TOOLS
+    debug = debug || DepthStatsOn;
+#endif
+    int why = FuseWhy_Draw;
+    if (FuseFailed)
+        why = FuseWhy_Unavailable;
+    else if (gpu.GPU3D.RenderDispCnt & (1<<14))
+        why = FuseWhy_ClearBitmap;
+    // FuseBin doesn't copy BinCombined's cut at MaxWorkTiles
+    else if (totalTileBound > (u32)MaxWorkTiles)
+        why = FuseWhy_Tiles;
+    else if (debug)
+        why = FuseWhy_Debug;
+    else if (!PlanFuseChunks(numPolygons, numVariants, variants, gpu.GPU3D.RenderDispCnt & (1<<1)))
+        why = FuseWhy_Chunks;
+    FuseLog.Renders[why]++;
+    return why;
+}
+
+// Chunks of polygons in order: each texture and sampler pair gets a unit, a new chunk starts when they run out
+// (or every 128 polygons with +4). Each chunk has its variants' kind, unit and InvTextureSize; false past 8 unit chunks.
+bool ComputeRenderer::PlanFuseChunks(int numPolygons, u32 numVariants, const Variant* variants, bool highlight)
+{
+    const bool forcedCuts = (FuseWanted & 4) != 0;
+    // InvTextureSize as DrawCompute sets it
+    const float texcoordScale = (OptMask & ComputeOpt_Small) ? 1.f / 16.f : 1.f;
+    u32 base[MaxVariants][4];
+    int pairs = 0;
+    for (u32 v = 0; v < numVariants; v++)
+    {
+        const int kind = SporkKindOf(variants[v].Texture, variants[v].BlendMode, highlight);
+        const float invWidth = texcoordScale / variants[v].Width, invHeight = texcoordScale / variants[v].Height;
+        base[v][0] = (u32)kind;
+        base[v][1] = 0;
+        memcpy(&base[v][2], &invWidth, 4);
+        memcpy(&base[v][3], &invHeight, 4);
+        // the render's distinct pairs, for the FUSE line
+        if (SporkKindTextured(kind))
+        {
+            bool seen = false;
+            for (u32 w = 0; w < v && !seen; w++)
+                seen = SporkKindTextured((int)base[w][0]) && variants[w].Texture == variants[v].Texture
+                    && variants[w].Sampler == variants[v].Sampler;
+            pairs += !seen;
+        }
+    }
+
+    int chunks = 0, unitChunks = 1;
+    u32 kinds = 0;
+    auto startChunk = [&](int first)
+    {
+        FuseChunkFirst[chunks] = (u16)first;
+        FuseChunkUnits[chunks] = 0;
+        memcpy(FuseVariantData[chunks], base, numVariants * sizeof(base[0]));
+        chunks++;
+    };
+    startChunk(0);
+    for (int p = 0; p < numPolygons; p++)
+    {
+        if (forcedCuts && p > 0 && p % FuseCutEvery == 0)
+            startChunk(p);
+        const u32 v = RenderPolygons[p].Variant;
+        const int kind = (int)base[v][0];
+        kinds |= 1u << kind;
+        if (!SporkKindTextured(kind))
+            continue;
+        int c = chunks - 1;
+        int used = FuseChunkUnits[c], unit = 0;
+        while (unit < used && (FuseChunkPairs[c][unit][0] != variants[v].Texture || FuseChunkPairs[c][unit][1] != variants[v].Sampler))
+            unit++;
+        if (unit == used)
+        {
+            if (used == FuseUnits)
+            {
+                if (++unitChunks > MaxFuseUnitChunks || chunks == MaxFuseChunks)
+                    return false;
+                startChunk(p);
+                c = chunks - 1;
+                unit = 0;
+            }
+            FuseChunkPairs[c][unit][0] = variants[v].Texture;
+            FuseChunkPairs[c][unit][1] = variants[v].Sampler;
+            FuseChunkUnits[c] = (u8)(unit + 1);
+        }
+        FuseVariantData[c][v][1] = (u32)unit;
+    }
+    FuseChunkFirst[chunks] = (u16)numPolygons;
+    FuseChunks = chunks;
+
+    FuseLog.Chunks += chunks;
+    FuseLog.MaxChunks = std::max(FuseLog.MaxChunks, chunks);
+    FuseLog.MaxPairs = std::max(FuseLog.MaxPairs, pairs);
+    FuseLog.Kinds |= kinds;
+    return true;
+}
+
+// Mode 1's passes in place of DrawCompute's: the coarse mask clear, InterpSpans, FuseBin, then the chunks.
+bool ComputeRenderer::DrawFused(GPU& gpu, int numPolygons, int numSetupIndices, int numYSpans)
+{
+    BeginGPUTimer(ComputePass::Clear);
+    UseProgram(ShaderClearCoarseBinMask);
+    glDispatchCompute(TilesPerLine*TileLines/ClearCoarseBinMaskLocalSize, 1, 1);
+
+    bool wbuffer = false;
+    if (numYSpans > 0)
+    {
+        wbuffer = gpu.GPU3D.RenderPolygonRAM[0]->WBuffer;
+
+        BeginGPUTimer(ComputePass::Interp);
+        glBindImageTexture(0, YSpanIndicesTexture, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16UI);
+        if (SetupSSBO)
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, YSpanIndicesTextureMemory);
+        UseProgram(ShaderInterpXSpans[wbuffer]);
+        glDispatchCompute((numSetupIndices + 31) / 32, 1, 1);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
+        BeginGPUTimer(ComputePass::Bin);
+        UseProgram(ShaderFuseBin);
+        glDispatchCompute(((numPolygons + 31) / 32), ScreenWidth/CoarseTileW, ScreenHeight/CoarseTileH);
+    }
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    SLOW_LAP(Bin);
+
+    BeginGPUTimer(ComputePass::Depth);
+    RunFuseChunks(wbuffer, gpu.GPU3D.RenderDispCnt & (1<<1), FinalTileMemory);
+    SLOW_LAP(Rast);
+    return wbuffer;
+}
+
+// One FusedTile dispatch per chunk into [result] at binding 5, with the chunk's variant range and texture units.
+void ComputeRenderer::RunFuseChunks(bool wbuffer, bool highlight, GLuint result)
+{
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, result);
+    if (FuseChunks > 1)
+    {
+        // the state a chunk leaves the next, made at the first render with two chunks
+        const s64 need = (s64)ScreenWidth * ScreenHeight * 4;
+        if (!FuseStateBuffer)
+            glGenBuffers(1, &FuseStateBuffer);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, FuseStateBuffer);
+        if (FuseStateBytes != need)
+        {
+            glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)need, nullptr, GL_DYNAMIC_DRAW);
+            FuseStateBytes = need;
+        }
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, FuseStateBuffer);
+    }
+    if (!FuseVariantBuffer)
+        glGenBuffers(1, &FuseVariantBuffer);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, FuseVariantBuffer);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(FuseChunks * sizeof(FuseVariantData[0])), FuseVariantData, GL_STREAM_DRAW);
+
+    UseProgram(ShaderFused[wbuffer][highlight]);
+    glUniform1ui(3, ColorDither ? 1 : 0);
+    // the texture and sampler on each unit so far this render
+    GLuint bound[32][2] {};
+    int unitsUsed = 0;
+    for (int c = 0; c < FuseChunks; c++)
+    {
+        glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 3, FuseVariantBuffer, (GLintptr)(c * sizeof(FuseVariantData[0])),
+            (GLsizeiptr)sizeof(FuseVariantData[0]));
+        for (int unit = 0; unit < FuseChunkUnits[c]; unit++)
+        {
+            const GLuint texture = FuseChunkPairs[c][unit][0], sampler = FuseChunkPairs[c][unit][1];
+            if (bound[unit][0] != texture)
+            {
+                glActiveTexture(GL_TEXTURE0 + unit);
+                glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
+                bound[unit][0] = texture;
+            }
+            if (bound[unit][1] != sampler)
+            {
+                glBindSampler(unit, sampler);
+                bound[unit][1] = sampler;
+            }
+        }
+        unitsUsed = std::max(unitsUsed, (int)FuseChunkUnits[c]);
+        glUniform1ui(0, FuseChunkFirst[c]);
+        glUniform1ui(1, FuseChunkFirst[c + 1]);
+        glUniform1ui(2, (c == 0 ? 1u : 0u) | (c == FuseChunks - 1 ? 2u : 0u));
+        glDispatchCompute(ScreenWidth/TileSize, ScreenHeight/TileSize, 1);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    }
+    for (int unit = 0; unit < unitsUsed; unit++)
+        glBindSampler(unit, 0);
+    glActiveTexture(GL_TEXTURE0);
+}
+
+// Check mode: after Compute's passes, the masks and the chunks again into a copy of ResultValue, compared word by word.
+void ComputeRenderer::CheckFused(const GPU& gpu, int numPolygons, int numYSpans, bool wbuffer)
+{
+    // FuseCheckOut: 6 counts, the first pixel, the pixels counted, 8 slots of 13
+    constexpr int maxSlots = 8, slotWords = 13, headWords = 8;
+    if (!ShaderFuseCheck && !FuseCheckFailed)
+    {
+        const char* defines[] = {"FuseCheck"};
+        std::string fileName = "shader_", name;
+        std::string source = ShaderPrelude(ComputeRendererShaders::FuseCheck, defines, 1, false, false, fileName, name)
+            + ComputeRendererShaders::FuseCheck;
+        if (!OpenGL::CompileComputeProgram(ShaderFuseCheck, source, name, nullptr))
+        {
+            FuseCheckFailed = true;
+            Platform::Log(Platform::LogLevel::Warn, "FUSECHECK: the compare program didn't build, nothing is compared\n");
+        }
+    }
+    if (!ShaderFuseCheck)
+        return;
+    const s64 need = ComputeWorkBytes().FinalTile;
+    if (!FuseCheckBuffer)
+        glGenBuffers(1, &FuseCheckBuffer);
+    if (FuseCheckBytes != need)
+    {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, FuseCheckBuffer);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)need, nullptr, GL_DYNAMIC_DRAW);
+        FuseCheckBytes = need;
+    }
+    if (!FuseCheckOut)
+    {
+        glGenBuffers(1, &FuseCheckOut);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, FuseCheckOut);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, (headWords + maxSlots * slotWords) * sizeof(u32), nullptr, GL_DYNAMIC_READ);
+    }
+
+    // the masks again without the cut, as mode 1 makes them
+    UseProgram(ShaderClearCoarseBinMask);
+    glDispatchCompute(TilesPerLine*TileLines/ClearCoarseBinMaskLocalSize, 1, 1);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    if (numYSpans > 0)
+    {
+        UseProgram(ShaderFuseBin);
+        glDispatchCompute(((numPolygons + 31) / 32), ScreenWidth/CoarseTileW, ScreenHeight/CoarseTileH);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    }
+    const u32 dispCnt = gpu.GPU3D.RenderDispCnt;
+    RunFuseChunks(wbuffer, dispCnt & (1<<1), FuseCheckBuffer);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, FinalTileMemory);
+
+    // the slots are only read as far as the count says, so they aren't cleared
+    const u32 start[headWords] = {0, 0, 0, 0, 0, 0, 0xFFFFFFFF, 0};
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, FuseCheckOut);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(start), start);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, FuseCheckBuffer);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, FuseCheckOut);
+    // the words the final pass reads: CheckSpork's mask
+    bool secondAlways = !(OptMask & (1 << 2));
+    bool antiAliasing = dispCnt & (1<<4), fog = dispCnt & (1<<7);
+    u32 words = 0x7 | ((secondAlways || antiAliasing) ? 0x8 : 0) | ((secondAlways || (antiAliasing && fog)) ? 0x30 : 0);
+    UseProgram(ShaderFuseCheck);
+    glUniform1ui(0, words);
+    glDispatchCompute(ScreenWidth/32, ScreenHeight, 1);
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+
+    FuseCheckLog.Renders++;
+    u32 result[headWords + maxSlots * slotWords];
+    glBindBuffer(GL_COPY_READ_BUFFER, FuseCheckOut);
+    const void* mapped = glMapBufferRange(GL_COPY_READ_BUFFER, 0, sizeof(result), GL_MAP_READ_BIT);
+    if (mapped)
+    {
+        memcpy(result, mapped, sizeof(result));
+        glUnmapBuffer(GL_COPY_READ_BUFFER);
+    }
+    glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    if (!mapped)
+    {
+        FuseCheckLog.ReadFailed++;
+        return;
+    }
+
+    bool mismatch = false;
+    for (int i = 0; i < 6; i++)
+    {
+        FuseCheckLog.Words[i] += result[i];
+        mismatch = mismatch || result[i] != 0;
+    }
+    if (!mismatch)
+        return;
+    FuseCheckLog.Mismatched++;
+    if (FuseCheckLog.FirstX < 0)
+    {
+        FuseCheckLog.FirstX = (s32)(result[6] % (u32)ScreenWidth);
+        FuseCheckLog.FirstY = (s32)(result[6] / (u32)ScreenWidth);
+    }
+    // numbered like HASH3DF (GPU3D::VCount215); attr holds the DS polygon ID (bits 24-29)
+    const u32 frame = gpu.GetHashFrame() + 1;
+    int slots = (int)std::min(result[7], (u32)maxSlots);
+    for (int k = 0; k < slots; k++)
+    {
+        const u32* slot = &result[headWords + k * slotWords];
+        const u32* fusedWords = slot + 1;
+        const u32* compute = slot + 7;
+        Platform::Log(Platform::LogLevel::Info, "FUSEDIFF frame=%u x=%u y=%u pixels=%u chunks=%d "
+            "fused=%08x,%08x,%08x,%08x,%08x,%08x compute=%08x,%08x,%08x,%08x,%08x,%08x polyid=%u,%u/%u,%u\n",
+            frame, slot[0] % (u32)ScreenWidth, slot[0] / (u32)ScreenWidth, result[7], FuseChunks,
+            fusedWords[0], fusedWords[1], fusedWords[2], fusedWords[3], fusedWords[4], fusedWords[5],
+            compute[0], compute[1], compute[2], compute[3], compute[4], compute[5],
+            (fusedWords[2] >> 24) & 0x3F, (fusedWords[5] >> 24) & 0x3F, (compute[2] >> 24) & 0x3F, (compute[5] >> 24) & 0x3F);
+    }
+}
+
+// The FUSE line once a second (every build), and FUSECHECK in check mode; [now] logs what there is at once.
+void ComputeRenderer::LogFuse(bool now) noexcept
+{
+    const s64 nowNs = SteadyNowNs();
+    if (FuseLog.StartNs == 0)
+        FuseLog.StartNs = nowNs;
+    if (!now && nowNs - FuseLog.StartNs < 1000000000)
+        return;
+
+    const u32* n = FuseLog.Renders;
+    u32 fallback = 0;
+    for (int i = FuseWhy_Draw + 1; i < FuseWhy_Count; i++)
+        fallback += n[i];
+    const s64 tileBytes = WorkTileRoom > 0 ? TileLayerBytes(WorkTileRoom) * TileLayersAlloc : 0;
+    Platform::Log(Platform::LogLevel::Info, "FUSE mode=%d renders=%u fallback=%u clearbitmap=%u tiles=%u chunks=%u debug=%u "
+        "unavailable=%u rchunks=%.2f maxchunks=%d pairs=%d units=%d kinds=0x%02x tilemem=%lld\n", FuseWanted, n[FuseWhy_Draw],
+        fallback, n[FuseWhy_ClearBitmap], n[FuseWhy_Tiles], n[FuseWhy_Chunks], n[FuseWhy_Debug], n[FuseWhy_Unavailable],
+        n[FuseWhy_Draw] ? (double)FuseLog.Chunks / n[FuseWhy_Draw] : 0.0, FuseLog.MaxChunks, FuseLog.MaxPairs, FuseUnits,
+        FuseLog.Kinds, (long long)tileBytes);
+    if (FuseMode() == 2)
+    {
+        const auto& c = FuseCheckLog;
+        Platform::Log(Platform::LogLevel::Info, "FUSECHECK renders=%u mismatched=%u color0=%u depth0=%u attr0=%u color1=%u depth1=%u "
+            "attr1=%u first=%d,%d readfailed=%u\n", c.Renders, c.Mismatched, c.Words[0], c.Words[1], c.Words[2], c.Words[3],
+            c.Words[4], c.Words[5], c.FirstX, c.FirstY, c.ReadFailed);
+    }
+    FuseLog = {};
+    FuseLog.StartNs = nowNs;
+    FuseCheckLog = {};
 }
 
 }

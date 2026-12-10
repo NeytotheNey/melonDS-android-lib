@@ -577,7 +577,8 @@ private:
     void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, int to, int side, s32 positions[10][2]);
     void SetupYSpanDummy(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int vertex, int side, s32 positions[10][2]);
 
-    bool CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines);
+    // cached false: past the program cache (computefuse's programs)
+    bool CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines, bool cached = true);
 #ifdef MELONADE_DEBUG_TOOLS
     // MELONADE_SHADER_DUMP: writes each program's source as it goes to the driver, for diffing builds (tools/shadercheck).
     void DumpShaderSource(const std::string& name, const std::string& source);
@@ -721,6 +722,64 @@ private:
     void CheckSpork(u32 dispCnt, u32 frame);
     void LogSpork() noexcept;
     void LogSporkMemory(const char* why, double allocMs) noexcept;
+
+    /* computefuse prototype (docs/plan-compute-fused.md): FusedTile runs Rasterise's body inside DepthBlend's walk. */
+    // GPU::ComputeFuse as Reset and RenderFrame last saw it; off while SporkGL is on
+    int FuseWanted = 0;
+    [[nodiscard]] int FuseMode() const noexcept { return SporkWanted == 0 ? (FuseWanted & 3) : 0; }
+    // mode 1 draws without tile memory: ResizeTargets doesn't allocate it, a fallback render grows it
+    [[nodiscard]] bool FuseSkipsTileMemory() const noexcept { return FuseMode() == 1 && !FuseFailed; }
+    // texture units FusedTile has, min(32, GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS), from New
+    int FuseUnits = 0;
+    GLint FuseOffsetAlign = 0;
+    // FuseBin and FusedTile [wbuffer][highlight], built uncached at first use after each ResizeTargets
+    GLuint ShaderFuseBin {};
+    GLuint ShaderFused[2][2] {};
+    bool FuseBuilt = false;
+    // a program didn't build: Compute draws until GPU::ComputeFuse goes to 0
+    bool FuseFailed = false;
+    // chunk state (4 B/px), check mode's ResultValue copy (24 B/px), each variant's uvec4 per chunk
+    GLuint FuseStateBuffer {}, FuseCheckBuffer {}, FuseVariantBuffer {};
+    s64 FuseStateBytes = 0, FuseCheckBytes = 0;
+    // Chunks: unit cuts past 8 fall back; +4's cuts every 128 polygons add up to 32 more.
+    static constexpr int MaxFuseUnitChunks = 8, FuseCutEvery = 128;
+    static constexpr int MaxFuseChunks = MaxFuseUnitChunks + PolygonRAMSize / FuseCutEvery;
+    int FuseChunks = 0;
+    u16 FuseChunkFirst[MaxFuseChunks + 1] {};
+    u8 FuseChunkUnits[MaxFuseChunks] {};
+    GLuint FuseChunkPairs[MaxFuseChunks][32][2] {};
+    u32 FuseVariantData[MaxFuseChunks][MaxVariants][4] {};
+    // check mode: the compare program (built at the first check) and its output buffer
+    GLuint ShaderFuseCheck {};
+    bool FuseCheckFailed = false;
+    GLuint FuseCheckOut {};
+    enum
+    {
+        FuseWhy_Draw, FuseWhy_ClearBitmap, FuseWhy_Tiles, FuseWhy_Chunks, FuseWhy_Debug, FuseWhy_Unavailable, FuseWhy_Count
+    };
+    struct
+    {
+        s64 StartNs = 0;
+        u32 Renders[FuseWhy_Count] {};
+        u64 Chunks = 0;
+        int MaxChunks = 0, MaxPairs = 0;
+        u32 Kinds = 0;
+    } FuseLog;
+    struct
+    {
+        u32 Renders = 0, Mismatched = 0, ReadFailed = 0;
+        u32 Words[6] {};
+        s32 FirstX = -1, FirstY = -1;
+    } FuseCheckLog;
+    void UpdateFuseMode(const GPU& gpu) noexcept;
+    bool BuildFusePrograms();
+    void DeleteFusePrograms() noexcept;
+    int FuseFallback(const GPU& gpu, u32 totalTileBound, int numPolygons, u32 numVariants, const Variant* variants);
+    bool PlanFuseChunks(int numPolygons, u32 numVariants, const Variant* variants, bool highlight);
+    bool DrawFused(GPU& gpu, int numPolygons, int numSetupIndices, int numYSpans);
+    void RunFuseChunks(bool wbuffer, bool highlight, GLuint result);
+    void CheckFused(const GPU& gpu, int numPolygons, int numYSpans, bool wbuffer);
+    void LogFuse(bool now = false) noexcept;
 };
 
 }

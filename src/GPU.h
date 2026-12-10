@@ -896,6 +896,8 @@ public:
     int ComputeFlat = 1;
     // SporkGL: 0 Compute's passes, 1 SporkGL, 2 check both, 3 alternate with Compute, 4 fail on purpose.
     int SporkGL = 0;
+    // computefuse prototype (docs/plan-compute-fused.md), compute: 1 fused per-tile pass, 2 check against Compute, +4 a chunk every 128 polygons.
+    int ComputeFuse = 0;
     // SporkGL: 1 draws a run of polygons of one program kind in one draw, 0 one variant per run, -1 picks by GPU.
     int SporkBatchDraws = -1;
     // SporkGL: 1 writes each X span row's bin-passing x range in a pass that the fragment shader reads; -1 is 1 everywhere.
