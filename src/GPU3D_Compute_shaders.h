@@ -2137,6 +2137,65 @@ void main()
 
 )";
 
+// computefuse check mode (GPU::ComputeFuse 2): SporkCheck's compare, the fused pass's words from binding 3
+inline const std::string FuseCheck =
+    ResultBuffer + R"(
+
+layout (local_size_x = 32) in;
+
+// what the fused pass stored, laid out as ResultValue
+layout (std430, binding = 3) readonly buffer FuseCheckBuffer
+{
+    uint FuseValue[];
+};
+
+// Mismatch counts per word, the lowest bad pixel index, then slots for the first 8 mismatches.
+layout (std430, binding = 4) buffer FuseCheckOutBuffer
+{
+    uint FuseCheckOut[8 + 8 * 13];
+};
+
+// a bit for each word compared, in that order
+layout (location = 0) uniform uint FuseCheckWords;
+
+void main()
+{
+    uint offset = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * uint(ScreenWidth);
+    uint got[6] = uint[6](FuseValue[ResultColorStart+offset], FuseValue[ResultDepthStart+offset],
+        FuseValue[ResultAttrStart+offset], FuseValue[ResultColorStart+offset+uint(FramebufferStride)],
+        FuseValue[ResultDepthStart+offset+uint(FramebufferStride)], FuseValue[ResultAttrStart+offset+uint(FramebufferStride)]);
+    uint want[6] = uint[6](ResultValue[ResultColorStart+offset], ResultValue[ResultDepthStart+offset],
+        ResultValue[ResultAttrStart+offset], ResultValue[ResultColorStart+offset+uint(FramebufferStride)],
+        ResultValue[ResultDepthStart+offset+uint(FramebufferStride)], ResultValue[ResultAttrStart+offset+uint(FramebufferStride)]);
+
+    bool mismatch = false;
+    for (int i = 0; i < 6; i++)
+    {
+        if ((FuseCheckWords & (1U << uint(i))) != 0U && got[i] != want[i])
+        {
+            atomicAdd(FuseCheckOut[i], 1U);
+            mismatch = true;
+        }
+    }
+    if (mismatch)
+    {
+        atomicMin(FuseCheckOut[6], offset);
+        uint slot = atomicAdd(FuseCheckOut[7], 1U);
+        if (slot < 8U)
+        {
+            uint base = 8U + slot * 13U;
+            FuseCheckOut[base] = offset;
+            for (int i = 0; i < 6; i++)
+            {
+                FuseCheckOut[base + 1U + uint(i)] = got[i];
+                FuseCheckOut[base + 7U + uint(i)] = want[i];
+            }
+        }
+    }
+}
+
+)";
+
 inline const std::string FinalPass =
     ResultBuffer + R"(
 
