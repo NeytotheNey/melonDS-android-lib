@@ -1998,11 +1998,10 @@ void ComputeRenderer::UpdatePace(const GPU& gpu) noexcept
     }
 }
 
-// GPU::ComputePace: holds the emulator thread until at most one earlier render is unfinished, polling first, sleeping 100 ms at most.
+// GPU::ComputePace: holds the emulator thread until at most one earlier render is unfinished, sleeping 100 ms at most.
 void ComputeRenderer::WaitForPace() noexcept
 {
     s64 start = SteadyNowNs();
-    s64 spinEnd = start + (s64)CaptureSpinUs * 1000;
     s64 deadline = start + 100000000;
     PaceLog.Waits++;
     while (PaceFenceCount > 1)
@@ -2014,11 +2013,8 @@ void ComputeRenderer::WaitForPace() noexcept
             break;
         }
 
-        bool spin = now < spinEnd;
-        if (glClientWaitSync(PaceFences[0], 0, spin ? 0 : (GLuint64)(deadline - now)) != GL_TIMEOUT_EXPIRED)
+        if (glClientWaitSync(PaceFences[0], 0, (GLuint64)(deadline - now)) != GL_TIMEOUT_EXPIRED)
             PopPaceFences(1);
-        else if (spin)
-            std::this_thread::yield();
     }
     PaceLog.WaitNs += SteadyNowNs() - start;
 }
