@@ -542,7 +542,15 @@ private:
     OpenGL::ShaderCacheStats ShaderBatch {};
     s64 ShaderBatchNs = 0;
 
-    void CompileShaderStep(int step);
+    bool CompileShaderStep(int step);
+    // Compute programs of the batch in progress that didn't build (COMPFAIL, COMPSHADER's failed=).
+    int BatchFailures = 0;
+    // the 33 programs that are 0 after the last batch; while one is, RenderFrame draws nothing
+    int MissingPrograms = 0;
+    bool MissingLogged = false;
+    [[nodiscard]] int CountMissingPrograms() const noexcept;
+    // Clears the 3D image and the low res one a capture reads to transparent black while a program is missing.
+    void ClearImages() noexcept;
     void DeleteShaders();
 
     bool TargetFits(int width, int scale) const noexcept;
@@ -570,6 +578,12 @@ private:
     void SetupYSpanDummy(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int vertex, int side, s32 positions[10][2]);
 
     bool CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines);
+#ifdef MELONADE_DEBUG_TOOLS
+    // MELONADE_SHADER_DUMP: writes each program's source as it goes to the driver, for diffing builds (tools/shadercheck).
+    void DumpShaderSource(const std::string& name, const std::string& source);
+    // what a dump's name adds to the defines: the configuration the source depends on
+    std::string ShaderConfigSuffix() const;
+#endif
     std::string ShaderPrelude(const std::string& source, const char* const* defines, size_t numDefines, bool fetch,
         bool interpolatesZ, std::string& fileName, std::string& name) const;
     // The passes from the clears to DepthBlend plus the final pass; DrawCompute returns whether W-buffered.

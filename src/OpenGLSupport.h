@@ -61,6 +61,8 @@ bool CompileVertexFragmentProgram(GLuint& result,
 
 // With a cache, loads a program compiled before from the same source on the same driver, and keeps a new one for next time.
 bool CompileComputeProgram(GLuint& result, const std::string& source, const std::string& name, ShaderCacheStats* cache = nullptr);
+// The driver's message for the last failed compile or link (compile thread only), empty if the last compute build had none.
+const std::string& LastShaderError();
 
 }
 
