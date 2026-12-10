@@ -23,8 +23,7 @@
 #  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 #  POSSIBILITY OF SUCH DAMAGE.
 
-// Upstream uses "axR" (retain) for its --gc-sections link; clang rejects
-// changing the flags of .text, and build.sh does not gc sections.
+// Clang rejects changing the flags of .text, so upstream's "axR" retain flag is dropped; build.sh does not gc sections.
 .section .text
 
 // Vector table
@@ -53,15 +52,9 @@ b unhandled_exception                 // 0x1C FIQ
 #endif
 
 
-// Deliberate hangs. Every place where FreeBIOS stops on purpose is its own
-// "b ." at a hang_* label (hang_dsi7_intrwait_if is a halt loop), so the PC
-// of a frozen game names the cause.
-// build.sh prints the address of every hang_* label per image, and the
-// "Where FreeBIOS hangs on purpose" table in UPGRADE_PLAN.md lists them
-// (check.sh verifies the table against the build).
+// Every deliberate hang is its own "b ." at a hang_* label, so the PC of a frozen game names the cause.
 
-// Reset vector. Not needed for emulators that HLE bootup. On the NDS7 an
-// invalid SWI also ends up here (it jumps to 0).
+// Reset vector, unused by emulators that HLE bootup; on the NDS7 an invalid SWI jumps to 0 and ends up here.
 boot_handler:
 hang_reset:
   b hang_reset
@@ -73,8 +66,7 @@ hang_exception:
 
 
 #ifdef FREEBIOS_EXPERIMENTAL
-  // EXPERIMENTAL (safe choice): absent SWI numbers return with the
-  // registers unchanged, on NDS and DSi.
+  // EXPERIMENTAL (safe choice): absent SWI numbers return with the registers unchanged, on NDS and DSi.
   #define swi_absent swi_invalid_return
 #elif defined(PLATFORM_TWL)
   // DSi: SWI numbers the BIOS does not list hang (GBATEK)
@@ -128,13 +120,7 @@ swi_handler:
   // We have to now save system-mode lr register as well
   stmdb sp!, { lr }
 
-  // Numbers past the table (GBATEK "Invalid Functions"):
-  //   DSi: 40h-FFh mirror 00h-3Fh, and the table covers 00h-3Fh.
-  //   NDS9: 20h and up crash (they jump to garbage addresses).
-  //   NDS7: 20h and 22h jump to 0 like the other absent numbers, 21h and
-  //         23h and up crash (SWI test ROM, every number 20h-2Ah tested).
-  // A crash cannot be reproduced without the official BIOS content, so it
-  // becomes a deliberate hang (hang_swi_crash).
+  // GBATEK "Invalid Functions": numbers past the table crash on real hardware, which cannot be reproduced, so they hang (hang_swi_crash).
 #ifdef PLATFORM_TWL
   and swi_comment, swi_comment, #0x3F
 #else
@@ -249,23 +235,13 @@ swi_complete:
 hang_swi_invalid:
   b hang_swi_invalid
 #else
-// NDS: an absent SWI jumps to 0 (GBATEK): on the NDS9 that is the ITCM
-// (a debug handler, if the game put one there; when the protection unit
-// blocks execution at 0, as in normal SDK games, the jump gets a prefetch
-// abort and ends in hang_exception), on the NDS7 the reset vector
-// (hang_reset). As the SWI test ROM saw on the official BIOS, the
-// jump is made in system mode with the condition flags clear and lr pointing
-// into the BIOS; lr = swi_complete, so code at 0 that returns ends the SWI
-// normally.
+// GBATEK: an absent NDS SWI jumps to 0 in system mode with flags clear and lr = swi_complete, as the SWI test ROM saw on the official BIOS.
 swi_invalid_jump0:
   msr CPSR_f, #0
   adr lr, swi_complete
   mov pc, #0
 
-// Numbers past the NDS table: the NDS7 sends 20h and 22h to 0 as well; the
-// rest crash on the official BIOS (a jump to a garbage address read from
-// BIOS memory, GBATEK), which cannot be reproduced, so they hang here
-// instead.
+// Other numbers past the NDS table crash on the official BIOS (a jump to garbage, GBATEK), which cannot be reproduced, so they hang.
 swi_past_table:
 #ifdef TARGET_ARM7
   cmp swi_comment, #0x20
@@ -282,14 +258,12 @@ padding_a:
 
 swi_halt:
 #ifdef TARGET_ARM7
-  // GBATEK: NDS7 Halt keeps all registers, so only use r4 and r12 (both
-  // restored by swi_complete)
+  // GBATEK: NDS7 Halt keeps all registers, so only r4 and r12 (restored by swi_complete) are used.
   mov r12, #0x04000000
   mov r4, #0x80
   strb r4, [ r12, #0x301 ]
 #else
-  // GBATEK: NDS9 Halt destroys r0. With IME=0 the CP15 halt never wakes
-  // up (GBATEK), so the PC then stays here (halt_arm9_cp15).
+  // GBATEK: NDS9 Halt destroys r0, and with IME=0 the CP15 halt never wakes up, so the PC stays in halt_arm9_cp15.
   mov r0, #0x0
 halt_arm9_cp15:
   mcr p15, 0, r0, cr7, cr0, 4
@@ -318,9 +292,7 @@ swi_wait_by_loop:
 #define io_base           r3
 #define const_0x1         r12
 
-// The flags are written back before const_0x1 is needed, so both share r12.
-// This keeps r0 and r1, so VBlankIntrWait returns r0 = r1 = 1 (GBATEK: it
-// sets them and then runs IntrWait).
+// The flags are written back before const_0x1 is needed, so both share r12; r0 and r1 stay 1 for VBlankIntrWait (GBATEK).
 #define irq_flags         r12
 
 interrupt_check:
@@ -333,8 +305,7 @@ interrupt_check:
   add irq_flag_base, irq_flag_base, #0x4000
 #endif
 
-  // Set IME (0x04000208) to 0 before reading the flags, so an IRQ cannot
-  // set a bit between the read and the write-back
+  // IME is set to 0 before reading the flags, so an IRQ cannot set a bit between the read and the write-back.
   str io_base, [ io_base, #0x208 ]
 
   // Load software IRQ flag
@@ -354,8 +325,7 @@ interrupt_check:
 
 #if defined(TARGET_ARM7) && defined(PLATFORM_TWL)
 interrupt_check_aux:
-  // Set IME (0x04000208) to 0 before reading the flags, so an IRQ cannot
-  // set a bit between the read and the write-back
+  // IME is set to 0 before reading the flags, so an IRQ cannot set a bit between the read and the write-back.
   str io_base, [ io_base, #0x208 ]
 
   // Load software IRQ flag
@@ -376,16 +346,7 @@ interrupt_check_aux:
 
 #define halt_value        r12
 
-// Check and acknowledge the requested IRQ flags; Z is clear if one was set.
-// The DSi ARM7 takes the IE2/IF2 flags in irq_wait_aux_mask (GBATEK: r2,
-// BIOS flags at 0380FFC0h). GBATEK: the DSi7 BIOS "ignores the old IF
-// interrupts, and works only with new IF2 ones", so in the accurate TWL
-// ARM7 build only the IF2 flags end the wait. The requested IF flags (r1)
-// are still cleared in the BIOS IF check bits, but they never end the wait
-// (official DSi BIOS, SWI test ROM: an enabled timer 2 IRQ with r1=T2 does
-// not end a wait for an AES IF2 IRQ, and its check bit is cleared).
-// EXPERIMENTAL: either word ends the wait; r4 (stacked by the SWI entry)
-// keeps the first result.
+// Acks the requested IRQ flags, Z clear if one was set; the accurate DSi7 build only ends the wait on IF2 (GBATEK, SWI test ROM).
 .macro check_irq_flags
 #if defined(TARGET_ARM7) && defined(PLATFORM_TWL) && !defined(FREEBIOS_EXPERIMENTAL)
   bl interrupt_check
@@ -414,19 +375,12 @@ swi_vblank_interrupt_wait:
 swi_interrupt_wait:
   mov io_base, #0x4000000
 #if defined(TARGET_ARM7) && defined(PLATFORM_TWL) && !defined(FREEBIOS_EXPERIMENTAL)
-  // Since the IF flags are ignored (see check_irq_flags), a wait with no IF2
-  // bits (r2 = 0, which includes VBlankIntrWait) can never end, as on the
-  // official DSi BIOS (SWI test ROM): dsi7_intrwait_forever.
-  // (EXPERIMENTAL: returns on the IF bits as well.)
+  // The DSi7 ignores IF flags, so a wait with no IF2 bits (r2 = 0, VBlankIntrWait too) never ends, as on the official BIOS.
   cmp irq_wait_aux_mask, #0
   beq dsi7_intrwait_forever
 #endif
 
-  // r0 != 0: discard the requested flags, then wait for a new one.
-  // r0 == 0, ARM7: return at once if a requested flag is already set.
-  // r0 == 0, ARM9: always halt at least once, even if a requested flag is
-  // already set, as the real NDS9 BIOS does (GBATEK).
-  // r0 and r1 are not changed.
+  // r0 != 0 discards the requested flags first; r0 == 0 returns at once on ARM7 but halts once on ARM9 (GBATEK); r0 and r1 stay.
   cmp check_immediately, #0
 #ifdef TARGET_ARM7
   beq swi_interrupt_check_first
@@ -464,9 +418,7 @@ swi_interrupt_check_first:
 #endif
 
 #if defined(TARGET_ARM7) && defined(PLATFORM_TWL) && !defined(FREEBIOS_EXPERIMENTAL)
-// A DSi7 wait that never ends: IME=1 as IntrWait sets it (GBATEK), then
-// halt forever, so the game's IRQ handlers keep running. The PC stays in
-// the halt loop at hang_dsi7_intrwait_if.
+// A DSi7 wait that never ends: IME=1 as IntrWait sets it (GBATEK), then halt forever so the game's IRQ handlers keep running.
 dsi7_intrwait_forever:
   mov const_0x1, #0x1
   str const_0x1, [ io_base, #0x208 ]
@@ -485,11 +437,7 @@ swi_stop:
   strb r1, [ r0, #0x301 ]
   b swi_complete
 
-// SoundBias (GBATEK): r0 = 0 moves the level (SOUNDBIAS bits 0-9) to 000h,
-// any other value to 200h, one step at a time with r1 as the delay count
-// between steps; the upper bits of the register are kept. GBATEK gives no
-// unit for the delay, so it is a plain countdown loop of r1 iterations
-// (r1 = 0: no delay).
+// SoundBias (GBATEK): r0 = 0 steps the level to 000h, else to 200h, with r1 loop iterations as delay (GBATEK gives no unit).
 #define bias_target     r0
 #define bias_delay      r1
 #define bias_value      r2
@@ -542,9 +490,7 @@ swi_sound_bias:
 #define result_abs          r3
 
 swi_divide:
-  // Division by zero: GBATEK says the BIOS is usually caught in an endless
-  // loop. As on the official BIOS (SWI test ROM), 0/0 returns r0 = 1,
-  // r1 = 0, r3 = 1 and a non-zero numerator hangs (hang_div_by_zero).
+  // Division by zero hangs in GBATEK; the official BIOS returns r0 = 1, r1 = 0, r3 = 1 for 0/0 and hangs otherwise (SWI test ROM).
   cmp denominator, #0
   beq div_by_zero
 
@@ -626,7 +572,7 @@ hang_div_by_zero:
 #define length        r12
 
 swi_cpu_set:
-  // Only take 21 bits for length. A count of 0 writes nothing.
+  // Only 21 bits of the length count, and a count of 0 writes nothing.
   bic length, copy_control, #0xFF000000
   bics length, length, #0x00E00000
   beq swi_complete
@@ -683,13 +629,7 @@ swi_cpu_set:
   b swi_complete
 
 
-// Length is in words (bits 0-20). Only the GBA rounds it up to a multiple of
-// 8 words; GBATEK: on the NDS the length may be any number of words, and the
-// words left after the 32-byte blocks are processed as 4-byte blocks. So
-// count/8 blocks of 8 words are moved with ldm/stm, then the rest one word
-// at a time (GBATEK's slow-path bug of the real NDS BIOS only costs time and
-// is not copied). A count of 0 writes nothing. r5-r10 are stacked for the
-// burst.
+// Length is in words and the NDS accepts any count (GBATEK), so count/8 blocks go by ldm/stm and the rest one word at a time.
 #define fast_count    r12
 
 swi_cpu_fast_set:
@@ -764,8 +704,7 @@ swi_cpu_fast_set:
 #define root            r2
 #define root_check      r3
 
-// r0 is an unsigned 32-bit value (GBATEK: Sqrt(FFFFFFFFh) = FFFFh), so the
-// compare is unsigned.
+// GBATEK: Sqrt takes an unsigned 32-bit r0, so the compare is unsigned.
 swi_sqrt:
   mov square_index, #0x40000000
   mov root, #0x0
@@ -837,8 +776,7 @@ swi_get_crc16:
   b swi_complete
 
 
-// IsDebugger: 0 = normal 4MB console. GBATEK says it destroys the halfword
-// at 27FFFF8h (NDS9) / 27FFFFAh (NDS7); the official BIOS leaves 0 there.
+// IsDebugger: 0 = normal 4MB console; GBATEK says it destroys a halfword at 27FFFF8h/27FFFFAh but the official BIOS leaves 0.
 swi_is_debugger:
   mov r0, #0
   mov r12, #0x02800000
@@ -934,10 +872,7 @@ swi_bit_unpack:
 
 #undef length
 
-// Decompressors. LZ77 and RLE work a block at a time: a block that runs past
-// the size in the header is still written in full (as the official BIOS
-// does: a run of 10 with size 5 writes 10 bytes), and the routine stops once
-// the signed remaining size is 0 or less. A size of 0 writes nothing.
+// Decompressors write a block at a time, so a block past the header size is written in full, as the official BIOS does.
 
 #define source            r0
 #define dest              r1
@@ -1009,28 +944,7 @@ swi_lz77_decompress_wram:
 #undef window_ptr
 
 
-// Decompression callbacks (GBATEK "NDS/DSi Decompression Callbacks"), used
-// by SWI 12h (LZ77), 13h (Huffman) and 15h (RLE); in the TWL build also by
-// the LZ77 entries 01h (8-bit writes), 02h and 19h.
-// r3 points to five function pointers: Open, Close (optional, 0 = none),
-// Get8, Get16 (not used) and Get32 (Huffman only); each may be ARM or Thumb
-// (address bit 0). Open(r0 = source, r1 = dest, r2 = user parameter)
-// returns the header word, or a negative error code that aborts before
-// anything is written. The data is then read through Get8/Get32, each
-// called with the current source address in r0; that address starts after
-// the 4-byte header and moves on by 1 or 4 per call. At the end Close is
-// called (if present) with the current source address; a negative result is
-// returned in r0, otherwise r0 = the decompressed size from the header. The
-// official BIOS also calls Close after a failed Open (with the original
-// source address); then the Open error is returned.
-// Callbacks follow the ARM calling convention and may change r0-r3, r12 and
-// lr, so the state lives in r4-r11 (r5-r11 are stacked here, r4 by the SWI
-// entry): r4 current source, r5 dest, r6 remaining size, r7 callbacks,
-// r8 user parameter (Huffman temp buffer) or buffered VRAM byte, r9 header
-// (or the Open error), r10 per-format state, r11 return address of
-// cb_read8/cb_read32.
-// The format routine starts right after "bl cb_decompress" in each SWI and
-// ends with a branch to cb_finish.
+// Decompression callbacks (GBATEK): r3 points to Open, Close, Get8, Get16 and Get32; they may change r0-r3, so state lives in r4-r11.
 
 // Call the function at the address in reg (bit 0 set = Thumb)
 .macro call_reg reg
@@ -1096,10 +1010,7 @@ cb_read32:
   call_reg r12
   bx r11
 
-// Store the byte in r0 at r5 with halfword writes only (VRAM ignores 8-bit
-// writes): a byte for an even address is kept in r8 and stored together
-// with the following odd byte. An output that ends on an even address
-// leaves that last byte unwritten (as the official BIOS does). Uses r1.
+// Stores r0 at r5 with halfword writes only, as VRAM ignores 8-bit writes; an output ending on an even address drops its last byte.
 .macro vram_put_byte
   tst r5, #1
   moveq r8, r0
@@ -1114,10 +1025,7 @@ cb_read32:
   strb r0, [ r5 ], #1
 .endm
 
-// LZ77 by callback (GBATEK LZ77UnCompReadByCallback...), same format as the
-// WRAM routine. "put" is the macro that stores the byte in r0 at r5 and
-// moves r5 on (r1 is free for it); the window is read back from the
-// destination.
+// LZ77 by callback (GBATEK), same format as the WRAM routine; "put" stores r0 at r5 and advances it, reading the window from the dest.
 .macro lz77_callback_body put
   cmp r6, #0
   ble cb_finish
@@ -1167,41 +1075,21 @@ cb_read32:
   b 0b
 .endm
 
-// LZ77UnCompReadByCallbackWrite16bit (NTR 12h, TWL 02h/19h). GBATEK wants a
-// halfword-aligned destination; an odd one is aligned down, as RLE does. A
-// displacement of 0 does not work here (GBATEK), since the byte it refers
-// to may still be buffered in r8.
+// LZ77 Write16bit: GBATEK wants a halfword-aligned dest (an odd one is aligned down), and displacement 0 fails as the byte may be in r8.
 swi_lz77_decompress_vram:
   bl cb_decompress
   bic r5, r5, #1
   lz77_callback_body vram_put_byte
 
 #ifdef PLATFORM_TWL
-// LZ77UnCompReadByCallbackWrite8bit (TWL 01h): byte writes, so a
-// displacement of 0 works.
+// LZ77 Write8bit (TWL 01h): byte writes, so a displacement of 0 works.
 swi_lz77_decompress_callback8:
   bl cb_decompress
   lz77_callback_body byte_put_8bit
 #endif
 
 
-// HuffUnCompReadByCallback (GBATEK HuffUnComp).
-// Header: bits 0-3 data size in bits (4 or 8), bits 4-7 type (2), bits 8-31
-// decompressed size in bytes. Then the tree: a tree-size byte (table length
-// (byte+1)*2, counted from that byte), the root node, and the rest of the
-// nodes. The table is copied with Get8 into the temp buffer (r2 of the SWI,
-// 200h bytes) and the tree is walked there. Node: bits 0-5 offset, bit 6
-// node1 end flag, bit 7 node0 end flag; the children of a node at A are at
-// (A & ~1) + 2 + offset*2 (+1 for node1). The bitstream follows the tree as
-// 32-bit words read with Get32, MSB first.
-// Output is written in 32-bit units filled LSB first. A word is only written
-// once 32 bits are collected, and the remaining size is decreased by 4 per
-// word, so a size that is not a multiple of 4 is rounded up to the next word
-// (the stream has to carry the padding symbols, as with the real BIOS). A size
-// of 0, or a data size of 0, writes nothing (the tree is still copied).
-// Registers in the decode loop: r0 bits, r1 bits left in r0, r2 node
-// address, r3 node, r8 root, r10 output word, r12 bits left to fill in r10,
-// lr scratch; r2 and r12 are stacked around Get32.
+// HuffUnCompReadByCallback (GBATEK): the tree is copied into the r2 temp buffer and walked there, and output is written in 32-bit words.
 
 swi_huffman_decompress:
   bl cb_decompress
@@ -1272,10 +1160,7 @@ swi_huffman_decompress:
   b 0b
 
 
-// RLUnCompReadByCallbackWrite16bit. GBATEK wants a halfword-aligned
-// destination; an odd one is aligned down, as the official BIOS does (the
-// first byte goes to dest & ~1, nothing is read back). Writes are halfwords
-// only (see vram_put_byte), so an odd size leaves the last byte unwritten.
+// RL Write16bit: GBATEK wants a halfword-aligned dest, an odd one is aligned down as the official BIOS does, and an odd size leaves a byte.
 
 swi_runlength_decompress_vram:
   bl cb_decompress
@@ -1373,10 +1258,7 @@ swi_runlength_decompress_wram:
 #define accumulator   r12
 #define current_value r3
 
-// The first unit is always written, also for a size of 0 (as the official
-// BIOS does); after that units are written while the signed remaining size
-// is above 0, so Diff16 rounds an odd size up to a whole halfword (also as
-// the official BIOS does).
+// The first unit is always written, even for size 0, then units follow while the signed size is above 0, as the official BIOS does.
 
 swi_diff_8bit_unfilter_wram:
   ldr header, [ source ], #4
@@ -1654,8 +1536,7 @@ swi_get_boot_procs:
   b swi_complete
 #endif
 
-// ARM9 CustomPost writes r0 to POSTFLG. ARM7 CustomHalt writes the 8-bit
-// parameter in r2 to HALTCNT (GBATEK) and keeps the other registers.
+// ARM9 CustomPost writes r0 to POSTFLG; ARM7 CustomHalt writes the 8-bit r2 to HALTCNT (GBATEK) and keeps the other registers.
 swi_custom_halt_post:
 #ifdef TARGET_ARM7
   mov r12, #0x4000000
@@ -1703,28 +1584,7 @@ swi_get_volume_table:
 
 #ifndef PLATFORM_TWL
 
-// SoftReset (GBATEK, NDS7/NDS9): clears the 200h bytes at the top of the
-// stack area (stacks, IRQ handler pointer and IRQ check flags), sets up the
-// svc, irq and sys stacks, zeroes r0-r12 and jumps to the entry address in
-// system mode with IRQs enabled. bx is used so a Thumb entry works.
-// lr_svc, lr_irq and the svc/irq SPSRs are cleared; lr_sys holds the entry.
-// Both CPUs mask IRQ/FIQ first: the SWI keeps the caller's I bit, and an IRQ
-// during the clear would call the zeroed IRQ handler pointer.
-//   ARM7: clears 0380FE00h-0380FFFFh (via the 03FFFExxh mirror),
-//         sp_svc = 0380FFDCh, sp_irq = 0380FFB0h, sp_sys = 0380FF00h,
-//         entry from [027FFE34h].
-//   ARM9: (with IRQs masked, which also matters because the ITCM, where
-//         games keep their IRQ handler, goes off below) cleans and
-//         invalidates the DCache, invalidates the ICache, drains the
-//         write buffer and sets the CP15 control register to 12078h
-//         (GBATEK only says "flushes caches and write buffer"; clean +
-//         invalidate is used because it cannot lose data). Then clears
-//         DTCM+3E00h-DTCM+3FFFh and sets the stacks GBATEK calls
-//         hardcoded, whatever the DTCM base (as the official BIOS does):
-//         sp_svc = 00803FC0h, sp_irq = 00803FA0h, sp_sys = 00803EC0h.
-//         Entry from [027FFE24h]. (EXPERIMENTAL: DTCM+3FC0h/3FA0h/3EC0h.)
-// Both CPUs enter with Z and C set, as the official BIOS leaves them.
-// The DSi BIOS has no SWI 00h (GBATEK), so the TWL build leaves it out.
+// SoftReset (GBATEK): clears the stack area top, sets the stacks, zeroes r0-r12 and enters in system mode; the DSi BIOS has no SWI 00h.
 
 #ifdef TARGET_ARM7
 stack_pointer_svc:
@@ -1736,8 +1596,7 @@ swi_soft_reset:
   msr CPSR_c, #0xdf
 
 #ifdef TARGET_ARM9
-  // Clean and invalidate the 4KB, 4-way DCache by segment/index:
-  // segment in bits 30-31, line index (32 lines of 32 bytes) in bits 5-9
+  // Clean and invalidate the 4KB, 4-way DCache by segment (bits 30-31) and line index (bits 5-9).
   mov r1, #0
  1:
   mcr p15, 0, r1, cr7, cr14, 2
@@ -1752,8 +1611,7 @@ swi_soft_reset:
   mcr p15, 0, r1, cr7, cr5, 0
   mcr p15, 0, r1, cr7, cr10, 4
 
-  // Control register = 12078h: MPU, caches and ITCM off, DTCM on,
-  // exception vectors at FFFF0000h
+  // Control register = 12078h: MPU, caches and ITCM off, DTCM on, exception vectors at FFFF0000h.
   mov r1, #0x12000
   orr r1, r1, #0x78
   mcr p15, 0, r1, cr1, cr0, 0
@@ -1779,12 +1637,10 @@ swi_soft_reset:
   // r1 = sp_svc
 #ifdef TARGET_ARM9
 #ifdef FREEBIOS_EXPERIMENTAL
-  // EXPERIMENTAL (safe choice): DTCM-relative stacks, DTCM+3FC0h, so they
-  // stay valid when a game has moved the DTCM. r0 = DTCM+3E00h.
+  // EXPERIMENTAL (safe choice): DTCM-relative stacks, so they stay valid when a game moves the DTCM; r0 = DTCM+3E00h.
   add r1, r0, #0x1C0
 #else
-  // GBATEK: the NDS9 stacks are hardcoded, 00803FC0h whatever the DTCM base
-  // (the official BIOS does the same, SWI test ROM). r0 = DTCM+3E00h.
+  // GBATEK: the NDS9 stacks are hardcoded at 00803FC0h whatever the DTCM base, as on the official BIOS; r0 = DTCM+3E00h.
   mov r1, #0x00800000
   orr r1, r1, #0x3FC0
 #endif
@@ -1812,8 +1668,7 @@ swi_soft_reset:
   mov lr, r2
   msr SPSR_fsxc, r2
 
-  // System mode, interrupts enabled; Z and C set, as the official BIOS
-  // leaves them (SWI test ROM)
+  // System mode, interrupts enabled; Z and C set, as the official BIOS leaves them (SWI test ROM).
   mov r3, #0x5f
   orr r3, r3, #0x60000000
   msr CPSR_fsxc, r3

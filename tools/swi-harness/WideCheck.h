@@ -37,9 +37,7 @@ struct WideCheckOptions
     bool WidePolys = false;      // GPU::WidePolys in both runs: bit 13, the native counts and the count reads must match
 };
 
-// runs the game twice in lockstep, WideMelon off and on, and compares what has to match;
-// returns the exit code (0 = pass, 1 = fail, 2 = couldn't run, 3 = inconclusive: a wide run that
-// never drew 3D or never kept a different polygon count, so it didn't exercise the wide path)
+// Runs the game twice in lockstep, WideMelon off and on; returns 0 pass, 1 fail, 2 couldn't run, 3 inconclusive.
 int RunWideCheck(const WideCheckOptions& opts);
 
 #endif // SWIHARNESS_WIDECHECK_H

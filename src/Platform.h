@@ -250,10 +250,7 @@ enum LogLevel
 void Log(LogLevel level, const char* fmt, ...);
 
 struct Thread;
-/// Starts a thread that runs func.
-/// @param name A short name for the thread (up to 15 characters), shown in debuggers and profilers.
-/// Frontends that can't name threads ignore it.
-/// @return The thread, or null if it couldn't be started. Thread_Wait and Thread_Free accept null.
+/// Starts a thread that runs func; name (up to 15 characters) is for debuggers; returns null if it couldn't start.
 Thread* Thread_Create(std::function<void()> func, const char* name = nullptr);
 void Thread_Free(Thread* thread);
 void Thread_Wait(Thread* thread);
@@ -287,10 +284,7 @@ u64 GetUSCount();
 void WriteNDSSave(const u8* savedata, u32 savelen, u32 writeoffset, u32 writelen, void* userdata);
 void WriteGBASave(const u8* savedata, u32 savelen, u32 writeoffset, u32 writelen, void* userdata);
 
-// called when a savestate load replaces the NDS or GBA save memory.
-// savedata and savelen are the entire save memory buffer and its full length.
-// the frontend should adopt this image as its in-memory copy of the save
-// WITHOUT writing it to disk; the next WriteNDSSave/WriteGBASave will persist it.
+// Called when a savestate load replaces NDS or GBA save memory; adopt the image in memory without writing it to disk.
 void SyncNDSSave(const u8* savedata, u32 savelen, void* userdata);
 void SyncGBASave(const u8* savedata, u32 savelen, void* userdata);
 

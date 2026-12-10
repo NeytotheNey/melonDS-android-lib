@@ -1,13 +1,4 @@
-/*
-    Memory layout of the SWI test ROM, shared by crt.S, runner.c and (by
-    hand) gen_tests.py / report.py. Everything the harness reads back is in
-    main RAM; the ARM9 binary loads at 02000000h, the ARM7 binary at
-    02380000h.
-
-    -DTWL builds the DSi-mode ROM: bigger results areas, the DSi addresses of
-    the ARM9 debug vector and the ARM7 IF2 check bits, and an ARM7 svc stack
-    below them.
-*/
+/* SWI test ROM memory layout, shared by crt.S, runner.c, gen_tests.py and report.py; -DTWL is the DSi ROM. */
 
 #ifndef SWITESTROM_LAYOUT_H
 #define SWITESTROM_LAYOUT_H
@@ -66,8 +57,7 @@
 /* stacks */
 #define STACK9_SYS      0x020FF000  /* main RAM, so it survives DTCM moves */
 #define STACK7_SYS      0x0237F000
-/* svc at GBATEK's SoftReset value; irq lower than GBATEK's so the
-   callback decompressors (which keep variables on the svc stack) have room */
+/* svc at GBATEK's SoftReset value; irq lower, so the callback decompressors have room on the svc stack */
 #if defined(TWL)
 #define STACK7_SVC      0x0380FFC0  /* GBATEK's NDS value; the DSi7 IF2 check bits are at 0380FFC0h */
 #else

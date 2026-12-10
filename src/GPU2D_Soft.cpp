@@ -188,9 +188,7 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
 
     // CaptureLatch is set for line 0 by Unit::PreDrawScanline
 
-    // the 3D line is fetched when the job is built (GPU::Snapshot2DScanline), or just before a held
-    // display capture line is drawn (GPU::Flush2DDeferred), as the GL renderers read it back from a
-    // GL buffer. lines that don't fetch one keep the last one, as before
+    // The 3D line is fetched at job build or before a held capture line, as GL renderers read it back.
     if (CurUnit->Num == 0 && CurJob->Line3D)
         _3DLine = CurJob->Line3D;
 
@@ -307,11 +305,7 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
 
         if (CurJob->HiresCapture)
         {
-            // hi-res display capture: bit 7 = a VRAM display line the GL compositor may show from
-            // its hi-res copy of the bank in bits 5-6 (see GLCompositor::PrepareHiresDisplay). only
-            // when the bank is in LCDC mode and no VCount write moved the line, so the line shows
-            // bank row Line. MasterBrightness is masked again first: a savestate loads it unmasked,
-            // and older ones may have these bits set
+            // Bit 7 marks a hi-res display capture line from the bank in bits 5-6; MasterBrightness is re-masked first.
             dst[256*3] &= ~0x3FE0;
             u32 vrambank = (CurUnit->DispCnt >> 18) & 0x3;
             if (dispmode == 2 && (CurJob->VRAMMap_LCDC & (1<<vrambank)) && CurJob->VCount == CurJob->Line)
@@ -320,15 +314,6 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
 
         if (CurJob->WideView)
         {
-            // wide 3D view: bit 18 = this line shows unit A's 3D layer in the wings, composited from
-            // the line's wing planes (see DrawWingPlanes), bit 21 = white wings, for a white line
-            // (screen off or forced blank), bit 22 = unit A shows 3D on BG0 on this line, whatever
-            // the windows do with it (the wing hold reads it to tell which half unit A is in). a
-            // line whose wings a window hid has black wings, and a held line takes the copied wings
-            // as drawn. the master brightness register doesn't use bits 5-13: 5-7 are the hi-res
-            // capture flag above, 8-12 are kept clear (free since the wings' fade moved to the wing
-            // planes), and the GL compositor flags held wing lines with bit 13 in its own copy (see
-            // GLCompositor::PrepareWingHold). bits 19-20 are free too
             dst[256*3] &= ~0x1F00;
 
             if ((dispmode == 0) || ((dispmode == 1) &&
@@ -341,10 +326,7 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
             {
                 dst[256*3] |= (1 << 22);
 
-                // with windows on, the wings follow BG0 at the edge columns (the mask built by
-                // DrawScanline_BGOBJ for this line, with WINOUT and the OBJ window in it), so a
-                // window letterbox blacks them out with the middle. the control word has one
-                // wings bit, so both show 3D if either edge does
+                // With windows on, the wings follow BG0 at the edge columns; one wings bit covers both edges.
                 if (!(CurUnit->DispCnt & 0xE000) || ((WindowMask[0] | WindowMask[255]) & 0x01))
                 {
                     dst[256*3] |= (1 << 18);
@@ -412,18 +394,6 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
         FillScreensOff(dst);
 }
 
-// WideMelon: the planes of the wings' pixels on a line with 3D wings (control word bit 18), from
-// the line as drawn into the framebuffer (line), for the GL compositor to composite with the 3D
-// at the wing's X like a middle pixel. the wings have no 2D layers, so a wing can carry on its
-// edge column (0 for the left one, 255 for the right) when the 3D is on top there with nothing
-// but the backdrop under it: it gets that column's planes, so it's composited as the edge pixel
-// would be with the wing's 3D pixel (blend or fade, and the backdrop where the 3D is transparent,
-// with the edge's window effects). the compositor still checks the 3D at the edge, which this
-// can't see: where that isn't transparent, the wing's transparent 3D doesn't fall through to the
-// backdrop (see WingPixel). on lines where a 2D layer is over or under the 3D at the edge, the
-// wing keeps the old look (WingRaw3D): the 3D as it is, transparent or not, with its BLDCNT fade
-// (BG0 as 1st target, whatever the windows do). both wings get the 3D whichever edge shows BG0,
-// as the control word's one wings bit says
 void SoftRenderer::DrawWingPlanes(const u32* line, u32* wing) const
 {
     u32 effect = (CurUnit->BlendCnt & 0x0001) ? ((CurUnit->BlendCnt >> 6) & 0x3) : 0;
@@ -452,8 +422,7 @@ void SoftRenderer::DrawWingPlanes(const u32* line, u32* wing) const
     }
 }
 
-// text BG [bgnum]'s own color at screen column [x] of the line, as DrawBG_Text reads it, with bit 15
-// set, or 0 where the BG is transparent. only that BG's pixel, whatever is drawn over it
+// Text BG [bgnum]'s own color at column [x] with bit 15 set, or 0 where transparent.
 u16 SoftRenderer::TextBGPixel(u32 line, u32 bgnum, u32 x) const
 {
     u16 bgcnt = CurUnit->BGCnt[bgnum];
@@ -512,15 +481,7 @@ u16 SoftRenderer::TextBGPixel(u32 line, u32 bgnum, u32 x) const
     return 0x8000 | (color & 0x7FFF);
 }
 
-// GPU::SetWideWeather: the weather layer's row for this line (GPU2D::AccelWeatherStart), from OBJLine[2],
-// which the sprite pass filled with the sprites in OAM slots WeatherFirstSlot-WeatherLastSlot alone:
-// each pixel where one of them is opaque, in front of the 3D (its priority at most BG0's, as
-// DrawScanlineBGMode interleaves it over BG0) and the OBJ layer shows it (layer on, the window
-// letting sprites through) gets its color as DrawPixel_Accel puts it in plane 0, with the top byte
-// set, and the rest is 0. the BGs and other sprites over it in the middle don't matter: the wings
-// have none. the compositor applies the line's master brightness, as for the middle. a
-// semi-transparent sprite is drawn opaque and sprite X mosaic isn't applied, as White 2's rain and
-// snow use neither
+// Weather row from OBJLine[2]: opaque sprites in the weather OAM slots, drawn opaque with no X mosaic.
 void SoftRenderer::DrawWeatherLayer(u32* dst) const
 {
     if (!WeatherOBJDrawn || !(CurUnit->LayerEnable & 0x10))
@@ -557,14 +518,7 @@ void SoftRenderer::DrawWeatherLayer(u32* dst) const
     }
 }
 
-// the field edge carry's bits for this line (19 left, 20 right), PokeDaisy's field carry rule
-// (https://gitlab.com/pokedaisy/pokedaisy, GPL-3.0, pk_nds_wide.cpp's blackL / blackR) from the
-// line's own registers, window mask and palettes: a text BG over BG0 (a lower priority number),
-// shown, and not a 1st target of an alpha blend with BG0 as the 2nd (a fog layer, which isn't
-// repeated), carries a side where its own edge pixel shows through the windows and is black, or
-// where it shows at both edges of the line (a bar across the screen; a text box stops short of the
-// edges). transition blocks and bars over the field then go on past the screen instead of the 3D
-// showing there. unlike PokeDaisy, which reads the registers once a frame, every line reads its own
+// Field edge carry bits 19/20 from the line's own registers, after PokeDaisy's blackL/blackR rule (GPL-3.0).
 u32 SoftRenderer::WideFieldBits(u32 line) const
 {
     if (CurUnit->Num != 0 || !CurUnit->Enabled || CurUnit->ForcedBlank || ((CurUnit->DispCnt >> 16) & 0x3) != 1)
@@ -593,16 +547,12 @@ u32 SoftRenderer::WideFieldBits(u32 line) const
     return bits;
 }
 
-// POWCNT1 bit 0 clear: the screens show black, whatever the units output. display capture
-// is done by then, so it still sees the units' output
+// POWCNT1 bit 0 clear: screens show black; display capture is done by then.
 void SoftRenderer::FillScreensOff(u32* dst)
 {
     if (CurJob->Accelerated)
     {
-        // the compositor shader composites the line as usual, then applies the control word's
-        // master brightness: regular display with brightness down by 16 ((x*16+0xF)>>4 == x)
-        // yields black for every 6-bit value, so no extra shader bit is needed. the wings bits
-        // are cleared, so a wide view's wings go black too
+        // Brightness down by 16 gives black for every 6-bit value, so the compositor needs no extra bit.
         dst[256*3] = 0x00018010;
     }
     else
@@ -617,11 +567,7 @@ void SoftRenderer::VBlankEnd(Unit* unitA, Unit* unitB)
 #ifdef OGLRENDERER_ENABLED
     if (Renderer3D& renderer3d = GPU.GPU3D.GetCurrentRenderer(); renderer3d.Accelerated)
     {
-        // read back already, right after the render at line 215 (GPU::BlitAfterReadback), into a
-        // buffer of its own, and nothing has drawn into the 3D frame since: it becomes the one
-        // GetLine maps. dropped whether this frame captures or not, so it's never used past the
-        // line 0 it was made for, and one that isn't used here leaves GetLine's buffer as it was,
-        // for a capture armed later in this line
+        // The 3D frame read back at line 215 becomes GetLine's buffer; dropped after line 0 so it never goes stale.
         bool captures3D = (unitA->CaptureCnt & (1<<31)) && (((unitA->CaptureCnt >> 29) & 0x3) != 1);
         bool earlyReadback = renderer3d.TakeEarlyCaptureFrame(captures3D);
         if (GPU.CapReads && earlyReadback)
@@ -631,8 +577,7 @@ void SoftRenderer::VBlankEnd(Unit* unitA, Unit* unitB)
         {
             renderer3d.PrepareCaptureFrame();
 
-            // the lines this arms are held until line 192 (see GPU::Begin2DJob), so submit the
-            // readback now instead of leaving it to the map there
+            // Held lines wait for line 192, so submit the readback now.
             if (GPU.DeferCapture2D && GPU.EarlyFlushCapture)
                 renderer3d.FlushCommands();
         }
@@ -646,8 +591,7 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
     u32 dstvram = (captureCnt >> 16) & 0x3;
     u32 capmode = (captureCnt >> 29) & 0x3;
 
-    // hi-res display capture: what this line captures from, for the GL compositor to redo it at
-    // the 3D scale (see GPU::HiresCapture). the native capture below is unchanged
+    // Hi-res capture source for the GL compositor, which redoes it at 3D scale; native capture is unchanged.
     HiresCaptureRecord* record = nullptr;
     HiresCaptureRecord::Line* recordLine = nullptr;
     if (CurJob->HiresCapture)
@@ -1134,8 +1078,7 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
 {
     if (!CurUnit->Enabled)
     {
-        // a unit disabled by POWCNT1 outputs a fixed colour: black for unit A, white for unit B.
-        // display mode, master brightness and display capture still apply to it
+        // A unit disabled by POWCNT1 outputs black (A) or white (B); brightness and capture still apply.
         u32 fillcolor = (CurUnit->Num == 0) ? 0xFF000000 : 0xFF3F3F3F;
         for (int i = 0; i < 256; i++)
             BGOBJLine[i] = fillcolor;
@@ -1153,8 +1096,7 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
         return;
     }
 
-    // forced blank disables BG/OBJ compositing (leaving it takes effect two lines later, see
-    // Unit::PreDrawScanline)
+    // Forced blank disables BG/OBJ compositing; leaving it takes effect two lines later.
     if (CurUnit->ForcedBlank)
     {
         for (int i = 0; i < 256; i++)
@@ -1189,11 +1131,7 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
             *(u64*)&BGOBJLine[i] = backdrop;
     }
 
-    // a pass only resets the first plane, so a column no layer draws in keeps the last pass's second
-    // plane as what's under the backdrop. engine B's pass leaves it 0, and engine A's first pass after
-    // it depends on that: with engine A's parts held (GPU::EngineBNoHold) they can follow each other,
-    // and what they leave would reach the 3D compositing and display capture. this also stops engine
-    // B from seeing what engine A leaves, which only shows with the backdrop as a blend's first target
+    // A pass resets only the first plane, so engine B must leave the second at 0 for engine A.
     if (CurJob->Accelerated && CurJob->EngineBNoHold)
         memset(&BGOBJLine[256], 0, 256 * sizeof(u32));
 
@@ -1201,13 +1139,7 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
     {
         CurUnit->CalculateWindowMask(line, WindowMask, OBJWindow[CurUnit->Num]);
 
-        // wide 3D view: x2 is exclusive and at most 255, so column 255 is only inside a window
-        // that wraps (x1 > x2), and a game may start one at x1 = 1. on hardware that's a hidden
-        // edge pixel, but here the wings carry on past it, so it shows as a 1-px seam (backdrop)
-        // between the middle and the wings. give the edge columns their neighbour's mask, for
-        // both units (unit B can sit next to held wings, see GLCompositor::PrepareWingHold).
-        // this also goes into display capture, and the wings rule in DrawScanline reads the
-        // patched edges. the wide check does it in both runs, as it changes the middle on purpose
+        // Edge columns take their neighbour's mask so a wrapping window leaves no 1-px seam at the wings.
         if (CurJob->WideView || GPU.GPU3D.WideCheck)
         {
             WindowMask[0] = WindowMask[1];
@@ -1337,8 +1269,7 @@ void SoftRenderer::DrawScanline_BGOBJ(u32 line)
         }
     }
 
-    // the BG and OBJ mosaic counters, affine reference points and window X state
-    // advance in Unit::PostDrawScanline
+    // Counters, reference points and window X state advance in Unit::PostDrawScanline.
 
     /*if (OBJMosaicY >= OBJMosaicYMax)
     {
@@ -1965,14 +1896,7 @@ void SoftRenderer::ApplySpriteMosaicX()
 {
     // apply X mosaic if needed
     // X mosaic for sprites is applied after all sprites are rendered
-    //
-    // rules:
-    // pixels are processed from left to right
-    // the current pixel value is latched if:
-    // - the X mosaic counter is 0
-    // - the current pixel doesn't receive sprite mosaic
-    // - the latched pixel doesn't receive sprite mosaic
-    // - the current BG-relative priority value is lower than the latched one
+    // a pixel replaces the latched one at a block start, or when either lacks sprite mosaic, or when its BG-relative priority is lower
 
     if (CurUnit->OBJMosaicSize[0] == 0) return;
 
@@ -2069,8 +1993,7 @@ void SoftRenderer::DrawSprites(u32 line, const UnitState* unit)
     CurPalette = unit->Num ? CurJob->PaletteB : CurJob->Palette;
     CurOAM = unit->Num ? CurJob->OAMB : CurJob->OAM;
 
-    // the OBJ mosaic counters are reset for line 0 by Unit::ResetOBJMosaicCounters,
-    // and the flat VRAM copies are made coherent by GPU::MakeVRAMFlat_2DOBJCoherent
+    // The OBJ mosaic counters reset for line 0 in Unit::ResetOBJMosaicCounters.
 
     NumSprites[CurUnit->Num] = 0;
     memset(OBJLine[CurUnit->Num], 0, 256*4);
@@ -2115,8 +2038,7 @@ u32 SoftRenderer::DrawOAMSprites(u32 line, u32 first, u32 last)
         64, 32, 64, 8
     };
 
-    // sprites are drawn in OAM order: a pixel replaces the one already there only if that one
-    // is transparent or has a strictly lower priority (see DrawSpritePixel)
+    // Sprites draw in OAM order; a pixel replaces an earlier one only if that is transparent or lower priority.
     for (u32 sprnum = first; sprnum <= last; sprnum++)
     {
         u16* attrib = &oam[sprnum*4];
@@ -2150,8 +2072,7 @@ u32 SoftRenderer::DrawOAMSprites(u32 line, u32 first, u32 last)
             if (((line - ypos) & 0xFF) >= (u32)boundheight)
                 continue;
             ypos = (sprline - ypos) & 0xFF;
-            // a ypos past the sprite height means we underflowed, because OBJMosaicY was
-            // latched before the sprite's top: clamp to the first row
+            // A ypos past the sprite height is an underflow from OBJMosaicY, so clamp to the first row.
             if (ypos >= (u32)boundheight) ypos = 0;
 
             s32 xpos = (s32)(attrib[1] << 23) >> 23;
@@ -2189,10 +2110,7 @@ u32 SoftRenderer::DrawOAMSprites(u32 line, u32 first, u32 last)
     return drawn;
 }
 
-// one sprite pixel into the OBJ line, in OAM order. an opaque pixel only replaces an opaque one of
-// strictly lower priority. a transparent pixel over no opaque pixel still marks the pixel as
-// covered by a sprite and takes over its priority and mosaic flag (the last sprite in OAM order
-// wins), which is what the sprite X mosaic and the OBJ blending see there
+// An opaque pixel replaces only a lower-priority opaque one; a transparent pixel still marks coverage.
 template<bool window>
 void SoftRenderer::DrawSpritePixel(u32* objLine, u8* objWindow, int color, u32 pixelattr, s32 xpos)
 {

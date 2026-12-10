@@ -16,17 +16,7 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-// SWI boundary logger for the test harness.
-//
-// Clean-room rule: this file only looks at what the calling game can see.
-// On entry it records the SVC instruction's comment field and the caller's
-// registers. The return is detected when a jump lands on the caller's return
-// address in the caller's mode with the caller's stack pointer, and then the
-// caller's registers and the memory the SWI was asked to write are recorded.
-// It never records addresses, instructions or memory inside the BIOS ranges
-// (ARM9 0xFFFF0000+, ARM7 0x00000000-0x0000FFFF, which covers the DSi BIOSes
-// too), and SVCs issued from inside
-// those ranges are ignored.
+// SWI boundary logger; clean room: it only looks at what the calling game can see and never records BIOS ranges.
 
 #include <stdio.h>
 #include <string.h>
@@ -339,9 +329,7 @@ void WriteRecord(ARM* cpu, const PendingCall& call, bool returned)
     for (int i = 0; i < 13; i++) out[i] = cpu->R[i];
     if (num == 1 && call.SWI >= 0x1A && call.SWI <= 0x1D)
     {
-        // GetSineTable/GetPitchTable/GetVolumeTable return BIOS table data and
-        // GetBootProcs returns BIOS addresses: never log what they return (clean room)
-        // r4-r12 only as "kept" (the input value) or "changed"
+        // Table and boot-proc SWIs return BIOS data or addresses: never log what they return (clean room); r4-r12 only kept or changed.
         line += ",\"out\":[\"hidden\",\"hidden\",\"hidden\",\"hidden\"],\"out_hidden\":true,\"out_r4_r12\":[";
         for (int i = 0; i < 9; i++)
         {

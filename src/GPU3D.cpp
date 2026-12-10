@@ -169,9 +169,7 @@ void Vertex::DoSavestate(Savestate* file) noexcept
     file->VarArray(HiresPosition, sizeof(HiresPosition));
 }
 
-// savestates have upstream's layout, NativePolygonRAMSize polygons and NativeVertexRAMSize vertices a
-// bank, where the banks here are PolygonRAMSize and VertexRAMSize apart. what's past those in a bank has
-// no index of its own there, it's written as the bank's first one (GP3W has it, see DoWideSavestate)
+// Savestates use upstream's layout; polygons past a bank's native size are written as the bank's first (GP3W has them).
 static u32 LogicalIndex(u32 physical, u32 bankSize, u32 nativeSize) noexcept
 {
     u32 i = physical % bankSize;
@@ -238,15 +236,12 @@ void GPU3D::SetCurrentRenderer(std::unique_ptr<Renderer3D>&& renderer) noexcept
     CurrentRenderer = std::move(renderer);
     CurrentRenderer->Reset(NDS.GPU);
 
-    // the compute renderer's, which sets them again at its first RenderFrame. left on, the other
-    // renderers would hash and copy every scene for nothing
+    // The compute renderer sets these again at its first RenderFrame; left on, other renderers would hash every scene.
     SceneHashLogging = false;
     SceneRepeatCheck = false;
     SceneCopyValid = false;
 
-    // software only does 256, so don't keep squeezing geometry for it. WideMelon's wide list stays as
-    // the scene started (or as a state load brought it) until the swap: it works at 256 too, where the
-    // native view is the view, so the native counts a bank past the DS's limits relies on stay right
+    // Software only does 256, so stop squeezing geometry; the wide list stays until the swap.
     ViewWidth = RendererViewWidth();
     ViewMargin = RendererViewMargin();
     ViewShiftX = RendererViewShiftX();
@@ -268,8 +263,7 @@ void GPU3D::SetVertexIdLogging(int mode) noexcept
     VertexIdLog = mode > 0 ? std::make_unique<VertexIdLogger>(mode) : nullptr;
 }
 
-// CurSceneCamera for the projection and viewport now: the one it was if they're the same, else the table's entry for them, made
-// if there's room
+// Use CurSceneCamera if the projection and viewport match, else the table's entry, made if there is room.
 void GPU3D::NoteSceneCamera() noexcept
 {
     SceneCameraDirty = false;
@@ -327,8 +321,7 @@ GPU3D::SceneCamera GPU3D::PickSceneCamera() const noexcept
     const CameraCount& camera = SceneCameras[pick.Index];
     memcpy(pick.Proj, camera.Proj, sizeof(pick.Proj));
     memcpy(pick.Viewport, camera.Viewport, sizeof(pick.Viewport));
-    // clip w is (v x, y, z, 1) dotted with the matrix's fourth column, which a perspective projection makes depend on the
-    // position; an orthographic one leaves it at Proj[15]. every polygon of a scene shares its W-buffer setting
+    // Clip w depends on position under perspective and stays Proj[15] under orthographic projection.
     const bool perspective = camera.Proj[3] != 0 || camera.Proj[7] != 0 || camera.Proj[11] != 0;
     const bool wbuffer = NumPolygons != 0 && CurPolygonRAM[0].WBuffer;
     pick.Valid = perspective && !wbuffer && (u64)most * 2 >= NumPolygons && counted == NumPolygons;
@@ -660,8 +653,7 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
         CurRAMBank = CurRAMBank ? 1 : 0;
     if (file->Saving)
     {
-        // WideMelon's wide list can go past what GP3D holds: the counts are capped (GP3W has the real
-        // ones), and the opaque polygons counted over the ones it has
+        // The wide list can pass GP3D's capacity, so counts are capped and GP3W has the real ones.
         u32 numVertices = std::min(NumVertices, NativeVertexRAMSize);
         u32 numPolygons = std::min(NumPolygons, NativePolygonRAMSize);
         u32 numOpaquePolygons = NumOpaquePolygons;
@@ -769,8 +761,7 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
         CurPolygonRAM = &PolygonRAM[CurRAMBank ? PolygonRAMSize : 0];
     }
 
-    // never the in-between scene, the state has the scene itself. first on a load, where the state
-    // replaces the list it would put back
+    // The state holds the scene itself, never the in-between one; first on a load.
     if (HalfCam && !file->Saving)
         HalfCam->Invalidate();
     const RenderList* renderList = &RenderPolygonRAM;
@@ -835,13 +826,11 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
     file->Var32(&TexParam);
     file->Var32(&TexPalette);
 
-    // WideMelon's wide list, in a section of its own: only with it on, or a bank holding more than GP3D
-    // can, so a state saved without it is as before
+    // The wide list has its own section, written only when on or a bank exceeds GP3D, so old states still match.
     bool wideSection = file->Saving ? (WideListOn || WideSavestateExtra(renderList, renderNumPolygons)) : file->HasSection("GP3W");
     if (wideSection)
         DoWideSavestate(file, renderList, renderNumPolygons);
-    // the list a load brought is the wide list's if it's longer than the DS's, uses vertices past
-    // theirs (only a GP3W can bring either), or if the list is on now
+    // A loaded list is the wide list's if longer than the DS's, uses vertices past theirs, or the list is on.
     if (!file->Saving)
     {
         RenderWideList = WideListOn || RenderNumPolygons > NativePolygonRAMSize;
@@ -857,8 +846,7 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
     }
 
     RenderFrameIdentical = false;
-    // the state's scene isn't the one the renderers drew. the first VBlank would otherwise call a
-    // frame without a swap identical, going by the state's registers alone
+    // The state's scene is not the one the renderers drew, so the first VBlank must not call it identical.
     if (!file->Saving)
         MarkRenderStateReplaced();
     if (softRenderer && softRenderer->IsThreaded())
@@ -867,8 +855,7 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
     }
 }
 
-// how far into each bank what a savestate needs goes: the scene being built, its last strip polygon
-// and the render list's polygons, with their vertices
+// How far into each bank a savestate needs: the scene being built, last strip polygon, render list.
 void GPU3D::WideSavestateHighWater(const RenderList* renderList, u32 renderNumPolygons, u32 polygons[2], u32 vertices[2]) const noexcept
 {
     polygons[0] = polygons[1] = vertices[0] = vertices[1] = 0;
@@ -908,17 +895,6 @@ bool GPU3D::WideSavestateExtra(const RenderList* renderList, u32 renderNumPolygo
         || vertices[0] > NativeVertexRAMSize || vertices[1] > NativeVertexRAMSize;
 }
 
-// the GP3W section, after GP3D (see DoSavestate): what WideMelon's wide list needs that GP3D's upstream
-// layout doesn't have. whether the scene was being built into the wide list, the native view's counts,
-// strip state and X, and the wing budget's counts, then only when a bank holds more than GP3D can
-// (extra): the real counts, each bank's high-water marks, the polygons and vertices past GP3D's in each
-// bank, the vertex indices of every polygon up to there as they are here, the whole render list and the
-// last strip polygon, which GP3D has capped or as each bank's first. read only when it's there, version
-// 3, which has the native view's Y and the margin the scene was built with after its X (camera stage 2),
-// or 2, without them, whose Y is then taken as GP3D's (version 1 was a layout without the wide list flag,
-// only in builds before this one). the margin is only checked, as the width isn't stored either. a load
-// reads it all and checks it before anything GP3D loaded changes, but for the polygons and vertices past
-// GP3D's, which nothing points at until then; any other version leaves GP3D's state
 void GPU3D::DoWideSavestate(Savestate* file, const RenderList* renderList, u32 renderNumPolygons) noexcept
 {
     file->Section("GP3W");
@@ -1131,9 +1107,7 @@ void GPU3D::DoWideSavestate(Savestate* file, const RenderList* renderList, u32 r
 
 void GPU3D::SetEnabled(bool geometry, bool rendering) noexcept
 {
-    // the rendering engine going off empties the scene the last image was drawn from, so that
-    // image can't stand as identical: the empty scene is drawn once (see VBlank). only then, as
-    // every POWCNT1 write gets here and with the engine already off nothing changes
+    // The engine going off empties the scene, so the last image cannot stand as identical; draw the empty scene once.
     if (!rendering && RenderingEnabled)
         MarkRenderStateReplaced();
 
@@ -1560,12 +1534,10 @@ bool ClipCoordsEqual(Vertex* a, Vertex* b)
            a->Position[3] == b->Position[3];
 }
 
-// the dot product SubmitPolygon culls by, from the first three vertices, with their X and Y given
-// separately (from before WideMelon's squeeze)
+// The dot product SubmitPolygon culls by, from the first three vertices, with X and Y given separately.
 static s64 CullingDot(const Vertex* v, const s32* x, const s32* y)
 {
-    // TODO: work out how it works on the real thing
-    // the normalization part is a wild guess
+    // TODO: work out how it works on the real thing; the normalization is a guess.
 
     s64 normalX, normalY, normalZ;
 
@@ -1605,11 +1577,7 @@ void GPU3D::SubmitPolygon() noexcept
     VertexSlotCounter = 1;
     VertexSlotsFree = 0b11110;
 
-    // the wide check: the wider view lets more polygons through clipping, and a kept polygon keeps
-    // the pipeline busy longer (below, by its clipped vertex count), which the game sees as timing.
-    // WideMelon times polygons by the native view for that (below), but by default the check times
-    // every polygon as kept with the vertices it was sent with, culled or not, in both runs, so their
-    // geometry engines stay in step whatever that gets wrong
+    // Wide check: time every polygon as kept in both runs so the geometry engines stay in step.
     const bool equaltiming = WideCheck && WideCheckEqualTiming;
     if (equaltiming)
     {
@@ -1617,10 +1585,7 @@ void GPU3D::SubmitPolygon() noexcept
         VertexSlotsFree = (nverts == 4) ? ((PolygonMode & 0x2) ? 0b11100 : 0b11110) : ((PolygonMode & 0x2) ? 0b1000 : 0b1110);
     }
 
-    // WideMelon: the native view, what this polygon would do without the squeeze. it gets its polygon and
-    // vertex RAM counts (NativeNumPolygons), for the drop counter, and it picks the polygon's timing, so
-    // the game sees stock geometry timing. the polygon is the same but for the X before the squeeze
-    // and Y (TempVertexNativeX and Y), and both cull alike (below)
+    // WideMelon: the native view's counts and timing, so the game sees stock geometry timing.
     const bool wide = ViewWidth != WideMelon::NativeWidth;
     const int sentverts = nverts;
     // a kept polygon keeps the pipeline busy by its clipped vertex count
@@ -1660,10 +1625,7 @@ void GPU3D::SubmitPolygon() noexcept
         }
     };
 
-    // culling
-    // from the X and Y before WideMelon's squeeze, the same as the vertices' with it off. the squeeze
-    // keeps which way a polygon faces but rounds, which flips the sign for some seen almost edge on, so
-    // this way the wide view culls what the native one does
+    // Cull from the pre-squeeze X and Y, as the squeeze rounds and flips near edge-on signs.
 
     s64 dot = CullingDot(TempVertexBuffer, TempVertexNativeX, TempVertexNativeY);
 
@@ -1763,10 +1725,7 @@ void GPU3D::SubmitPolygon() noexcept
         return;
     }
 
-    // the native view: how many vertices it would store this polygon with (nativeclip, 0 if it clips it
-    // away), and 0 if it wouldn't, as its counts are full too (nativeverts). one the wide view clips away is
-    // gone there too. zero-dot polygons are checked again below
-    // (with the wide list kept at 256 after a renderer switch or a load, that's the view itself)
+    // The native view's vertex count for this polygon (0 if clipped away); zero-dot polygons are rechecked below.
     int nativeclip = (wide || WideListOn) ? NativeClipVertices(sentverts, nverts, clippedvertices, nativeclipped) : 0;
     int nativeverts = fitsnative(nativeclip);
     bool nativereused = nativestrip && nativeverts == lastpolyverts;
@@ -1775,12 +1734,7 @@ void GPU3D::SubmitPolygon() noexcept
 
     if (WideListOn)
     {
-        // WideMelon's wide list: a polygon the native view keeps is dropped where the DS drops it, when the
-        // native counts are full, and then from the wide view too, so the middle 256 never shows one the DS
-        // didn't draw. only that sets bit 13. one only the wide view keeps takes the wing budget, and only
-        // while the native counts could still take a polygon its size, so the wings stop at the same point
-        // of the scene as the middle. a native one the whole list has no room for (only once the native
-        // polygons' wide vertex counts pass VertexRAMSize) is the wide view's cost, nativefit
+        // A polygon the native view drops is dropped from the wide view too; wing-only polygons use the wing budget.
         bool listfull = NumPolygons >= PolygonRAMSize || NumVertices+nverts > VertexRAMSize;
         const bool nativedrop = nativeclip && !nativeverts;
         bool drop = true;
@@ -1888,10 +1842,7 @@ void GPU3D::SubmitPolygon() noexcept
 
             if (ViewWidth != WideMelon::NativeWidth)
             {
-                // X was squeezed by 256/W around clip X = 0, which is the viewport's centre, so it's
-                // stretched back by W/256 around that same point, on a target (W-256)/2 wider each side.
-                // a shifted view (ViewShiftX) moved that point too: the shift is taken out of X and the
-                // centre moved by it, which cancels for a full-screen viewport
+                // X was squeezed by 256/W around clip X = 0, so stretch it back by W/256 around the same point.
                 s64 centre = ((s64)Viewport[0] << 4) + ((s64)Viewport[4] << 3) + ((ViewWidth - WideMelon::NativeWidth) << 3)
                              + (s64)ViewShiftX * 16;
                 s64 num = ((s64)vtx->Position[0] * ViewWidth - (s64)2 * ViewShiftX * (s64)w) * Viewport[4];
@@ -1903,10 +1854,7 @@ void GPU3D::SubmitPolygon() noexcept
             }
             if (ViewMargin != 0)
             {
-                // the same for Y (camera stage 2): squeezed by 192/H around clip Y = 0, the viewport's
-                // centre, so stretched back by H/192 around it, on a target ViewMargin rows taller
-                // each side. clip Y points up and the rows down, as in the native formula, and the shift
-                // (ViewShiftY) goes as in X
+                // The same for Y (camera stage 2): stretch back by H/192 around clip Y = 0.
                 s64 centre = ((s64)Viewport[3] << 4) + ((s64)Viewport[5] << 3) + ((s64)ViewMargin << 4) + (s64)ViewShiftY * 16;
                 s64 num = -((s64)vtx->Position[1] * ViewHeight() + (s64)2 * ViewShiftY * (s64)w) * Viewport[5];
                 s64 den = (s64)w * 24;
@@ -1945,10 +1893,7 @@ void GPU3D::SubmitPolygon() noexcept
             }
         }
 
-        // the native view. nothing is zero-dot while ZeroDotWLimit is at its reset value, as no W gets past
-        // it. with the same clip in both, as the squeeze narrows by 256/W, only a polygon at most a pixel
-        // wide on one row here, with every W past the limit, can be zero-dot in one view and not the other,
-        // so only that one is worked out again. one the native X planes cut always is (it's clipped already)
+        // Only a polygon at most a pixel wide with every W past the limit can be zero-dot in one view only.
         if (nativeverts && ZeroDotWLimit < 0xFFFFFF)
         {
             bool check = true;
@@ -1996,8 +1941,7 @@ void GPU3D::SubmitPolygon() noexcept
 
     // build the actual polygon
 
-    // the timing: with WideMelon on, from the native view, which leaves a polygon it wouldn't keep at
-    // the 8 cycles of a rejected one (from the top). the wide check's equal timing is the top's again
+    // With WideMelon on, time from the native view; a polygon it would not keep costs 8 cycles.
     if (equaltiming) startpipeline(sentverts);
     else if (wide) { if (nativeverts) startpipeline(nativeverts); }
     else startpipeline(nverts);
@@ -2174,13 +2118,7 @@ void GPU3D::SubmitPolygon() noexcept
         LastStripPolygon = NULL;
 }
 
-// WideMelon: the vertex count the polygon in TempVertexBuffer would have after clipping with the native
-// view, 0 if it would be clipped away, given that the squeezed view keeps it with [wideverts]. the
-// squeeze only scales X and Y (Y with a margin) by positive factors, so the Z planes come out the same,
-// and only the X and Y planes can differ: a polygon inside them natively clips the same way in both
-// views, one wholly past one of them is gone, and only one across them is clipped again, positions only
-// [clippedmask] gets which of its vertices clipping made, a bit each. [wideclipped] is the squeezed
-// view's clipped polygon
+// The vertex count the polygon would have after clipping with the native view, 0 if clipped away.
 int GPU3D::NativeClipVertices(int sentverts, int wideverts, const Vertex* wideclipped, u32& clippedmask) noexcept
 {
     clippedmask = 0;
@@ -2220,9 +2158,7 @@ int GPU3D::NativeClipVertices(int sentverts, int wideverts, const Vertex* widecl
     return n;
 }
 
-// WideMelon: whether SubmitPolygon's zero-dot check would reject the polygon in TempVertexBuffer in
-// the native view: clipped there, it has all its vertices on the same pixel and behind ZeroDotWLimit.
-// after NativeClipVertices, whose clip it reuses when that had one of its own
+// Whether SubmitPolygon's zero-dot check would reject this polygon in the native view.
 bool GPU3D::NativeZeroDot(int sentverts) noexcept
 {
     ClipPosition* native = NativeClipped;
@@ -2536,11 +2472,7 @@ void GPU3D::BoxTest(const u32* params) noexcept
 
     bool hit = BoxTestHits(*this, cube);
 
-    // WideMelon: a box that misses the native view gets one more try against the wide view plus about
-    // 4 px a side (the squeeze for a view 8 px wider, in pixels of a full-screen viewport), so games that
-    // cull with box tests don't drop objects in the wings. with a margin, Y is squeezed the same way, 4 rows
-    // past it top and bottom. a native hit stays a hit, so nothing that shows natively changes. the wide
-    // check answers them as stock unless asked (WideCheckSqueezeBoxTest), so the game's memory can be compared
+    // A box that misses the native view gets one more try against the wide view plus about 4 px a side.
     if (!hit && ViewWidth != WideMelon::NativeWidth && (!WideCheck || WideCheckSqueezeBoxTest))
     {
         for (int i = 0; i < 8; i++)
@@ -3436,12 +3368,7 @@ bool GPU3D::RenderRegsSame() const noexcept
         && RenderFogDensityTable[33] == FogDensityTable[31];
 }
 
-// GPU::ComputeOpt bit 5 (SceneRepeatCheck): compares the scene the renderers are about to draw
-// with the copy of the last swap's, and with save makes it the copy. everything a renderer can
-// read of a scene is in it: the view width, the polygon count, and for each polygon in list order
-// every field of Polygon and, for each of its vertices, every field of Vertex. by value and field
-// by field, as the two RAM banks take turns (so the pointers always differ) and the structs have
-// padding. vertices past NumVertices and polygons past the count aren't read by anything
+// SceneRepeatCheck compares the scene about to draw with the last swap's copy, by value, field by field.
 bool GPU3D::MatchRenderScene(bool save) noexcept
 {
     // a field added to either struct has to be added below
@@ -3534,8 +3461,7 @@ bool GPU3D::MatchRenderScene(bool save) noexcept
     return same;
 }
 
-// debug only (SceneHashLogging): a hash of the sorted polygons and their vertices as the renderers
-// read them, by value, as the two RAM banks take turns
+// Debug only (SceneHashLogging): a hash of the sorted polygons and vertices as renderers read them.
 u64 GPU3D::HashRenderScene() const noexcept
 {
     struct
@@ -3598,9 +3524,7 @@ void GPU3D::VBlank() noexcept
     RenderFrameChange = 0;
     RenderSceneRepeated = false;
 
-    // a VCOUNT write can jump past line 215 or back below 192, and then nothing was asked to draw
-    // what the last VBlank latched: the image is older than that, as after a replaced state, and
-    // the scene copy is of a swap no render saw. normally line 215 runs between any two VBlanks
+    // A VCOUNT write can skip line 215, leaving the image older than the latched state.
     if (!RenderedSinceVBlank)
     {
         RenderStateReplaced = true;
@@ -3608,15 +3532,11 @@ void GPU3D::VBlank() noexcept
     }
     RenderedSinceVBlank = false;
 
-    // the latched state was replaced since the last VBlank (MarkRenderStateReplaced), so whatever
-    // this one finds, the frame isn't the last one again
+    // The latched state was replaced since the last VBlank, so the frame is not the last one again.
     bool wasReplaced = RenderStateReplaced;
     RenderStateReplaced = false;
 
-    // nothing is latched below while either engine is off, so the frame is drawn from the same
-    // state as the last one. it used to leave the flag as it was, which kept an old image up when
-    // the rendering engine went off after an identical frame, and drew every frame of a game that
-    // never turns it on
+    // Nothing latches while an engine is off, so draw from the same state as the last frame.
     if (!GeometryEnabled || !RenderingEnabled)
         RenderFrameIdentical = !wasReplaced;
 
@@ -3667,10 +3587,7 @@ void GPU3D::VBlank() noexcept
                     CameraLogData->Swaps++;
                 }
 
-                // SceneRepeatCheck: the swap is the only thing in the way of an identical frame
-                // when the registers are the last latch's and the scene is the last swap's again.
-                // the copy is only kept up while that can be: after a swap with other registers,
-                // or one that wasn't looked at, the next one has nothing to match
+                // SceneRepeatCheck: keep the copy only while a swap with the last registers can match.
                 if (SceneRepeatCheck && RenderRegsSame())
                     RenderSceneRepeated = MatchRenderScene(true);
                 else
@@ -3759,13 +3676,11 @@ void GPU3D::VCount215(GPU& gpu) noexcept
     if (gpu.SceneStats)
         NoteSceneStats(gpu);
 
-    // the renderer was given what the last VBlank latched (see VBlank). what it does with it, it
-    // keeps track of itself
+    // The renderer was given what the last VBlank latched and tracks the rest itself.
     RenderedSinceVBlank = true;
     CurrentRenderer->RenderFrame(gpu);
 
-    // debug only: this frame's HASH2D number is GetHashFrame() until the frame ends, and the next
-    // frame shows this render
+    // Debug only: this frame's HASH2D number is GetHashFrame() until the frame ends.
     if (gpu.Hash3DLogging)
         CurrentRenderer->QueueHash3D(gpu, gpu.GetHashFrame() + 1);
     if (gpu.Hash3DFullLogging)
@@ -3865,8 +3780,7 @@ void GPU3D::NoteSceneStats(const GPU& gpu) noexcept
         area2[kind] += sum < 0 ? -sum : sum;
     }
 
-    // FinalPosition is the native 256x192 frame, with a wide view squeezed into it by 256/W (only
-    // HiresPosition holds the wide X), so the area over 256x192 is the share of the whole view, wide or not
+    // FinalPosition is the native 256x192 frame, so the area over 256x192 is the share of the whole view.
     double screen2 = 2.0 * 256 * 192;
     double od[3] = { area2[0] / screen2, area2[1] / screen2, area2[2] / screen2 };
     sec.Polys += polys;
@@ -3899,14 +3813,6 @@ void GPU3D::WideDropsOnVBlank() noexcept
     if (now - WideDrops.LastLog < std::chrono::seconds(1))
         return;
 
-    // widelist: GPU::WidePolys's wide list was on for the scene being built, scenes: polygon RAM swaps
-    // this second, dropscenes: those that dropped any, drops: polygons dropped as the polygon or vertex
-    // RAM (or the wide list or its wing budget) was full, of those native: ones the DS would drop too,
-    // wing: ones only the wide view kept, nativefit: ones the native view had room for (the wide view's
-    // cost; always 0 at width 256, and should be with the wide list), maxscene: most drops in one scene,
-    // peaknpoly and peaknvert: the native view's fullest polygon and vertex RAM at a swap (of 2048 and
-    // 6144), peakpoly and peakvert: the stored ones (of 2048 and 6144, or 4096 and 12288 with the wide
-    // list), peakwing: the most polygons in the wide list's wing budget (of 2048)
     u32 drops = DroppedPolygons - WideDrops.SecondStartDrops;
     u32 nativefit = DroppedNativeFit - WideDrops.SecondStartNativeFit;
     u32 wing = DroppedWing - WideDrops.SecondStartWing;
@@ -3988,8 +3894,7 @@ int GPU3D::RendererViewMargin() const noexcept
     return WideMelon::SanitizeMargin(CurrentRenderer->GetViewMargin(), ViewWidth);
 }
 
-// and the shift, within the width and margin just latched (ViewWidth, ViewMargin): 0 at width 256 or margin 0, and
-// with the wide check
+// The shift, within the width and margin just latched: 0 at width 256 or margin 0.
 int GPU3D::RendererViewShiftX() const noexcept
 {
     if (WideCheck)
@@ -4194,8 +4099,7 @@ u16 GPU3D::Read16(u32 addr) noexcept
 
     case 0x04000604:
         {
-            // WideMelon's wide list: the counts the DS would have (see SubmitPolygon). without it never
-            // past the DS's limits (a bank over them keeps the wide list until its swap, so this only guards)
+            // WideMelon's wide list: the counts the DS would have, never past the DS's limits.
             u16 count = WideListOn ? NativeNumPolygons : std::min(NumPolygons, NativePolygonRAMSize);
             if (WideCheck) NoteWideCheckCount(addr, count);
             return count;
@@ -4274,8 +4178,7 @@ u32 GPU3D::Read32(u32 addr) noexcept
     return 0;
 }
 
-// one-shot log to find games that use the 3D clear bitmap (DISP3DCNT bit 14), so the GL and
-// compute renderers' handling of it can be checked against the software renderer
+// One-shot log to find games that use the 3D clear bitmap (DISP3DCNT bit 14).
 static void NoteClearBitmapUse(u32 dispcnt)
 {
     static bool logged = false;

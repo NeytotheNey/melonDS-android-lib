@@ -505,20 +505,12 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
         ? NDS.JIT.Memory.ClassifyAddress9(CurInstr.DataRegion)
         : NDS.JIT.Memory.ClassifyAddress7(CurInstr.DataRegion);
 
-    // Loads take the fast path too, as on x64 (melonade; upstream had it store only since the A64 fastmem port).
-    // The cycles above are the same either way: neither path adds any at run time (SlowBlockTransfer9/7 use the
-    // bus functions, which don't count cycles). If a load faults partway, the fault handler either maps the page
-    // and reruns the faulting LDR/LDP, or patches the whole fast path into a call to the slow path below and
-    // reruns it from the start. That's safe because the fast path only writes registers the slow path loads
-    // again (a skipped rn, skipLoadingRn, goes to W3/W4, never its host register) and the address stays in W0.
-    // FastBlockLoadsEnabled() is the A/B switch back to stores only (debug.melonade.ldmfast 0 in the app)
+    // Loads take the fast path as on x64; a faulting load is patched to the slow path and rerun.
     bool compileFastPath = NDS.JIT.FastMemoryEnabled()
         && (store || NDS.JIT.FastBlockLoadsEnabled())
         && !usermode && (CurInstr.Cond() < 0xE || NDS.JIT.Memory.IsFastmemCompatible(expectedTarget));
 
-    // debug.melonade.ldmstats: why, in the order compileFastPath checks. A Thumb instruction's Cond() isn't a condition (it's
-    // the top of the next halfword the ARM9 fetched with it, or 0), so most Thumb block transfers take the fast path whatever
-    // region they were predicted to touch (fastthumb)
+    // A Thumb Cond() is not a condition, so most Thumb block transfers take the fast path (fastthumb).
     if (__builtin_expect(LdmStats::Enabled, 0))
     {
         int outcome;
@@ -541,8 +533,7 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
             ? -regsCount * 4 + (preinc ? 0 : 4)
             : (preinc ? 4 : 0);
 
-        // the fast path needs the word aligned address the slow path uses (SlowBlockTransfer aligns it itself),
-        // with an offset too, for an unaligned rn
+        // The fast path needs the word-aligned address the slow path uses, offset included for unaligned rn.
         if (offset)
         {
             ADDI2R(W0, MapReg(rn), offset);
@@ -593,8 +584,7 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
             }
             else
             {
-                // a skipped rn still touches the word (into W3), like x64, so a word in an unmapped page
-                // faults to the slow path, which reads it too
+                // A skipped rn still touches the word, so an unmapped page faults to the slow path.
                 LDR(INDEX_UNSIGNED, first, X1, offset);
 
                 if (!(RegCache.LoadedRegs & (1 << reg)) && !skip)
@@ -638,8 +628,7 @@ s32 Compiler::Comp_MemAccessBlock(int rn, BitSet16 regs, bool store, bool preinc
             }
             else
             {
-                // a skipped rn loads into W3 or W4 and isn't kept (first and second are never the same
-                // register: two guest registers never share a host one, and W3/W4 only go to one each)
+                // A skipped rn loads into W3 or W4 and is dropped; first and second never share a host register.
                 LDP(INDEX_SIGNED, first, second, X1, offset);
 
                 if (!(RegCache.LoadedRegs & (1 << reg)) && !(reg == rn && skipLoadingRn))

@@ -34,8 +34,7 @@
 namespace melonDS
 {
 
-// debug only: GLTIME's passes (GPU::GLTimers, a pass runs up to the next one) and SCENEFRAGS'
-// counters (GPU::SceneStats 2). nothing while their switches are off, and nothing in release builds
+// Debug only: GLTIME passes and SCENEFRAGS counters; nothing while their switches are off.
 #ifdef MELONADE_DEBUG_TOOLS
 #define GL_TIMER(pass) do { if (Timers) Timers->Begin(GLPass::pass); } while (0)
 #define GL_TIMER_END() do { if (Timers) Timers->End(); } while (0)
@@ -69,12 +68,9 @@ bool GLRenderer::BuildRenderShader(bool wbuffer, bool fragCount, bool fetch, boo
 
     // kShaderHeader has no newline of its own, the common sources start with one
     const char* wbufdef = wbuffer ? "\n#define WBuffer" : "";
-    // GPU::GLTexCache 64 (T2 step 3): the heap lookup's per-polygon wrap constants come from the
-    // vertex shader, in a flat varying both stages declare under this
+    // GLTexCache 64: per-polygon wrap constants come from the vertex shader in a flat varying.
     const char* wrapdef = TexCache && TexWrapVS ? "\n#define TexWrapVS" : "";
-    // GPU::GLEdgeMark 1 (E1): the opaque fragments set the edge flag from their polygon's outline,
-    // which the vertex shader passes on where to find (kRenderVS, kRenderFS's EdgeFlag)
-    // GPU::GLEdgeFast bit 1: and up to 4 of those edges come as flat varyings (EdgeLines)
+    // GLEdgeMark 1: opaque fragments set the edge flag from their polygon outline; GLEdgeFast bit 1 passes up to 4 edges flat.
     const char* edgedef = edge == 2 ? "\n#define EdgeMark\n#define EdgeLines" : edge ? "\n#define EdgeMark" : "";
 
     std::string vsbuf;
@@ -93,9 +89,7 @@ bool GLRenderer::BuildRenderShader(bool wbuffer, bool fragCount, bool fetch, boo
     // GPU::GLNoDiscard: kRenderFS's opaque-only main, without discard
     if (nodiscard)
         fsbuf += "\n#define NoDiscard";
-    // GPU::GLTexProbe (T2 measurement probes, render wrong): kRenderFSCommon's texture lookups
-    // become one fetch (1), none (2), the wrap and one fetch (3), or the wrap and two dependent
-    // fetches (4), in every build of the render programs
+    // GLTexProbe (renders wrong): the texture lookups become one fetch, none, wrap and one, or wrap and two.
     if (TexProbe == 1)
         fsbuf += "\n#define TexProbeFetch";
     else if (TexProbe == 2)
@@ -104,18 +98,13 @@ bool GLRenderer::BuildRenderShader(bool wbuffer, bool fragCount, bool fetch, boo
         fsbuf += "\n#define TexProbeWrap";
     else if (TexProbe == 4)
         fsbuf += "\n#define TexProbeChain";
-    // GPU::GLTexCache (T2 step 1): kRenderFSCommon's nearest lookup reads the decoded texel heap for
-    // the polygons AssignTexCache put in it, in every build of the render programs. never together
-    // with the probe (UpdateRenderVariant)
+    // GLTexCache: the nearest lookup reads the decoded texel heap; never together with the probe.
     if (TexCache)
         fsbuf += "\n#define TexCache";
-    // GPU::GLTexCache step 2: the nearest lookup without the old decode path, except in the twins
-    // (full) the heap's fallback polygons draw with
+    // GLTexCache: the nearest lookup without the old decode path, except in the twins.
     if (TexCache && TexCacheOnly && !full)
         fsbuf += "\n#define TexCacheOnly";
-    // GPU::GLTexCache 128 (T2 step 4a, measurement only): the heap lookup reads the color plane for
-    // the polygons AssignTexCache marked, in every build with the lookup. 256 (debug): the
-    // cache-only programs without the record path
+    // GLTexCache 128 (measurement only) reads the color plane; 256 (debug) drops the record path.
     if (TexCache && TexColorPlane)
         fsbuf += "\n#define TexColorPlane";
     if (colorOnly)
@@ -138,8 +127,7 @@ bool GLRenderer::BuildRenderShader(bool wbuffer, bool fragCount, bool fetch, boo
         // debug only: the counter declarations, and the count first thing in main
         fsbuf += kRenderFSFragCount;
         std::string fs = kRenderFS;
-        // the last main: kRenderFS's first one is the NoDiscard build's (GPU::GLNoDiscard), which
-        // the counting builds don't compile, and the normal one comes after it under #else
+        // kRenderFS's first main is the NoDiscard build's, which counting builds skip; the normal one follows under #else.
         size_t mainPos = fs.rfind("void main()");
         size_t brace = mainPos == std::string::npos ? std::string::npos : fs.find('{', mainPos);
         if (brace == std::string::npos)
@@ -194,9 +182,7 @@ bool GLRenderer::BuildRenderShader(bool wbuffer, bool fragCount, bool fetch, boo
     return true;
 }
 
-// GPU::GLTransSkip bit 2: RenderShader[2] and [3], built the first time a frame wants them (so a
-// session that never sets the bit compiles nothing more), as counting builds while SCENEFRAGS
-// counts. false without the extension, or when they don't build (logged once)
+// GLTransSkip bit 2: RenderShader[2] and [3] build on first use; false without the extension or on failure.
 bool GLRenderer::PrepareFetchShaders()
 {
     if (!HasFramebufferFetch)
@@ -227,9 +213,7 @@ bool GLRenderer::PrepareFetchShaders()
     return true;
 }
 
-// GPU::GLNoDiscard: RenderShader[4], built the first time a frame wants it (one program, and the
-// shader cache has it from the second run on), like PrepareFetchShaders. false when it doesn't
-// build (logged once), and the frame draws as with the switch off
+// GLNoDiscard: RenderShader[4] builds on first use; false on failure and the frame draws as with the switch off.
 bool GLRenderer::PrepareNoDiscardShader()
 {
     if (RenderShader[4])
@@ -253,11 +237,7 @@ bool GLRenderer::PrepareNoDiscardShader()
     return true;
 }
 
-// GPU::GLTexProbe (T2 measurement probe, renders wrong) and GPU::GLTexCache (T2 step 1): RenderShader[0]
-// and [1] are built again with the probe or the heap lookup (as counting builds while SCENEFRAGS
-// counts), and the fetch and no-discard builds are dropped, to be made again with it the first frame
-// that wants them. when [0] or [1] doesn't build, they're built again as they were (logged), and the
-// variant stays off until a switch changes
+// GLTexProbe and GLTexCache: rebuild RenderShader[0] and [1] with the variant, and fall back if they fail.
 void GLRenderer::SetRenderVariant(int probe, bool cache, bool only, bool wrapvs, bool color, bool colorOnly)
 {
     only = cache && only;
@@ -332,9 +312,7 @@ void GLRenderer::SetRenderVariant(int probe, bool cache, bool only, bool wrapvs,
                                           : ", the color plane (step 4, palette-tracked)") : "");
 }
 
-// RenderFrame, when GPU::GLTexProbe or GPU::GLTexCache differs from what was asked last: the probe
-// wins (the heap lookup is left out while it's nonzero). any change of GPU::GLTexCache starts the
-// heap over, and the heap only exists while the programs have the lookup
+// The probe wins over the heap lookup; any GLTexCache change restarts the heap, which exists only with the lookup.
 void GLRenderer::UpdateRenderVariant(const GPU& gpu)
 {
     bool cacheChanged = gpu.GLTexCache != TexCacheAsked;
@@ -354,8 +332,7 @@ void GLRenderer::UpdateRenderVariant(const GPU& gpu)
     bool only = !(TexCacheAsked & 16);
     // step 3, bit 6 (64): the heap lookup's wrap constants from the vertex shader
     bool wrapvs = (TexCacheAsked & 64) != 0;
-    // step 4, bit 7 (128): the color plane (4a, with 4b's palette tracking); bit 8 (256, debug): its cache-only
-    // programs without the record path (needs 128 and step 2, ignored otherwise)
+    // Step 4: bit 7 (128) the color plane with palette tracking; bit 8 (256, debug) cache-only programs.
     bool color = (TexCacheAsked & 128) != 0;
     bool colorOnly = color && only && (TexCacheAsked & 256) != 0;
 #ifdef MELONADE_DEBUG_TOOLS
@@ -368,18 +345,14 @@ void GLRenderer::UpdateRenderVariant(const GPU& gpu)
     if (cache && !TexHeap && !CreateTexCache(TexCacheAsked))
         cache = false;
     SetRenderVariant(probe, cache, only, wrapvs, color, colorOnly);
-    // a build that failed left the programs as they were, which can be the heap lookup ones with the
-    // heap already gone: make it again, or drop to the programs without the lookup. if even that
-    // fails, RenderFrame only runs AssignTexCache with a heap, so every polygon takes the old path
+    // After a failed build, rebuild the heap lookup programs or drop to none; with no heap every polygon takes the old path.
     if (TexCache && !TexHeap && !CreateTexCache(TexCacheAsked))
         SetRenderVariant(TexProbe, false, false, false, false, false);
     if (TexHeap && !TexCache)
         DeleteTexCache();
 }
 
-// GPU::GLTexCache: the heap texture (smaller in the tiny mode, 4) and TexPalLinear, filled from
-// TexPalConvBuffer, which holds all of palette RAM once a frame has run (TexMemDirtyAll converts
-// every row; on the first frame that upload fills both). false when GL can't make them
+// The heap texture (smaller in tiny mode) and TexPalLinear filled from TexPalConvBuffer; false if GL cannot make them.
 bool GLRenderer::CreateTexCache(int mode)
 {
     GLint maxTextureSize = 0;
@@ -408,9 +381,7 @@ bool GLRenderer::CreateTexCache(int mode)
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB5_A1, 256, 192, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, NULL);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 192, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, TexPalConvBuffer);
 
-    // GPU::GLTexCache 128 (T2 step 4a, measurement only): the color plane, the heap's size, the
-    // internal format, format and type of TexPalLinear (the same 16-bit words). only the blocks of
-    // entries with one are ever written or read
+    // GLTexCache 128 (measurement only): the color plane, heap size and TexPalLinear formats.
     if (mode & 128)
     {
         glActiveTexture(GL_TEXTURE4);
@@ -453,10 +424,7 @@ void GLRenderer::DeleteTexCache()
 #endif
 }
 
-// GPU::GLTexCache step 2: the twins with the old decode path of the programs this frame uses
-// (Z and W always, fetch with FetchClear0, no-discard with NoDiscard), as counting builds while
-// SCENEFRAGS counts, made the first frame a polygon needs them (AssignTexCache marked one). false
-// when one doesn't build: RenderFrame then turns the cache off (TexCacheOff)
+// GLTexCache: build the old-decode twins on first need; if one fails RenderFrame turns the cache off.
 bool GLRenderer::PrepareFullShaders()
 {
     bool fragCount = false;
@@ -501,11 +469,7 @@ void GLRenderer::DropFullShaders()
     }
 }
 
-// GPU::GLEdgeMark 1 (E1): the edge-marking builds of the opaque draws' programs this frame has
-// (Z and W, no-discard with NoDiscard, the twins once PrepareFullShaders made them), each made the
-// first edge-marking frame that has it, after the frame's other programs are settled. false when
-// one doesn't build (logged once): that frame and the ones after it draw without the edge flag
-// until the render programs are made again (DropEdgeShaders)
+// GLEdgeMark 1: edge-marking program builds, made on the first edge-marking frame; failure drops the edge flag.
 bool GLRenderer::PrepareEdgeShaders()
 {
     if (EdgeShadersFailed)
@@ -577,10 +541,7 @@ void GLRenderer::DropEdgeShaders()
     CurShaderID = -1;
 }
 
-// GPU::GLTexCache step 2, when a twin didn't build: logged once, the programs are built again with
-// both paths (step 1) for this frame on, and the polygons lose RenderKey_TexFull. this frame's
-// fetch and no-discard programs are made again for it (they were dropped); a no-discard one that
-// doesn't build takes its key bit off the polygons too, so the frame stays exact
+// When a twin failed: log once, rebuild with both paths, and drop RenderKey_TexFull so the frame stays exact.
 void GLRenderer::TexCacheOff()
 {
     Platform::Log(Platform::LogLevel::Warn, "GLTEXCACHE: the render programs with the old decode path (step 2's twins) didn't build, "
@@ -596,8 +557,7 @@ void GLRenderer::TexCacheOff()
         PolygonList[i].RenderKey &= ~RenderKey_TexFull;
     }
     DeleteTexCache();
-    // SetRenderVariant dropped this frame's fetch and no-discard programs. the fetch ones are those
-    // of a frame with the switch at 0 now; a no-discard one that doesn't build takes its key bit off
+    // SetRenderVariant dropped this frame's fetch and no-discard programs; they are made again now.
     if (FetchClear0 && !PrepareFetchShaders())
         Platform::Log(Platform::LogLevel::Warn, "GLTEXCACHE: the framebuffer fetch programs didn't build again, this frame's translucent draws are lost\n");
     if (NoDiscard && !PrepareNoDiscardShader())
@@ -608,12 +568,10 @@ void GLRenderer::TexCacheOff()
     }
 }
 
-// nodiscard: RenderShader[4] (GPU::GLNoDiscard), Z-buffer and opaque only, which has no uRenderMode.
-// full: the twin with the old decode path (GPU::GLTexCache step 2, RenderKey_TexFull)
+// nodiscard is RenderShader[4], Z-buffer and opaque only; full is the twin with the old decode path.
 void GLRenderer::UseRenderShader(bool wbuffer, int mode, bool fetch, bool nodiscard, bool full)
 {
-    // GPU::GLEdgeMark 1: the opaque draws of an edge-marking frame use the builds that write the edge
-    // flag (PrepareEdgeShaders made them)
+    // GLEdgeMark 1: opaque draws of an edge-marking frame use the builds that write the edge flag.
     int twin = (full ? FullShader : 0) + (EdgeMark != 0 && mode == RenderMode_Opaque && !fetch ? EdgeSet : 0);
     if (nodiscard)
     {
@@ -640,17 +598,7 @@ void GLRenderer::UseRenderShader(bool wbuffer, int mode, bool fetch, bool nodisc
     }
 }
 
-// GPU::GLNoDiscard (R1 step 1): NoDiscard_Yes when an opaque-pass polygon's fragments always come
-// out of FinalColor at alpha 31, so kRenderFS's opaque discard (col.a < 30.5/31) can't fire, without
-// looking at its texture: polygon alpha 31 (the vertex alpha the shader gets), and texturing off (DISP3DCNT
-// bit 0, uDispCnt in the shader) or no texture, or decal (the vertex alpha alone; mode 3 is a
-// shadow or mask, left out), or a palette texture (I2/I4/I8) whose color 0 isn't transparent
-// (TexParam bit 29), whose texels all come out at 1.0. no alpha test in these shaders. translucent
-// polygons, need-opaque ones included, and shadows aren't drawn with it. GLOPAQUE's untex, decal and
-// texpal classes (CountOpaqueR1). NoDiscard_Scan (R1 step 2, GPU::GLNoDiscard bit 1): the same
-// polygon with modulate or toon/highlight and a texture that can return alpha 0 texels, so the
-// texture decides (OpaqueTexClass): direct, 4x4, or a palette with color 0 transparent. A3I5 and
-// A5I3 polygons are always translucent, so they never get here (T1's classes cover them)
+// NoDiscard_Yes: opaque polygons whose fragments always have alpha 31; NoDiscard_Scan lets the texture decide.
 enum
 {
     NoDiscard_No,
@@ -837,16 +785,14 @@ std::unique_ptr<GLRenderer> GLRenderer::New() noexcept
     glEnableVertexAttribArray(3); // attrib
     glVertexAttribIPointer(3, 3, GL_UNSIGNED_INT, 7*4, (void*)(4*4));
 
-    // GPU::GLEdgeMark 1: where a vertex's polygon's outline is in EdgeTex, its own buffer, only
-    // written in edge-marking frames and only read by their programs (the others don't have it)
+    // GLEdgeMark 1: where a vertex's polygon outline is in EdgeTex, written only in edge-marking frames.
     glGenBuffers(1, &result->EdgeInfoBufferID);
     glBindBuffer(GL_ARRAY_BUFFER, result->EdgeInfoBufferID);
     glBufferData(GL_ARRAY_BUFFER, sizeof(EdgeInfoBuffer), nullptr, GL_DYNAMIC_DRAW);
     glEnableVertexAttribArray(4); // edge info
     glVertexAttribIPointer(4, 1, GL_UNSIGNED_INT, 4, (void*)(0));
 
-    // GPU::GLEdgeFast bit 1: up to 4 edges of a vertex's polygon, the same way, only written in the
-    // frames that use them and only read by their programs
+    // GLEdgeFast bit 1: up to 4 edges of a vertex's polygon, written only in frames that use them.
     glGenBuffers(1, &result->EdgeLineBufferID);
     glBindBuffer(GL_ARRAY_BUFFER, result->EdgeLineBufferID);
     glBufferData(GL_ARRAY_BUFFER, sizeof(EdgeLineBuffer), nullptr, GL_DYNAMIC_DRAW);
@@ -909,11 +855,7 @@ std::unique_ptr<GLRenderer> GLRenderer::New() noexcept
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    // GPU::GLTransSkip bit 2 (T1c, docs/plan-gpu-discovery.md): whether the shader can read the
-    // color target, coherently. one name at a time with glGetStringi, which GLES 3 and a desktop core
-    // profile both have (glGetString's list is GL_INVALID_ENUM on the latter), compared whole, since
-    // the EXT one is a prefix of its non-coherent sibling. only the EXT one is used: the ARM one reads
-    // color only and has its own rules with more than one color target
+    // Detect coherent color-target fetch with glGetStringi, compared whole, using only the EXT extension.
     {
         GLint numExtensions = 0;
         glGetIntegerv(GL_NUM_EXTENSIONS, &numExtensions);
@@ -998,8 +940,7 @@ GLRenderer::~GLRenderer()
 
 void GLRenderer::Reset(GPU& gpu)
 {
-    // held WideMelon wings and hi-res capture copies belong to the old scene, and so does the
-    // filtered 2D map
+    // Held wings, hi-res capture copies and the filtered 2D map belong to the old scene.
     CurGLCompositor.ResetWingHold();
     CurGLCompositor.ResetHiresCapture();
     CurGLCompositor.ResetFilter2D();
@@ -1091,8 +1032,7 @@ bool GLRenderer::FocusTexture(u32 hash) const
     return std::find(FocusTextures.begin(), FocusTextures.begin() + NumFocusTextures, hash) != FocusTextures.begin() + NumFocusTextures;
 }
 
-// SceneFocus: [polygon], drawn with a focus texture, if its box on screen is bigger than the scene's focus so far, so a sliver or a
-// reflection of the same texture doesn't take it
+// SceneFocus: a focus-textured polygon wins only if its box is bigger, so slivers and reflections do not take it.
 void GLRenderer::NoteFocus(const Polygon* polygon)
 {
     if (polygon->NumVertices == 0)
@@ -1163,16 +1103,13 @@ bool GLRenderer::TargetFits(int width, int scale) const noexcept
     return width == WideMelon::NativeWidth || MaxTargetWidth <= 0 || width * scale <= MaxTargetWidth;
 }
 
-// with a margin the output is (384+2+2 x margin) x scale tall, which has to fit too. the compositor's
-// output can be at a lower scale than this (GPU::OutputCap), so the 3D's is the one checked
+// With a margin the output is (384+2+2 x margin) x scale tall; the 3D's scale is the one checked.
 bool GLRenderer::MarginFits(int margin, int scale) const noexcept
 {
     return margin == 0 || MaxTargetHeight <= 0 || (384 + 2 + 2 * margin) * scale <= MaxTargetHeight;
 }
 
-// the native targets (256 x 192 at the scale) and the compositor's output, and the frontend's
-// textures made like it, (384+2) x scale tall, have to fit in a texture and a viewport. at 16x
-// that's 4096 x 6176, past a GPU whose limit is 4096. a limit that wasn't read counts as no limit
+// Targets and the compositor output must fit a texture and viewport; 16x needs 4096 x 6176; an unread limit counts as none.
 bool GLRenderer::ScaleFits(int scale) const noexcept
 {
     return (MaxTargetWidth <= 0 || WideMelon::NativeWidth * scale <= MaxTargetWidth) &&
@@ -1225,8 +1162,7 @@ void GLRenderer::SetViewWidth(int width) noexcept
 {
     RequestedViewWidth = WideMelon::SanitizeWidth(width);
 
-    // the scale decides whether it fits, the first SetRenderSettings resolves it otherwise.
-    // the targets follow in RenderFrame. the margin goes with the width
+    // The scale decides whether it fits; otherwise the first SetRenderSettings resolves it, margin with the width.
     if (ScaleFactor > 0)
     {
         ViewWidth = ResolveViewWidth(RequestedViewWidth, ScaleFactor);
@@ -1324,9 +1260,7 @@ bool GLRenderer::ResizeTargets(bool betterpolygons, int scale, const TargetView&
     ScreenW = target.Width * scale;
     ScreenH = (192 + 2 * target.Margin) * scale;
 
-    // the other color buffers are at the old size. nothing is kept here: a kept frame only lives
-    // from the render at line 215 to the Blit right after it, and KeepFrameForBlit refuses a render
-    // that resizes
+    // Keep nothing here: a kept frame lives only until the Blit, and KeepFrameForBlit refuses a resizing render.
     glDeleteTextures(1, &SpareColorTex);
     glDeleteTextures(1, &KeptColorTex);
     SpareColorTex = KeptColorTex = 0;
@@ -1365,11 +1299,7 @@ bool GLRenderer::ResizeTargets(bool betterpolygons, int scale, const TargetView&
     return true;
 }
 
-// the view RenderFrame sizes the targets for: on each side, as many columns and rows as the view
-// or the polygons have past the native 256 x 192 (so after a change they only shrink once the game
-// has built geometry for the new view), with one more on the right or at the bottom when that
-// leaves an odd count. a union that doesn't fit falls back to the view, as does the margin on a
-// target 256 wide. without a shift that's the larger width and margin of the two
+// The view RenderFrame sizes for: the native 256 x 192 plus whatever the view or polygons extend; shrinks only after new geometry.
 GLRenderer::TargetView GLRenderer::FrameTarget(const GPU& gpu) noexcept
 {
     const GPU3D& gpu3d = gpu.GPU3D;
@@ -1400,10 +1330,7 @@ GLRenderer::TargetView GLRenderer::FrameTarget(const GPU& gpu) noexcept
     return target;
 }
 
-// GPU::BlitAfterReadback, at line 215: the compositor's size follows the targets, so a render that
-// resizes them gets the Blit first. otherwise the render draws into the spare color buffer and the
-// one it replaces stays for the Blit (see KeepColorBuffer). a render that's skipped keeps nothing,
-// and the Blit reads the color buffer as it was
+// The compositor's size follows the targets, so a resizing render gets the Blit first; else the spare buffer is used.
 bool GLRenderer::KeepFrameForBlit(const GPU& gpu)
 {
     if (FrameTarget(gpu) != CurrentTarget())
@@ -1413,8 +1340,7 @@ bool GLRenderer::KeepFrameForBlit(const GPU& gpu)
     return true;
 }
 
-// the render about to start draws into the spare color buffer, and the frame it replaces is kept
-// for the Blit. same size and format, so MainFramebuffer stays complete
+// The render draws into the spare color buffer and the replaced frame is kept for the Blit.
 void GLRenderer::KeepColorBuffer() noexcept
 {
     if (!SpareColorTex)
@@ -1455,9 +1381,7 @@ void GLRenderer::FreeDepthOut() noexcept
     DepthResolveAttached = 0;
 }
 
-// a scene's camera as the frontend gets it: 20.12 to real numbers (exact, as every 20.12 value below 2^24 is a float), and
-// the viewport as left, top, width and height, top being the row clip y = 1 lands on (GPU3D::SubmitPolygon's Viewport[3]). an
-// invalid pick still shows what it was, for logs
+// A scene camera as the frontend gets it: 20.12 as exact floats, viewport as left, top, width, height.
 DepthCamera GLRenderer::ToDepthCamera(const GPU3D::SceneCamera& camera) noexcept
 {
     DepthCamera out;
@@ -1470,11 +1394,7 @@ DepthCamera GLRenderer::ToDepthCamera(const GPU3D::SceneCamera& camera) noexcept
     return out;
 }
 
-// the frontend's depth (DepthWanted), right after the render while DepthBufferTex still holds it:
-// one pass over the whole target into DepthOutTex, made here the first time. a shader or target that
-// fails leaves the frontend without depth (DepthOutValid false), never the frame. the flags get
-// whether the frame is W-buffered and, from attr A, the pixels of polygons under another camera
-// than the render's (TagCamera), whose camera goes with the texture
+// The frontend's depth pass into DepthOutTex; a failure leaves the frontend without depth, never the frame.
 void GLRenderer::ResolveDepth(const GPU3D& gpu3d) noexcept
 {
     DepthOutValid = false;
@@ -1596,12 +1516,7 @@ void GLRenderer::SetupPolygon(GLRenderer::RendererPolygon* rp, Polygon* polygon)
     }
 }
 
-// a vertex's depth as the vertex buffer holds it: 16 bits in [z] and, in [zattr], the shift that
-// brings them back to 24 (bits 16-20 of the attribute word). with GPU::PreciseDepth ([precise], a
-// Z-buffer polygon's Polygon::PreciseDepth) the bits the shift drops, up to 8 as Z-buffer depths
-// have 24 bits, go in bits 0-3 and 20-23 for kRenderVS to add back. the DS's depths are multiples of
-// 0x200 and would never set them, but they're left out without it, so off stays as it was: the
-// BetterPolygons center and the skirts (GPU::GLSeams) interpolate their own
+// A vertex's 16-bit depth plus a shift back to 24; PreciseDepth puts the dropped bits in 0-3 and 20-23.
 static inline void PackDepth(u32 depth, bool precise, u32& z, u32& zattr)
 {
     z = depth;
@@ -1675,7 +1590,7 @@ u32* GLRenderer::SetupVertex(const Polygon* poly, int vid, const Vertex* vtx, u3
     *vptr++ = (u16)vtx->TexCoords[0] | ((u16)vtx->TexCoords[1] << 16);
 
     // Split TexParam into 2 because some GPUs don't have 32 bit ints. TexPalette only uses 13 bits
-    // (texword: TexParam & 0xFFFF, or the heap offset with GPU::GLTexCache, RendererPolygon::TexWord)
+    // The texword is TexParam & 0xFFFF, or the heap offset when GLTexCache is on.
     *vptr++ = vtxattr | zattr;
     *vptr++ = texword;
     *vptr++ = (poly->TexParam >> 16 ) | (poly->TexPalette << 16);
@@ -1683,9 +1598,7 @@ u32* GLRenderer::SetupVertex(const Polygon* poly, int vid, const Vertex* vtx, u3
     return vptr;
 }
 
-// a hi-res position times the scale (4 fraction bits, in target pixels) as a vertex position, in
-// 1/(1 << PosFrac) target pixels. GPU::GLSeams bit 0 (PosSub) keeps the fraction, rounded to PosFrac
-// bits; without it the position is truncated to whole target pixels first, as it always was
+// Hi-res position times scale in 1/(1 << PosFrac) target pixels; without GLSeams bit 0 it is truncated.
 u32 GLRenderer::HiresToPos(s32 scaled) const
 {
     if (PosSub)
@@ -1705,10 +1618,7 @@ u32 GLRenderer::WideVertexY(s32 hiresy) const
     return HiresToPos(std::max(hiresy + WideYAdjust, 0) * ScaleFactor);
 }
 
-// the target row a polygon line [line] (0..192, of the frame its polygons were built for, squeezed with
-// a margin) starts at: the squeeze maps the 192 lines over the whole view, 192 + 2 x FrameMargin rows,
-// exactly for a full-screen viewport, and the view sits TargetTop() - FrameTop rows down the
-// target. clamped to it
+// The target row a polygon line starts at: the squeeze maps 192 lines over the whole view, clamped to it.
 int GLRenderer::TargetRow(int line) const noexcept
 {
     if (!WideFrameY)
@@ -1952,8 +1862,7 @@ void GLRenderer::BuildPolygons(GLRenderer::RendererPolygon* polygons, int npolys
     NumIndices = iidx;
 }
 
-// the sun shadows' math (BuildSunShadows), in doubles. a matrix is in the DS's order: a row vector v times it is the sum over i
-// of v[i] * m[i * 4 + j], as GPU3D::SubmitVertex multiplies
+// Sun shadow math in doubles; a matrix is in the DS's order, a row vector times it.
 namespace
 {
 using SunMatrix = std::array<double, 16>;
@@ -2037,8 +1946,7 @@ struct GLRenderer::SunClipVertex
     double S, T;
 };
 
-// what BuildSunShadows works from for a frame: the scene camera's projection and viewport, the target's extent in its NDC, the sun,
-// and each of the scene's cameras' inverse, made as it's first needed
+// What BuildSunShadows needs for a frame: scene camera, target extent, the sun, and camera inverses.
 struct GLRenderer::SunFrame
 {
     std::array<double, 16> Proj;
@@ -2047,15 +1955,13 @@ struct GLRenderer::SunFrame
     const u32* RawViewport;
     // x from and to, y from and to
     double Bounds[4];
-    // what undoes WideMelon's squeeze of the polygons' clip x and y (GPU3D::SubmitVertex): times ViewScale, then x less ViewShiftX
-    // times w and y plus ViewShiftY times w (the shift's part), and the frame's left wing in DS pixels
+    // What undoes WideMelon's squeeze of clip x and y, with the shift's part and the left wing in DS pixels.
     double ViewScaleX, ViewScaleY, ViewShiftX, ViewShiftY, Wing;
     std::array<double, 3> Direction, Up;
     std::array<std::array<double, 16>, GPU3D::MaxSceneCameras> Inverse;
     std::array<bool, GPU3D::MaxSceneCameras> Tried {}, Usable {};
 
-    // camera [index]'s projection inverted, nullptr when it isn't a perspective one with the scene camera's viewport, so its view
-    // space isn't known to be the scene camera's
+    // Camera [index]'s inverted projection, nullptr unless perspective with the scene camera's viewport.
     const std::array<double, 16>* InverseOf(const GPU3D& gpu3d, u8 index)
     {
         if (index >= gpu3d.RenderCameras.Count)
@@ -2072,8 +1978,7 @@ struct GLRenderer::SunFrame
     }
 };
 
-// false when the frame draws no sun shadows: they're off, there's no valid camera to tag by (TagCamera, so no depth wanted either),
-// the frontend gets no depth, or the sun's vectors or the viewport make no sense
+// False when no sun shadows are drawn: off, no valid camera, no depth wanted, or bad sun or viewport.
 bool GLRenderer::PrepareSunFrame(const GPU3D& gpu3d, SunFrame& frame) const
 {
     if (!Sun.On || TagCamera == GPU3D::NoSceneCamera || DepthResolveFailed)
@@ -2155,8 +2060,7 @@ int GLRenderer::ClipSunShadow(const SunFrame& frame, const SunClipVertex* in, in
     return n;
 }
 
-// whether the texel at [s], [t] (whole texels) of the texture [texparam] describes comes out with an alpha above 0, its coordinates
-// wrapped, mirrored or clamped as the DS does them (SoftRenderer::TextureLookup's alpha)
+// Whether the texel at [s], [t] of the texture has alpha above 0, wrapped as the DS does.
 static bool SunTexelShows(const GPU& gpu, u32 texparam, s32 s, s32 t)
 {
     const s32 width = 8 << ((texparam >> 20) & 0x7), height = 8 << ((texparam >> 23) & 0x7);
@@ -2196,16 +2100,13 @@ static bool SunTexelShows(const GPU& gpu, u32 texparam, s32 s, s32 t)
     }
 }
 
-// how far up from its bottom edge (vertex [a] to the next) [poly]'s lowest row of texels that show is, in its plane, from its
-// vertices' places there: [along] the edge and [height] up from it. 0 when the texture doesn't decide that (none, a decal, a
-// texture stretched past the rows scanned, or one where nothing shows)
+// How far up from its bottom edge the polygon's lowest visible texel row is; 0 when the texture does not decide.
 static double SunFeetHeight(const GPU& gpu, const Polygon* poly, const double* along, const double* height, int a, int n)
 {
     const u32 texparam = poly->TexParam;
     if (!(gpu.GPU3D.RenderDispCnt & 1) || ((texparam >> 26) & 0x7) == 0 || ((poly->Attr >> 4) & 0x3) == 1)
         return 0.0;
-    // the texture coordinates (1/16 texel) as an affine function of a place in the plane: tex[a] + along * u + height * v, from the
-    // edge's two vertices and the highest one
+    // The texture coordinates as an affine function of a place in the plane.
     const int b = (a + 1) % n;
     int c = a;
     for (int i = 0; i < n; i++)
@@ -2222,8 +2123,7 @@ static double SunFeetHeight(const GPU& gpu, const Polygon* poly, const double* a
     const double rowHeight = 16.0 / std::hypot(vs, vt), texelWidth = 16.0 / std::hypot(us, ut);
     if (!std::isfinite(rowHeight) || !std::isfinite(texelWidth) || height[c] / rowHeight > 256.0)
         return 0.0;
-    // a polygon the DS clipped (at the screen's side, say) shows only part of its sprite, maybe not the feet, so its rows are looked
-    // at across the whole texture instead
+    // A DS-clipped polygon may hide the feet, so its rows are checked across the whole texture.
     bool clipped = false;
     for (int i = 0; i < n; i++)
         clipped = clipped || poly->Vertices[i]->Clipped;
@@ -2280,10 +2180,7 @@ static double SunFeetHeight(const GPU& gpu, const Polygon* poly, const double* a
     return 0.0;
 }
 
-// [poly]'s sun shadow in [out], clipped to the target, and its vertex count (under 3 for none): its vertices back in view space
-// through [inverse], its own projection's, stood upright on its feet (its bottom edge, the lowest on screen, or its texture's lowest
-// row that shows above it) by turning it about them until it holds the world's up, flattened along the sun onto the ground through
-// them, and projected with the scene's camera
+// A polygon's sun shadow: stood upright on its feet, flattened along the sun, projected with the scene camera.
 int GLRenderer::SunShadowPolygon(const SunFrame& frame, const GPU& gpu, const Polygon* poly, const std::array<double, 16>& inverse,
                                  SunClipVertex* out)
 {
@@ -2315,8 +2212,7 @@ int GLRenderer::SunShadowPolygon(const SunFrame& frame, const GPU& gpu, const Po
     if (!(edgeLength > 1e-6))
         return 0;
     edge = edge * (1.0 / edgeLength);
-    // the polygon's own up: square to the edge in its plane, towards the vertex farthest from it, and each vertex's place in its
-    // plane, along the edge from the base and up from the edge
+    // The polygon's own up and each vertex's place along the base edge and up from it.
     SunPoint across = {0.0, 0.0, 0.0};
     double farthest = 0.0;
     for (int i = 0; i < n; i++)
@@ -2366,8 +2262,7 @@ int GLRenderer::SunShadowPolygon(const SunFrame& frame, const GPU& gpu, const Po
     return ClipSunShadow(frame, shadow, n, out);
 }
 
-// the vertices of a polygon's clipped sun shadow into [vptr], as SetupVertex packs a vertex, with the polygon's texture and
-// VtxAttr_SunShadow, which makes the render shaders write attr A 0.5 (kRenderFS's DepthTag)
+// Pack a clipped sun shadow's vertices with VtxAttr_SunShadow, which makes attr A 0.5.
 u32* GLRenderer::SetupSunVertices(const SunFrame& frame, const RendererPolygon* rp, const SunClipVertex* shadow, int n, u32* vptr) const
 {
     const Polygon* poly = rp->PolyData;
@@ -2453,10 +2348,7 @@ void GLRenderer::BuildSunShadows(const GPU& gpu, int npolys)
     NumIndices = iidx;
 }
 
-// BuildSunShadows' shadows, after the scene and before the depth resolve: into attr A only, with the program and pass their polygon
-// writes depth with (not the edge-marking builds, as attr G isn't written), tested against the scene a little nearer
-// (SunShadowDepthBias), and blended to the larger of attr A's values, so an other-camera tag stays. it leaves the state
-// RenderSceneChunk's final passes leave, with the depth test on as the frame has it
+// Draw sun shadows into attr A only, after the scene and before the depth resolve, keeping other-camera tags.
 void GLRenderer::DrawSunShadows()
 {
     glBindVertexArray(VertexArrayID);
@@ -2511,10 +2403,7 @@ void GLRenderer::DrawSunShadows()
     glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
 }
 
-// GPU::GLSeams bit 1: the polygons that get a skirt (BuildSkirt), the ones the opaque pass fills as
-// solid area: not translucent (alpha below 31 or a translucent texture format), not wireframe
-// (alpha 0), not shadows or shadow masks, not depth-equal (decals sit on a surface already drawn),
-// and with an area
+// GLSeams bit 1: polygons that get a skirt are solid opaque ones: not translucent, wireframe, shadow or depth-equal.
 bool GLRenderer::GrowsSeams(const Polygon* poly)
 {
     u32 alpha = (poly->Attr >> 16) & 0x1F;
@@ -2528,25 +2417,6 @@ static inline s32 RoundToInt(double v)
     return v >= 0 ? (s32)(v + 0.5) : -(s32)(0.5 - v);
 }
 
-// GPU::GLSeams bit 1 (docs/plan-gl-floor-seams.md): a skirt around the polygon whose rim BuildPolygons
-// just wrote (VertexBuffer[rim] on, poly->NumVertices vertices in the polygon's order), a target pixel
-// wide, half a DS pixel at 1x. the DS fills a span from the left edge's pixel to the right edge's
-// inclusive, so a pixel an edge passes through belongs to the polygons on both sides of it, and where
-// a T-junction's vertex is rounded a little off its neighbor's edge the crack is covered; GL only
-// fills pixels whose center is inside, and leaves it open.
-// each edge moves out along its normal and a corner goes where its two moved edges meet, capped at
-// twice the distance for sharp corners (and left where it is for a spike that turns back on itself).
-// the outer corner's depth, W, color and texcoords come from the plane of the corner's triangle with
-// its two neighbors, perspective-correct as GL interpolates them (over 1/W, the Z-buffer's depth
-// linear). colors stay within the polygon's own range, and texcoords a 16th of a texel inside it, so
-// the skirt repeats the polygon's edge texels and never shows one the polygon doesn't (a sprite
-// sheet's neighbor, a repeating texture's other side, which the DS never draws there); depth and W
-// within their range widened by its own span.
-// the skirt is new vertices (the outer corners, with the rim vertex's edge info) and two triangles an
-// edge between rim and outer corners, in SkirtIndexBuffer. RenderSceneChunk draws the skirts after the
-// opaque polygons and only over the clear plane (by stencil), so they fill the cracks and the edges'
-// pixels against the background: the polygons stay as they were, and where two of them overlap on a
-// surface nothing fights over the overlap
 void GLRenderer::BuildSkirt(RendererPolygon* rp, u32 rim, u32& vidx, u32& sidx)
 {
     const Polygon* poly = rp->PolyData;
@@ -2595,8 +2465,7 @@ void GLRenderer::BuildSkirt(RendererPolygon* rp, u32 rim, u32& vidx, u32& sidx)
         }
     }
 
-    // what's extrapolated: 1/W, then color, texcoords and depth, over W where GL interpolates them
-    // perspective-correct (all but the Z-buffer's depth)
+    // what's extrapolated: 1/W, color, texcoords and depth over W, where GL interpolates perspective-correct (all but Z depth)
     const bool wbuf = poly->WBuffer;
     enum { Q, R, G, B, S, T, Z, NumAttr };
     double attr[10][NumAttr];
@@ -2664,12 +2533,6 @@ void GLRenderer::BuildSkirt(RendererPolygon* rp, u32 rim, u32& vidx, u32& sidx)
     hi[Q] = std::min(hi[Q], 65535.0);
     lo[Z] = std::max(lo[Z], 0.0);
     hi[Z] = std::min(hi[Z], (double)0xFFFFFF);
-    // texcoords stay a 16th of a texel inside the polygon's own range on every axis. the range's
-    // ends are texel boundaries (a sprite's 0..80), and the texel just past one isn't the polygon's:
-    // on an axis that clamps it's the next row of a sprite sheet (Gen 4 battle sprites are cut from a
-    // 256x256 one, and their skirts drew a line of the sprite next to it), on one that repeats the
-    // texture's other side. the skirt's fragments lie between the rim's value and this one, so the
-    // lookup truncates them to a texel the polygon has
     for (int a : {(int)S, (int)T})
     {
         if (hi[a] - lo[a] >= 2)
@@ -2811,14 +2674,7 @@ void GLRenderer::BuildSkirt(RendererPolygon* rp, u32 rim, u32& vidx, u32& sidx)
     }
 }
 
-// GPU::GLEdgeMark 1 (E1): the outline of the polygon whose vertices BuildPolygons just wrote
-// (VertexBuffer[vidxFirst] up to vidxEnd), for kRenderFS's EdgeFlag. the rim's edges only, in the
-// target pixels the vertices were placed at, so a fan's inner diagonals and BetterPolygons' centre
-// vertex don't count. a fragment is flagged when one of its four neighbors one DS pixel away (the
-// edge pass's offset, ScaleFactor target pixels) is outside an edge's half plane, which for a
-// convex polygon is outside the polygon: the hi-res form of the software renderer's flags on the
-// span ends and the top and bottom rows. only polygons the opaque draws use; lines and polygons
-// without area flag all their fragments (count 0), and so does every polygon with GPU::GLEdgeMark 2
+// Edge flags: a fragment is flagged when a neighbor one DS pixel away is outside an edge half plane, like software.
 void GLRenderer::BuildEdges(const RendererPolygon* rp, u32 vidxFirst, u32 vidxEnd)
 {
     const Polygon* poly = rp->PolyData;
@@ -2826,8 +2682,7 @@ void GLRenderer::BuildEdges(const RendererPolygon* rp, u32 vidxFirst, u32 vidxEn
 
     bool opaqueDraw = !poly->IsShadowMask
         && (!poly->Translucent || (poly->Attr & 0x001F0000) == 0x001F0000);
-    // GPU::GLEdgeFast bit 0: where the edge pass can find flags, around the vertices of what's
-    // drawn opaque (one pixel more, for lines)
+    // GLEdgeFast bit 0: where the edge pass can find flags, around the vertices of opaque draws.
     if (opaqueDraw && (EdgeFast & 1))
     {
         // (vertex positions are in 1/(1 << PosFrac) target pixels, GPU::GLSeams)
@@ -2869,8 +2724,7 @@ void GLRenderer::BuildEdges(const RendererPolygon* rp, u32 vidxFirst, u32 vidxEn
         {
             double sign = area > 0 ? 1.0 : -1.0;
             u32 first = NumEdges;
-            // GPU::GLEdgeFast bit 1: polygons with up to 4 edges keep them out of EdgeTex, and each
-            // of their vertices carries them (EdgeLineBuffer). the same floats as EdgeTex would get
+            // GLEdgeFast bit 1: polygons with up to 4 edges carry them per vertex (EdgeLineBuffer), not in EdgeTex.
             bool lines = EdgeSet == EdgeLineShader;
             float line[12] {};
             u32 numLines = 0;
@@ -2947,8 +2801,7 @@ int GLRenderer::RenderPolygonBatch(int i) const
     return numpolys;
 }
 
-// GPU::GLSeams bit 1: the skirts of the polygons RenderPolygonBatch would draw together, which lie
-// one after the other in the index buffer the same way (BuildPolygons)
+// GLSeams bit 1: skirts of polygons RenderPolygonBatch draws together, in the same index order.
 int GLRenderer::RenderSkirtBatch(int i) const
 {
     const RendererPolygon* rp = &PolygonList[i];
@@ -2981,10 +2834,7 @@ static void GetPolygonLines(const Polygon* polygon, int& ytop, int& ybottom)
 
 void GLRenderer::ClearShadowMaskLines(const Polygon* polygon, const bool* lastWasMask) const
 {
-    // clear the stencil buffer (with the caller's stencil mask) on the polygon's lines where
-    // the last polygon wasn't a mask. DS line y is GL row y here, the target isn't flipped.
-    // scissor is off for the whole 3D frame (RenderFrame turns it off), so it's just turned
-    // back off after, without querying it (glGet can stall threaded drivers)
+    // Clear stencil on the polygon's lines unless the last polygon was a mask; glGet is avoided as it can stall threaded drivers.
     int ytop, ybottom;
     GetPolygonLines(polygon, ytop, ybottom);
 
@@ -3016,8 +2866,7 @@ void GLRenderer::ClearShadowMaskLines(const Polygon* polygon, const bool* lastWa
 
 void GLRenderer::SetDepthBias(float bias)
 {
-    // for the program in use (UseRenderShader). the opaque, translucent and shadow mask passes
-    // share it, so every draw sets its bias instead of relying on a resting value of 0
+    // The passes share the bias, so every draw sets it instead of relying on a resting 0.
     if (DepthBias[CurShaderID] == bias) return;
     glUniform1f(DepthBiasLoc[CurShaderID], bias);
     DepthBias[CurShaderID] = bias;
@@ -3025,10 +2874,7 @@ void GLRenderer::SetDepthBias(float bias)
 
 void GLRenderer::SetPolygonDepthBias(u32 polyattr)
 {
-    // depth-equal polygons (attr bit 14) are drawn with GL_LEQUAL, but the DS test passes within a
-    // margin (+-0x200 Z-buffering, +-0xFF W-buffering), so move them forward by it. that covers
-    // the far side, the near side stays open. depth writes store the moved depth, slightly nearer
-    // than the DS would. set right before every draw, for the shader in use
+    // Depth-equal polygons use GL_LEQUAL moved forward by the DS test margin (+-0x200 Z, +-0xFF W); depth writes are slightly nearer.
     float bias = 0.0f;
     if (EqualDepthMargin && (polyattr & (1<<14)))
         bias = ((CurShaderID % FullShader) & 1) ? -255.0f : -512.0f; // bit 0 of the index is W-buffering, twins too
@@ -3036,9 +2882,7 @@ void GLRenderer::SetPolygonDepthBias(u32 polyattr)
     SetDepthBias(bias);
 }
 
-// GPU::GLTransSkip bit 1: the AlphaClass_* of each byte of an A3I5 ([0]) or A5I3 ([1]) texel, with
-// the alpha the shader gets from it (TextureFetch_A3I5, TextureFetch_A5I3): 31 passes the opaque
-// draw's discard, 1-30 the translucent draw's, 0 neither
+// GLTransSkip bit 1: AlphaClass_* of each A3I5 or A5I3 texel byte; 31 passes the opaque discard, 1-30 the translucent draw, 0 neither.
 struct TexelAlphaTables
 {
     u8 Class[2][256];
@@ -3061,11 +2905,7 @@ struct TexelAlphaTables
 };
 static const TexelAlphaTables kTexelAlpha;
 
-// the classes of a need-opaque polygon's texture: every texel of its width x height, which is every
-// texel any wrap or flip mode can reach (TexcoordWrap keeps s and t inside), at the address the shader
-// reads it from (TexParam's low 16 bits x 8 plus the texel index, one byte a texel) in the same copy
-// TexMem is uploaded from. a texture reaching past TexMem's 512 KB has texelFetch read out of range,
-// which GL leaves undefined, so it gets both classes. once a frame per texture (TexAlphaKey)
+// Classes of a need-opaque polygon's texture, once a frame per texture; out-of-range reads get both classes.
 u8 GLRenderer::TextureAlphaClass(const u8* vram, u32 texparam)
 {
     u32 key = texparam & 0x1FF0FFFF; // address, size, format: wrap, flip and color 0 don't change it
@@ -3116,13 +2956,7 @@ u8 GLRenderer::TextureAlphaClass(const u8* vram, u32 texparam)
     return value;
 }
 
-// GPU::GLTransSkip bit 1, before the passes: TransAlphaClass for every polygon. a need-opaque polygon
-// (translucent, polygon alpha 31, so an A3I5 or A5I3 texture) goes by FinalColor in the shader: with
-// texturing off (DISP3DCNT bit 0) or decal (mode 1, and shadow, mode 3, which takes the decal path)
-// the fragment's alpha is the vertex color's, 31, so only the opaque draw passes. modulate and
-// toon/highlight (modes 0 and 2) multiply it by the texel's, so the texture's classes decide. the
-// texture is read with texelFetch, nothing filters or interpolates texel alpha (TextureLookup_Linear
-// isn't used), and there's no alpha test in these shaders
+// GLTransSkip bit 1: TransAlphaClass per polygon, deciding which draw passes by FinalColor and the texture's classes.
 void GLRenderer::ClassifyTransAlpha(const GPU& gpu)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -3180,14 +3014,7 @@ void GLRenderer::ClassifyTransAlpha(const GPU& gpu)
 #endif
 }
 
-// GPU::GLNoDiscard bit 1 (R1 step 2): whether the opaque shader can return any texel of this
-// texture with alpha under 31 (so its `discard` can fire), going by the texture fetches in
-// kRenderFSCommon, for a modulate / toon / highlight polygon with alpha 31, whose fragment alpha
-// is then the texel's (FinalColor). every texel of the width x height, as TextureAlphaClass reads
-// them for T1 (TexcoordWrap keeps s and t inside), from the same copy TexMem is uploaded from.
-// fills in the key's chunks for InvalidateOpaqueTex: all of them, even when it stops at the first
-// transparent texel, so a texture that turns opaque later gets scanned again. only asked for
-// NoDiscard_Scan formats (I2/I4/I8 with color 0 transparent, 4x4, direct)
+// GLNoDiscard bit 1: whether the opaque shader can return a texel under alpha 31; scans every texel.
 u8 GLRenderer::ScanOpaqueTexture(const u8* vram, u32 texparam, OpaqueTexEntry& entry)
 {
     u32 format = (texparam >> 26) & 0x7;
@@ -3209,9 +3036,7 @@ u8 GLRenderer::ScanOpaqueTexture(const u8* vram, u32 texparam, OpaqueTexEntry& e
     default: return TexScan_OutOfRange;
     }
 
-    // past TexMem's 512 KB the shader's texelFetch reads out of range, which GL leaves undefined.
-    // a 4x4 texture spanning two 128 KB slots would take its palette words from two places (the
-    // hardware only has slots 0 and 2 anyway); neither qualifies, which depends on nothing in VRAM
+    // Textures past TexMem's 512 KB read out of range, and a 4x4 texture across two slots takes palette words from two places.
     if (addr + bytes > vramSize)
         return TexScan_OutOfRange;
     if (format == 5 && (addr >> 17) != ((addr + bytes - 1) >> 17))
@@ -3260,11 +3085,6 @@ u8 GLRenderer::ScanOpaqueTexture(const u8* vram, u32 texparam, OpaqueTexEntry& e
         return found ? TexScan_Direct0 : TexScan_Opaque;
     }
 
-    // TextureFetch_Compressed: a block's 4 bytes hold 2-bit indices, and index 3 is transparent
-    // (vec4(0)) when the block's palette word (slot 1, 0x20000 + half the block's offset in its
-    // slot, +0x10000 from 0x40000 on) has mode 0 or 1 (bits 14-15). inside one 128 KB slot that
-    // address grows with the block's, so the index data read is the first block's word to the
-    // last one's
     auto slot1Of = [](u32 a)
     {
         u32 s = 0x20000 + ((a & 0x1FFFC) >> 1);
@@ -3288,9 +3108,7 @@ u8 GLRenderer::ScanOpaqueTexture(const u8* vram, u32 texparam, OpaqueTexEntry& e
     return found ? TexScan_Comp0 : TexScan_Opaque;
 }
 
-// GPU::GLNoDiscard bit 1: ScanOpaqueTexture's class, from the cache when this texture was scanned
-// and nothing it read has changed since. vram is gpu.VRAMFlat_Texture after this frame's
-// MakeVRAMFlat_TextureCoherent and InvalidateOpaqueTex
+// GLNoDiscard bit 1: the cached ScanOpaqueTexture class, used while nothing it read has changed.
 u8 GLRenderer::OpaqueTexClass(const u8* vram, u32 texparam)
 {
     u32 key = texparam & 0x1FF0FFFF;
@@ -3324,11 +3142,7 @@ void GLRenderer::ClearOpaqueTex()
     NumOpaqueTex = 0;
 }
 
-// GPU::GLNoDiscard bit 1: drops the cached scans that read a chunk this frame's texture upload
-// changed (RenderFrame's textureDirty, the 512 byte chunks VRAMFlat_Texture and TexMem were just
-// brought up to date in; all of them after Reset or a renderer switch, TexMemDirtyAll), and
-// rebuilds the index from the ones left. dirty is textureDirty as a count of the changed chunks
-// below each one (TexDirtyPrefix), built once a frame for this and the texel heap (GPU::GLTexCache)
+// GLNoDiscard bit 1: drop cached scans that read a chunk changed by this frame's texture upload.
 static_assert(VRAMDirtyGranularity == 512, "TexDirtyPrefix counts 512 byte chunks");
 void GLRenderer::InvalidateOpaqueTex(const TexDirtyPrefix& dirty)
 {
@@ -3357,10 +3171,7 @@ void GLRenderer::InvalidateOpaqueTex(const TexDirtyPrefix& dirty)
     }
 }
 
-// GPU::GLNoDiscard bit 1, after the frame's PolygonList is set up (and before anything reads the
-// render keys): the opaque polygons whose texture decides (NoDiscard_Scan) get the no-discard key
-// bit when the scan finds no texel under alpha 31. same frames as step 1 (NoDiscard: Z-buffer, the
-// program built)
+// GLNoDiscard bit 1: texture-decided opaque polygons get the no-discard key bit when the scan finds no texel under 31.
 void GLRenderer::MarkScannedNoDiscard(const GPU& gpu, bool texturing)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -3383,9 +3194,7 @@ void GLRenderer::MarkScannedNoDiscard(const GPU& gpu, bool texturing)
 
 namespace
 {
-// GPU::GLTexCache: the heap's decodes go into TexHeap, which RenderFrame bound on unit 2. the unit
-// that was active before the first upload is made active again at the end (Restore), so later binds
-// that don't pick a unit don't land on unit 2
+// Heap decodes go into TexHeap on unit 2; restore the active unit so later binds do not land there.
 struct TexHeapUploader : GLTexHeap::UploadSink
 {
     bool Active = false;
@@ -3409,8 +3218,7 @@ struct TexHeapUploader : GLTexHeap::UploadSink
         Select(GL_TEXTURE2);
         glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, data);
     }
-    // GPU::GLTexCache 128: the color plane, which RenderFrame bound on unit 4, uploaded as
-    // TexPalLinear is
+    // GLTexCache 128: the color plane, bound on unit 4, uploaded like TexPalLinear.
     void UploadColor(u32 x, u32 y, u32 w, u32 h, const u16* data) override
     {
         Select(GL_TEXTURE4);
@@ -3426,12 +3234,7 @@ struct TexHeapUploader : GLTexHeap::UploadSink
 };
 }
 
-// GPU::GLTexCache (T2 step 1, docs/plan-t2-texcache.md), after the frame's PolygonList is set up and
-// before BuildPolygons writes the vertices: every textured polygon (texturing on, a format, not a
-// shadow mask, which never samples) whose texture the heap holds, or can decode within the frame's
-// budget, reads it from there (TexWord = 0x40000000 | its offset). the rest keep TexParam's VRAM
-// offset and the old path, which is always exact. render keys and batches don't change. vram is
-// VRAMFlat_Texture, which TexMem was just brought up to date from
+// GLTexCache: textured polygons the heap holds or can decode in the frame budget read it (TexWord = 0x40000000 | offset).
 bool GLRenderer::AssignTexCache(const GPU& gpu, bool texturing)
 {
     bool anyFull = false;
@@ -3448,8 +3251,7 @@ bool GLRenderer::AssignTexCache(const GPU& gpu, bool texturing)
     {
         const u8* vram = gpu.VRAMFlat_Texture;
         TexHeapUploader uploader;
-        // polygons in a row often share a texture: the last answer is reused for the same TexParam
-        // and palette (the heap's state can't change in between, nothing else runs)
+        // Polygons in a row often share a texture, so the last answer is reused for the same TexParam and palette.
         u32 lastParam = 0, lastPal = 0, lastOffset = 0;
         int lastResult = -1;
         GLTexHeap::Plane lastPlane = GLTexHeap::PlaneNone;
@@ -3483,9 +3285,7 @@ bool GLRenderer::AssignTexCache(const GPU& gpu, bool texturing)
             if (result < GLTexHeap::NumServed)
             {
                 rp.TexWord = 0x40000000 | offset;
-                // step 4a (128): the color plane's bits (TextureLookup_Cached): 22 has one, 23 takes
-                // the alpha from the record (A3I5, A5I3). step 4b: only while the plane matches this
-                // frame's palette (PlaneOk); otherwise the records, which read TexPalLinear
+                // Step 4a (128): the color plane's bits 22 (has one) and 23 (alpha from the record); 4b only while PlaneOk.
                 if (colorPlane && plane == GLTexHeap::PlaneOk)
                 {
                     color = true;
@@ -3493,9 +3293,7 @@ bool GLRenderer::AssignTexCache(const GPU& gpu, bool texturing)
                 }
                 else if (TexColorOnly)
                 {
-                    // 256: the cache-only programs have no record path, so a served texture without a
-                    // current color plane (4x4, direct, palette-volatile, a re-resolve over the budget)
-                    // draws with the twins, whose heap lookup has it
+                    // 256: cache-only programs have no record path, so a served texture without a color plane uses the twins.
                     colorFull = true;
                     rp.RenderKey |= RenderKey_TexFull;
                     anyFull = true;
@@ -3565,9 +3363,7 @@ bool GLRenderer::AssignTexCache(const GPU& gpu, bool texturing)
         st->Sec.AssignNs += ns;
         st->Sec.AssignPeakNs = std::max(st->Sec.AssignPeakNs, ns);
 
-        // step 2's batches: the opaque pass's polygons and the translucent ones, each in list order as
-        // the passes walk them, with and without RenderKey_TexFull, and the program switches between
-        // the two forms it adds (each pass starts on the cache-only one)
+        // Step 2's batches: opaque and translucent polygons in list order, with and without RenderKey_TexFull.
         for (int translucent = 0; translucent < 2; translucent++)
         {
             bool cur = false;
@@ -3607,10 +3403,7 @@ bool GLRenderer::AssignTexCache(const GPU& gpu, bool texturing)
 }
 
 #ifdef MELONADE_DEBUG_TOOLS
-// GPU::SceneStats, GLOPAQUE (R1 count): the class of a modulate / toon / highlight polygon's texture
-// at alpha 31, by the same scan (and cache) GPU::GLNoDiscard bit 1 decides with, so texop is what
-// that bit can draw without discard. A3I5 / A5I3 polygons are translucent and go by T1's classes
-// instead, so they aren't asked here
+// SceneStats GLOPAQUE: the class of a modulate/toon/highlight texture at alpha 31, by the same scan as bit 1.
 u8 GLRenderer::OpaqueTextureClass(const u8* vram, u32 texparam)
 {
     u32 format = (texparam >> 26) & 0x7;
@@ -3629,11 +3422,7 @@ u8 GLRenderer::OpaqueTextureClass(const u8* vram, u32 texparam)
     }
 }
 
-// GPU::SceneStats, GLOPAQUE (R1 count, see GLOpaqueStats): after ClassifyTransAlpha, which it reads
-// for need-opaque polygons. goes by FinalColor and kRenderFS's opaque branch: the only discard is
-// col.a < 30.5/31, there's no alpha test in these shaders, and col.a is the vertex alpha (the
-// polygon's) times the texel's for modulate / toon / highlight, the vertex alpha alone for decal and
-// shadow (mode 1 and 3) and with texturing off or no texture. counts only, draws nothing
+// SceneStats GLOPAQUE: after ClassifyTransAlpha, by FinalColor and the opaque discard; counts only.
 void GLRenderer::CountOpaqueR1(const GPU& gpu)
 {
     GLOpaqueStats& st = *OpaqueStats;
@@ -3695,8 +3484,7 @@ void GLRenderer::CountOpaqueR1(const GPU& gpu)
         }
     }
 
-    // GPU::GLNoDiscard's batches: RenderSceneChunk's opaque loop over the same list, with and without
-    // the key bit, and the program switches it makes (it starts on the normal program)
+    // GLNoDiscard's batches: the opaque loop over the same list with and without the key bit.
     if (!wbuffer)
     {
         bool cur = false;
@@ -3800,9 +3588,7 @@ void GLRenderer::LogShadowPolygon(char type, int i, int query)
 
 void GLRenderer::FlushShadowLog()
 {
-    // one line per frame, masks (M) and shadows (S) in pass 3 order. a=polygon attr (bit 14 depth
-    // equal, bit 11 depth write), W/Z buffer, F/B facing, z=depth range (W when W-buffering),
-    // px=whether the shadow drew any pixels
+    // One line per frame: masks (M) and shadows (S) in pass 3 order, with attr, buffer type, facing, depth range, pixels.
     char line[3072];
     int len = snprintf(line, sizeof(line), "SHADOWLOG f=%u", ShadowLogFrame);
 
@@ -3835,9 +3621,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
     if (h != 192) glScissor(0, y*ScaleFactor, ScreenW, h*ScaleFactor);
 
     GLboolean fogenable = (gpu3d.RenderDispCnt & (1<<7)) ? GL_TRUE : GL_FALSE;
-    // attr A, the other-camera tag (TagCamera), follows the depth: written by every draw that writes depth, while the frontend
-    // wants the depth. opaque draws have blending off, and the translucent ones get no blending on the attr target (below), so
-    // what's written is the polygon's own tag
+    // Attr A, the other-camera tag, is written by every depth-writing draw while the frontend wants depth.
     const GLboolean tagmask = DepthWanted ? GL_TRUE : GL_FALSE;
     auto transtagmask = [tagmask](u32 polyattr) { return (polyattr & (1<<11)) ? tagmask : GL_FALSE; };
 
@@ -3866,8 +3650,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
         if (rp->PolyData->IsShadowMask) { i++; continue; }
         if (rp->PolyData->Translucent) { i++; continue; }
 
-        // GPU::GLNoDiscard: the batch's program (RenderKey_NoDiscard is part of the batch key). the
-        // same program otherwise, so this only changes anything with the switch on
+        // GLNoDiscard: the batch's program; RenderKey_NoDiscard is part of the batch key.
         UseRenderShader(wbuffer, RenderMode_Opaque, false, (rp->RenderKey & RenderKey_NoDiscard) != 0, PolyFull(rp));
 
         if (rp->PolyData->Attr & (1<<14))
@@ -3886,11 +3669,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
         i += RenderPolygonBatch(i);
     }
 
-    // GPU::GLSeams bit 1: the opaque polygons' skirts (BuildSkirt), once every opaque polygon is in,
-    // and only over the clear plane: its stencil is 0xFF (0xBF with FetchClear0), where an opaque draw
-    // left its polygon ID, below 0x40. so they fill the cracks and the edges' pixels against the
-    // background, and nothing a polygon drew changes. the test is polyid's bit 7 (0) below the
-    // pixel's, and a skirt pixel then takes the polygon ID like its polygon's pixels
+    // GLSeams bit 1: draw skirts after all opaque polygons, only over the clear plane by stencil (0xFF, or 0xBF with FetchClear0).
     if (PosGrow)
     {
         for (int i = 0; i < NumFinalPolys; )
@@ -3919,9 +3698,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
         }
     }
 
-    // edge flags (GPU::GLEdgeMark 1): the opaque draws above (and the need-opaque ones below) set
-    // attr G with UseRenderShader's edge-marking programs, the translucent ones mask it off
-    // (translucent pixels keep the flag and ID of the opaque pixel under them, like software)
+    // GLEdgeMark 1: opaque draws set attr G; translucent ones mask it off, keeping the opaque pixel's flag and ID like software.
 
     glEnable(GL_BLEND);
     glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
@@ -3930,17 +3707,13 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
     else
         glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ONE);
-    // the attr target takes its source as it is. that's what the blend above gave it while every attr output had alpha 1, and
-    // with alpha the tag (kRenderFS) it keeps the fog bit right where the tag is 0, and makes A the tag rather than its max
-    // with the one under it
+    // The attr target takes its source as is, so the tag keeps the fog bit where the tag is 0.
     glBlendEquationSeparatei(1, GL_FUNC_ADD, GL_FUNC_ADD);
     glBlendFuncSeparatei(1, GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
 
     glLineWidth(1.0);
 
-    // GPU::GLTransSkip bit 1: which of a need-opaque polygon's two draws can pass a fragment (see
-    // ClassifyTransAlpha). a draw that would discard all of them changes nothing, and every draw after
-    // it sets all the state it uses. shadows keep their translucent draws, which do the stencil work
+    // GLTransSkip bit 1: skip a need-opaque draw that would discard every fragment; shadows keep their stencil draws.
     bool alphaClasses = (GLTransSkip & 2) != 0;
     // redrawn: bit 0 already leaves the opaque draw out
     auto needsDraws = [&](int i, bool needopaque, bool redrawn, bool& drawopaque, bool& drawtrans)
@@ -3966,19 +3739,6 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
     {
         bool clear0 = (gpu3d.RenderClearAttr1 & 0x001F0000) == 0;
 
-        // GPU::GLTransSkip bit 2 (FetchClear0, set in RenderFrame, which also cleared the stencil to
-        // 0xBF for it): no pass 2. pass 3 draws what it did, in polygon order:
-        // * non-shadow translucent draws use the framebuffer fetch program with blending off, which
-        //   writes the source as it is where the destination alpha is 0 (the clear plane, so per
-        //   pixel with a clear bitmap) and blends like the fixed-function state elsewhere. the
-        //   attr target only gets the fog bit, 0 blended or not
-        // * pass 3's stencil test (NOTEQUAL 0x40|id over 0x7F) already keeps a polygon from drawing
-        //   twice where it drew, and a later one with the same ID from drawing over it, as pass 2's
-        //   marks did. the clear plane's 0xBF keeps 0x7F from looking like translucent ID 63
-        // * a need-opaque polygon's opaque part is drawn by pass 3, so bit 0 doesn't apply
-        // * shadows keep their pass 3 draws with fixed-function blending. pass 2 drew the ones
-        //   with the clear plane's ID over shadowed clear pixels blended as well, and pass 3 then
-        //   drew them there again
         bool pass2 = clear0 && !FetchClear0;
 #ifdef MELONADE_DEBUG_TOOLS
         if (TransStats && clear0)
@@ -3990,8 +3750,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 
         // pass 2: if needed, render translucent pixels that are against background pixels
         // when background alpha is zero, those need to be rendered with blending disabled
-        // (with a clear bitmap this still tests the clear attribute's alpha, not the bitmap's
-        // per-pixel alpha; upstream's GL renderer has the same gap)
+        // With a clear bitmap this still tests the clear attribute's alpha, not the bitmap's; upstream's GL renderer has the same gap.
 
         if (pass2)
         {
@@ -4056,9 +3815,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
                     }
                     else if (needopaque)
                     {
-                        // the one piece of the left-out draw's state that's used after it: this
-                        // pass's translucent draws (not shadows) keep the blend state they find, which
-                        // a shadow before them can have turned on
+                        // Translucent draws of this pass keep the blend state they find, which a shadow before them can turn on.
                         glDisable(GL_BLEND);
                     }
 
@@ -4120,10 +3877,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
         GL_TIMER(Trans);
         FRAG_PASS(Trans);
 
-        // with ShadowMaskLineClear, the shadow bits are cleared per line like the software renderer:
-        // a mask clears its lines unless the last polygon on that line (in list order, drawn in this
-        // pass or not) was a mask too. clearing the whole screen for every mask wipes the mask of an
-        // earlier shadow whenever another polygon sorts between the two
+        // ShadowMaskLineClear: clear shadow bits per line like software, unless the last polygon on the line was a mask.
         bool lastWasMask[192] {};
         int nextLinePoly = 0;
         bool maskCleared = false;
@@ -4157,8 +3911,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
             if (rp->PolyData->IsShadowMask)
             {
                 // clear shadow bits in stencil buffer
-                // the first mask clears the whole screen, which also drops the bits left by the
-                // clear plane and pass 2
+                // The first mask clears the whole screen, which also drops the bits left by the clear plane and pass 2.
 
                 glStencilMask(0x80);
                 if (!ShadowMaskLineClear || !maskCleared)
@@ -4184,9 +3937,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
                 // one at a time, so each mask's clear comes right before it
                 if (ShadowMaskDepthTest && (rp->PolyData->Attr & (1<<14)))
                 {
-                    // depth-equal mask: the DS test passes within a margin (+-0x200 Z-buffering,
-                    // +-0xFF W-buffering) and the mask marks where it fails, so mark where the
-                    // polygon is more than that in front, then more than that behind
+                    // Depth-equal mask: the DS test passes within a margin, so mark more than that in front, then more than that behind.
                     float margin = wbuffer ? 255.0f : 512.0f;
 
                     glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
@@ -4221,15 +3972,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
                 else
                     glDepthFunc(GL_LESS);
 
-                // GPU::GLTransSkip bit 0: pass 2 drew this opaque part already, with the same
-                // program, vertices and bias (0 without bit 14), so a fragment that survives the
-                // discard now did then, and stored its depth or failed against a nearer one. every
-                // depth write since was under GL_LESS or GL_LEQUAL (a depth-equal one moved nearer,
-                // never farther), and masks, the stencil clears and the shadows' stencil draws write
-                // no depth, so the depth there is still at most this fragment's. GL_LESS fails, and
-                // with the stencil test ALWAYS and KEEP on a depth fail, the draw writes nothing.
-                // a depth-equal polygon's GL_LEQUAL can pass again, so it's still drawn. without
-                // pass 2 (bit 2) this is the only opaque draw
+                // GLTransSkip bit 0: pass 2 drew this opaque part, so GL_LESS fails and nothing is written; depth-equal still draws.
                 bool redrawn = needopaque && pass2 && (GLTransSkip & 1) && !(polyattr & (1<<14));
                 if (redrawn)
                     TRANS_SKIPPED(Skip0);
@@ -4268,12 +4011,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 
                 if (rp->PolyData->IsShadow)
                 {
-                    // depth-equal shadow: GL_LEQUAL also misses the part of the margin behind the
-                    // pixel, so test the polygon moved that far forward. the near side of the
-                    // margin can't be done in one draw, but GL_LEQUAL passed it already.
-                    // with only maskdepth, not with depth write (bit 11): the moved depth would be
-                    // stored, and a fixup draw can't tell this shadow's pixels from earlier ones with
-                    // the same ID. equaldepth accepts that, like for every other depth-equal polygon
+                    // Depth-equal shadow: test the polygon moved forward by the margin, only with maskdepth.
                     bool depthbias = (polyattr & (1<<14)) &&
                         (EqualDepthMargin || (ShadowMaskDepthTest && !(polyattr & (1<<11))));
                     float bias = 0.0f;
@@ -4337,16 +4075,12 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
     }
 
 #ifdef MELONADE_DEBUG_TOOLS
-    // SCENEFRAGS' covered count with a clear alpha of 0 goes by the color's alpha, before fog changes
-    // it (the other case counts by stencil after the frame, see RenderFrame)
+    // SCENEFRAGS' covered count with a clear alpha of 0 goes by color alpha before fog changes it.
     if (FragCounter && (gpu3d.RenderClearAttr1 & 0x001F0000) == 0)
         CountCoveredByAlpha();
 #endif
 
-    // GPU::GLEdgeSkip (E2): the edge draw can't change a pixel when nothing set the edge flag this
-    // frame (GPU::GLEdgeMark 0, or nothing drawn opaque, see RenderFrame: attr G is then 0 from
-    // every clear and opaque draw, and the translucent ones mask it off), since the edge shader
-    // blends (0, 0, 0, 0) over every pixel without it
+    // GLEdgeSkip: the edge draw cannot change a pixel when nothing set the edge flag this frame.
     bool edgepass = (gpu3d.RenderDispCnt & (1<<5)) && (EdgeMark != 0 || !EdgeSkip);
     bool fogpass = (gpu3d.RenderDispCnt & (1<<7)) != 0;
 
@@ -4381,10 +4115,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 
         if (edgepass)
         {
-            // edge marking: a pixel with the flag whose neighbor one DS pixel away has another
-            // opaque ID and is further away (depth-equal polygons' bias undone). outside the
-            // target, the neighbor is the clear plane's ID and depth, as the software renderer's
-            // screen borders are
+            // Edge marking: a flagged pixel whose neighbor one DS pixel away has another opaque ID and is further.
             glUseProgram(FinalPassEdgeShader);
             glUniform1i(EdgeULoc[0], ScaleFactor);
             glUniform1f(EdgeULoc[1], (wbuffer ? 255.0f : 512.0f) / 16777216.0f);
@@ -4394,9 +4125,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 
             glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
 
-            // GPU::GLEdgeFast bit 0: only flagged pixels can change, and those are inside OpaqueBox
-            // (BuildEdges). a stencil test isn't possible here: the depth/stencil texture is
-            // detached for this pass, since the shader samples its depth
+            // GLEdgeFast bit 0: only flagged pixels inside OpaqueBox can change; no stencil test as the depth/stencil texture is detached.
             bool scissor = (EdgeFast & 1) && EdgeMark != 0;
             if (scissor)
             {
@@ -4501,10 +4230,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
     if (!DepthWanted && (DepthOutTex || SpareDepthOutTex))
         FreeDepthOut();
 
-    // same path as the software and compute renderers: DeriveState gathers the dirty 512 byte
-    // chunks of the texture and palette mappings (clearing the bank dirty bits they came from,
-    // so this runs exactly once per frame), the flat copies are made coherent, and only the
-    // rows of TexMem / TexPalMem covering those chunks are uploaded below
+    // Same path as software and compute: DeriveState gathers dirty 512-byte chunks once per frame and only their rows upload.
     auto textureDirty = gpu.VRAMDirty_Texture.DeriveState(gpu.VRAMMap_Texture, gpu);
     auto texPalDirty = gpu.VRAMDirty_TexPal.DeriveState(gpu.VRAMMap_TexPal, gpu);
 
@@ -4519,13 +4245,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
         TexMemDirtyAll = false;
     }
 
-    // GPU::GLNoDiscard bit 1: the cached texture scans read VRAMFlat_Texture, which TexMem follows,
-    // and both just changed in exactly these chunks. this runs every frame whatever the switch, so
-    // nothing cached goes stale while it's off. palette RAM doesn't matter (alpha is the texel's)
-    // GPU::GLTexCache: the heap's textures were decoded from VRAMFlat_Texture too, and those under a
-    // changed chunk get hashed again at their next use. the chunks are counted once for both
-    // the texture hashes are only kept while the hidden, light, UI or focus textures or the listing want them, so this frame's changes
-    // reach them whenever they're there
+    // Run every frame so cached texture scans, the heap and texture hashes never go stale; palette RAM does not matter.
     const bool wantsHashes = NumHiddenTextures || NumLightTextures || NumUiTextures || NumFocusTextures || TexList;
     if (wantsHashes && !TexHashes)
         TexHashes = std::make_unique<GLTexHashes>();
@@ -4539,12 +4259,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
         InvalidateOpaqueTex(TextureDirtyPrefix);
     if (textureChanged && TexHeap)
         TexHeap->Invalidate(TextureDirtyPrefix);
-    // GPU::GLTexCache 128 (T2 step 4b): the color planes were resolved from TexPalConvBuffer, which
-    // the palette upload below converts again in exactly these chunks (all of them after Reset, a
-    // renderer switch or a state load: ResetVRAMCache makes every mapping mismatch, so DeriveState
-    // returns every chunk; bank remaps the same way). the planes over a changed chunk get their
-    // words hashed again at their next use, which runs after that upload, so it sees the palette
-    // TexPalLinear and the record path see in this frame
+    // GLTexCache 128: color planes over a changed palette chunk are hashed again at their next use.
     const bool colorPlanes = TexHeap && TexHeap->ColorPlane();
     if (texPalChanged && (colorPlanes || TexHashes))
         TexPalettePrefix.Build(texPalDirty);
@@ -4554,21 +4269,15 @@ void GLRenderer::RenderFrame(GPU& gpu)
     if (TexHashes && (textureChanged || texPalChanged))
         TexHashes->Invalidate(textureChanged ? &TextureDirtyPrefix : nullptr, texPalChanged ? &TexPalettePrefix : nullptr);
 
-    // the targets match the polygons drawn here (see FrameTarget). this runs after the
-    // frame's Blit, so the compositor's width only changes between frames as well. with a Blit
-    // after it (KeepFrameForBlit), only when the targets stay as they are
+    // Targets match the polygons drawn here; this runs after the frame's Blit, and only when targets stay with a kept Blit.
     if (ResizeTargets(BetterPolygons, ScaleFactor, FrameTarget(gpu)))
         keep = false;
 
-    // GPU::GLSeams changed since the last frame drawn (the app's toggle flips it mid-game): the
-    // frame is drawn again even when the scene is the same, so a still scene shows the change
+    // A GLSeams change forces a redraw even for a still scene, so the toggle shows.
     bool seamsChanged = gpu.GLSeams != SeamsDrawn;
     SeamsDrawn = gpu.GLSeams;
 
-    // nothing changed since the last frame: MainFramebuffer still holds it, so Blit and the
-    // capture readback keep working from it (upstream's GL renderer skips the same way). but not
-    // its depth, which GPU::GLClearFast drops, so a frame the frontend wants depth for and has none
-    // for yet is drawn again
+    // Nothing changed, so MainFramebuffer still holds the frame; draw again if the frontend wants depth GLClearFast dropped.
     bool needsDepth = DepthWanted && !DepthOutValid && !DepthResolveFailed;
     // and the sun shadows go into the depth's flags, so new ones need the frame drawn again
     bool sunChanged = DepthWanted && Sun != SunDrawn;
@@ -4588,14 +4297,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
         return;
     }
 
-    // GPU::Adaptive3D: a frame that changed, or one that only has a left-out scene to show, is
-    // drawn when the cadence says so. one it leaves out returns like an identical frame: Blit, the
-    // compositor and the capture readback keep reading MainFramebuffer's color buffer as the last
-    // render left it (a kept one is never asked for here, see AdaptiveSkipGuards), and nothing
-    // below has run, so the flags it clears stay as they are (AdaptiveSkipGuards has them clear
-    // anyway). the texture and palette chunks DeriveState handed this frame wait for the next
-    // render's upload; what reads VRAM on the CPU (the opaque scans, the heap, the texture hashes)
-    // was told of them above. with a divisor of 1 the cadence always draws
+    // Adaptive3D: a left-out frame returns like an identical one, keeping MainFramebuffer; a divisor of 1 always draws.
     if (gpu.VCount == 215 && !AdaptiveRedraw)
     {
         int divisor = std::clamp(gpu.Adaptive3D, 1, AdaptiveCadence::MaxDivisor);
@@ -4667,8 +4369,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
     if (keep)
         KeepColorBuffer();
 
-    // GPU::GLTexProbe (T2 measurement probe) and GPU::GLTexCache (T2 step 1): rebuilds the render
-    // programs only when a switch changed, so with both at 0 this is two compares
+    // GLTexProbe and GLTexCache: rebuild the programs only when a switch changed, else two compares.
     if (gpu.GLTexProbe != TexProbeAsked || gpu.GLTexCache != TexCacheAsked)
         UpdateRenderVariant(gpu);
 
@@ -4689,8 +4390,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
     FrameMargin = gpu.GPU3D.RenderViewMargin;
     FrameTop = FrameMargin + gpu.GPU3D.RenderViewShiftY;
     WideYAdjust = (TargetTop() - FrameTop) * 16;
-    // GPU::GLSeams: the most fraction bits (up to the hi-res position's 4) that keep the largest
-    // position the frame can have within the vertex's 16 bits
+    // GLSeams: the most fraction bits, up to 4, that keep the largest position within the vertex's 16 bits.
     PosSub = (gpu.GLSeams & 1) != 0;
     PosGrow = (gpu.GLSeams & 2) != 0;
     PosFrac = 0;
@@ -4707,8 +4407,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
     EqualDepthMargin = gpu.EqualDepthMargin;
     GLTransSkip = gpu.GLTransSkip;
     EdgeSkip = gpu.GLEdgeSkip != 0;
-    // GPU::GLEdgeMark (E1): only for frames with edge marking on, and only once a polygon is drawn
-    // opaque (below), as nothing else can set the flag
+    // GLEdgeMark: only for edge-marking frames and once a polygon is drawn opaque.
     EdgeMark = (gpu.GPU3D.RenderDispCnt & (1<<5)) ? std::clamp(gpu.GLEdgeMark, 0, 2) : 0;
     // GPU::GLEdgeFast: bit 1 only matters to mode 1's outlines
     EdgeFast = gpu.GLEdgeFast & 3;
@@ -4719,12 +4418,9 @@ void GLRenderer::RenderFrame(GPU& gpu)
     OpaqueBox[0] = OpaqueBox[1] = INT32_MAX;
     OpaqueBox[2] = OpaqueBox[3] = INT32_MIN;
     ClearFast = gpu.GLClearFast;
-    // GPU::GLTransSkip bit 2: without the extension, or when its programs don't build, the frame
-    // draws as without the bit
+    // GLTransSkip bit 2: without the extension or a build, the frame draws as without the bit.
     FetchClear0 = (GLTransSkip & 4) && (gpu.GPU3D.RenderClearAttr1 & 0x001F0000) == 0 && PrepareFetchShaders();
-    // GPU::GLNoDiscard: Z-buffer frames only (RenderSceneChunk picks the shader by the first polygon,
-    // as here), and not while SCENEFRAGS has the counting builds in (there's no counting build of
-    // the no-discard program)
+    // GLNoDiscard: Z-buffer frames only, and not while SCENEFRAGS counting builds are in.
     NoDiscard = gpu.GLNoDiscard && gpu.GPU3D.RenderNumPolygons && !gpu.GPU3D.RenderPolygonRAM[0]->WBuffer;
 #ifdef MELONADE_DEBUG_TOOLS
     if (FragCounter) NoDiscard = false;
@@ -4795,8 +4491,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
     if (!ok)
         glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(ShaderConfig), &ShaderConfig);
 
-    // the fog pass and the compositor rebind units 0 and 1 every frame,
-    // so the render and clear-bitmap shaders need these bound again here
+    // The fog pass and compositor rebind units 0 and 1 every frame, so rebind them here.
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, TexMemID);
     glActiveTexture(GL_TEXTURE1);
@@ -4838,8 +4533,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
 
     if (texPalChanged)
     {
-        // TexPalMem is 1024 16-bit texels wide: one row is four dirty chunks, 8 rows per 16K slot.
-        // the 15-bit palette entries are swizzled into RGB5_A1 on the way
+        // TexPalMem is 1024 texels wide: four dirty chunks a row, 8 rows per 16K slot, swizzled to RGB5_A1.
         constexpr u32 chunksPerRow = 2048 / VRAMDirtyGranularity;
         constexpr u32 numRows = 6 * 8;
 
@@ -4866,8 +4560,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
             }
 
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, start, 1024, row - start, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, dst);
-            // GPU::GLTexCache: the same words into TexPalLinear, where a 1024 entry row is four
-            // 256 entry rows
+            // GLTexCache: the same words into TexPalLinear, where a 1024-entry row is four 256-entry rows.
             if (TexHeap)
             {
                 glActiveTexture(GL_TEXTURE3);
@@ -4896,10 +4589,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
     {
         u32 polyid = (gpu.GPU3D.RenderClearAttr1 >> 24) & 0x3F;
 
-        // the clear plane's stencil is 0xFF. FetchClear0 (no pass 2) makes it 0xBF: pass 3's
-        // translucent test (NOTEQUAL 0x40|id over 0x7F) would take 0x7F for translucent ID 63 and
-        // keep those polygons off the clear plane, where pass 2 drew them. bit 6 is read by nothing
-        // else in that frame (CountCoveredPixels runs with a clear alpha other than 0)
+        // FetchClear0 makes the clear stencil 0xBF so 0x7F is not read as translucent ID 63 in pass 3.
         GLint clearstencil = FetchClear0 ? 0xBF : 0xFF;
         glDepthFunc(GL_ALWAYS);
         glStencilFunc(GL_ALWAYS, clearstencil, 0xFF);
@@ -4908,10 +4598,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
         bool cleardraw = true;
         if (gpu.GPU3D.RenderDispCnt & (1<<14))
         {
-            // clear bitmap: the shader reads it from TexMem, which the dirty tracking above
-            // keeps current (and a write to it defeats the identical-frame skip). the bitmap
-            // is tiled at native resolution across the whole target, with native x=0 at the
-            // native 256 columns of a wide one, like the capture readback
+            // Clear bitmap: read from TexMem, tiled at native resolution, native x=0 at the native 256 columns of a wide target.
             glUseProgram(ClearShaderBitmap);
 
             int xorigin = TargetLeft();
@@ -4925,13 +4612,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
         }
         else if (ClearFast & 1)
         {
-            // GPU::GLClearFast bit 0 (D1): what kClearVS and kClearFS write with the quad below.
-            // every write mask is open (above) and the scissor test is off, so the clears cover what
-            // the quad does, all of MainFramebuffer. same float values as the shader's outputs, which
-            // the GL turns into the targets' formats the same way: color (RGBA8, the DS's BGR order
-            // swizzled into RGB) and attr (RGBA8: poly ID/63, edge flag 0, fog flag, no tag) round to the
-            // same bytes (k*255/31 and k*255/63 are never near a half), depth is the window z the
-            // quad's NDC z gives, z/2^24 (both exact in float), stencil the reference above
+            // GLClearFast bit 0 (D1): the quad writes the same values as the shader outputs, so the bytes match.
             u32 r = gpu.GPU3D.RenderClearAttr1 & 0x1F;
             u32 g = (gpu.GPU3D.RenderClearAttr1 >> 5) & 0x1F;
             u32 b = (gpu.GPU3D.RenderClearAttr1 >> 10) & 0x1F;
@@ -4957,9 +4638,6 @@ void GLRenderer::RenderFrame(GPU& gpu)
             u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
             u32 z = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
 
-            /*if (r) r = r*2 + 1;
-            if (g) g = g*2 + 1;
-            if (b) b = b*2 + 1;*/
 
             glUniform4ui(ClearUniformLoc[0], r, g, b, a);
             glUniform1ui(ClearUniformLoc[1], z);
@@ -4989,9 +4667,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
         {
             const Polygon* polygon = gpu.GPU3D.RenderPolygonRAM[i];
             if (polygon->Degenerate) continue;
-            // the hidden textures' polygons are left out of everything below, and the light and UI textures' marked (a UI texture
-            // isn't a light too, as it's 2D to the effects), and the focus textures' biggest one kept. an untextured frame has no
-            // textures to hide or mark
+            // Hidden textures' polygons are left out, light and UI ones marked, the focus one's biggest kept.
             bool light = false, ui = false;
             if (TexHashes) [[unlikely]]
             {
@@ -5033,8 +4709,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
             if (AssignTexCache(gpu, texturing) && !PrepareFullShaders())
                 TexCacheOff();
         }
-        // GPU::GLEdgeMark 1: the edge-marking builds of this frame's opaque programs, which are
-        // settled now (the twins and TexCacheOff above). without them the frame marks nothing
+        // GLEdgeMark 1: the edge-marking builds of this frame's opaque programs, settled by now.
         if (!anyOpaqueDraw || (EdgeMark != 0 && !PrepareEdgeShaders()))
             EdgeMark = 0;
 
@@ -5129,12 +4804,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
 
     if (ClearFast & 2)
     {
-        // GPU::GLClearFast bit 1 (D1): attr, depth and stencil are only read during the frame (the
-        // passes, the fog and edge pass, CountCoveredPixels above), and the next frame's clear
-        // writes all of them before anything reads them again. what's read after the frame is
-        // the color target only: the capture readback, the hi-res capture, hash3d and the
-        // compositor, and a frame skipped as identical keeps using that. so a tiled GPU needn't
-        // store these two to memory
+        // GLClearFast bit 1 (D1): attr, depth and stencil are read only during the frame, so a tiled GPU need not store them.
         const GLenum attachments[2] = {GL_COLOR_ATTACHMENT1, GL_DEPTH_STENCIL_ATTACHMENT};
         glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 2, attachments);
     }
@@ -5157,8 +4827,7 @@ void GLRenderer::PrepareCaptureFrame()
     ReadBackCaptureFrame(PixelbufferID);
 }
 
-// the downscale target is only ever read back, so the early readback writing it changes nothing
-// a capture sees
+// The downscale target is only read back, so the early readback writing it changes nothing a capture sees.
 void GLRenderer::ReadBackCaptureFrame(GLuint pixelBuffer) noexcept
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -5173,8 +4842,7 @@ void GLRenderer::ReadBackCaptureFrame(GLuint pixelBuffer) noexcept
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, DownscaleFramebuffer);
     GLenum bufferAttachment = GL_COLOR_ATTACHMENT0;
     glDrawBuffers(1, &bufferAttachment);
-    // the game only ever sees the native 256 it asked for, so capture
-    // (and GetLine) read back the native 256 of a wide target, and its native 192 rows with a margin
+    // The game sees only the native 256, so capture and GetLine read back the native 256 and 192 rows.
     int captureX = TargetLeft() * ScaleFactor;
     int captureY = TargetTop() * ScaleFactor;
     glBlitFramebuffer(captureX, captureY, captureX + WideMelon::NativeWidth * ScaleFactor, captureY + 192 * ScaleFactor,
@@ -5211,15 +4879,10 @@ void GLRenderer::PopPaceFences(int count) noexcept
     std::copy(PaceFenceNs + count, PaceFenceNs + count + PaceFenceCount, PaceFenceNs);
 }
 
-// a fence still unsignaled this long after it was made (by the clock: the emulator was paused, or
-// the GPU is stuck) holds nothing
+// A fence still unsignaled this long after it was made (paused or stuck GPU) holds nothing.
 static constexpr s64 PaceStaleNs = 500000000;
 
-// GPU::GLPace, at the start of every Blit: drops the fences of the frames the GPU has finished,
-// which leaves one for each that's still unfinished, and logs once a second. the GPU runs them in
-// order, so it stops at the first that isn't done. a poll that fails counts as done, so it can't
-// get stuck. the polls don't flush: the frontend's frame-end flush has sent the fences (WaitForPace
-// flushes for the times it doesn't run)
+// GLPace drops finished fences in order and logs once a second; a failed poll counts as done.
 void GLRenderer::UpdatePace(const GPU& gpu) noexcept
 {
     if (gpu.GLPace == 0)
@@ -5241,10 +4904,7 @@ void GLRenderer::UpdatePace(const GPU& gpu) noexcept
     PopPaceFences(done);
     PaceLog.MaxPending = std::max(PaceLog.MaxPending, PaceFenceCount);
 
-    // debug only (debug.melonade.glpace), once a second: frames got a fence, waits counts the Blits
-    // that waited for an earlier frame, wait_ms and maxwait_ms are their time in all and the longest
-    // one. timeouts gave up after 100 ms, stale fences were dropped unsignaled for their age, and
-    // maxpending is the most frames left unfinished at a Blit
+    // Debug only (glpace), once a second: frames, waits, wait_ms, maxwait_ms, timeouts, stale, maxpending.
     if (!gpu.GLPaceLog)
         return;
     if (PaceLog.StartNs == 0)
@@ -5260,11 +4920,7 @@ void GLRenderer::UpdatePace(const GPU& gpu) noexcept
     }
 }
 
-// GPU::GLPace: holds the emulator thread until at most one earlier frame is unfinished, so the
-// driver's queue stays about a frame deep and a GPU that falls behind costs fps instead of piling
-// up delay. 100 ms at most, and a fence that turns stale meanwhile stops holding, so one that never
-// signals can't hang the thread. the first wait flushes, as the newest fences aren't sent yet when
-// the frontend's frame-end flush didn't run (it doesn't while the DS sleeps)
+// GLPace holds the emulator thread until at most one earlier frame is unfinished, 100 ms at most.
 void GLRenderer::WaitForPace() noexcept
 {
     s64 start = PaceNowNs();
@@ -5297,17 +4953,7 @@ void GLRenderer::WaitForPace() noexcept
     PaceLog.MaxWaitNs = std::max(PaceLog.MaxWaitNs, waited);
 }
 
-// GPU::Adaptive3D: whether this render can be left out, by ComputeRenderer::CanSkipForPace's rules:
-// not when a display capture may read its 3D back (a render outside of line 215 is a redraw for
-// one, a frame that captured most likely does again, and the game may have armed the next one
-// already; one armed later gets RedrawSkippedFrame at line 0), nor into a color buffer kept for the
-// Blit, nor with HalfCamera while it counts on its scenes being drawn (HalfCamera::CanSkipRender;
-// paused, as it is with the setting off after having been on, it never does), nor when the last
-// render is half a second old by the clock. nor for
-// any of the reasons this renderer draws a frame that's otherwise identical (mustDraw: new targets,
-// seams, depth, sun shadows, hidden, light, UI or focus textures: drawWhy, their AdaptiveWhy_* bits),
-// and never while the frontend wants depth, whose effects would read a scene older than the camera
-// they're given. returns every guard that fails as (1u << AdaptiveWhy_*) bits, 0 when it can be left out
+// Returns each failing guard as an AdaptiveWhy_* bit, 0 when the render can be left out; mirrors ComputeRenderer::CanSkipForPace.
 u32 GLRenderer::AdaptiveSkipGuards(const GPU& gpu, bool keep, bool captured, u32 drawWhy) const noexcept
 {
     u32 captureCnt = gpu.GPU2D_A.CaptureCnt;
@@ -5330,8 +4976,7 @@ u32 GLRenderer::AdaptiveSkipGuards(const GPU& gpu, bool keep, bool captured, u32
     return why;
 }
 
-// a render that adaptive 3D left out, drawn after all. RenderFrame draws the 3D state latched at
-// VBlank, with the texture VRAM as it is now, as HalfCamera's redraws do
+// A render adaptive 3D left out, drawn after all from the state latched at VBlank.
 void GLRenderer::RedrawSkippedFrame(GPU& gpu)
 {
     if (!AdaptiveStale)
@@ -5342,10 +4987,7 @@ void GLRenderer::RedrawSkippedFrame(GPU& gpu)
     AdaptiveRedraw = false;
 }
 
-// a reset or a savestate load: the scene a render was left out of is gone, so there's nothing to
-// redraw. the next render comes anyway: Reset's TargetsChanged, or the load's VRAM that all counts
-// as changed, and the cadence draws the first changed scene after its reset. the left-out chunks
-// stay for that render: uploading them again costs little, and a chunk missed would stay wrong
+// Reset or savestate load: nothing to redraw; keep the left-out chunks for the next render's upload.
 void GLRenderer::ResetAdaptive() noexcept
 {
     AdaptiveStale = false;
@@ -5355,10 +4997,7 @@ void GLRenderer::ResetAdaptive() noexcept
 
 void GLRenderer::Blit(const GPU& gpu)
 {
-    // GPU::GLPace: before this frame's compositor goes in the queue, the frame before the last must
-    // be done. the Blit's the spot as its fence covers the whole frame. a frame that mapped a
-    // capture readback (at line 0, or at line 192 for held lines) already waited for the GPU to get
-    // past that fence, so the two never both wait
+    // GLPace: the frame before the last must be done before this compositor is queued.
     if (gpu.GLPace != 0 || PaceFenceCount != 0)
         UpdatePace(gpu);
     // GPU::Adaptive3D: an earlier frame still unfinished means the GPU is behind
@@ -5377,9 +5016,7 @@ void GLRenderer::Blit(const GPU& gpu)
         Timers->EndSet();
 #endif
 
-    // GPU::GLPace: signals when the GPU has finished this frame, the compositor and everything
-    // before it, the 3D render it shows too. not flushed here, which would send the compositor off
-    // earlier than it goes now: the frontend's frame-end flush (or the one after a late Blit) does
+    // GLPace fence for this frame; not flushed here, the frontend's frame-end flush sends it.
     if (gpu.GLPace != 0)
     {
         if (PaceFenceCount == MaxPaceFences)
@@ -5389,8 +5026,7 @@ void GLRenderer::Blit(const GPU& gpu)
         PaceLog.Frames++;
     }
 
-    // the compositor and its hi-res capture pass were the last to read the kept frame, and GL
-    // keeps their reads ahead of the render that next draws into it
+    // The compositor and its hi-res capture pass were the last to read the kept frame; GL orders them before the next render.
     if (KeptColorTex)
     {
         SpareColorTex = KeptColorTex;
@@ -5405,20 +5041,14 @@ void GLRenderer::Blit(const GPU& gpu)
     KeptDepthOutCamera = {};
 }
 
-// GPU::BlitAfterReadback: line 0's readback, made right after the render at line 215, into the
-// early buffer, so GetLine's stays as the last line-0 readback left it until line 0 takes this.
-// it reads MainFramebuffer's centre, and whatever could change that before line 0 clears
-// EarlyCapture: a render (HalfCamera's redraw at line 0 too), a resize, a reset, a stop or a
-// savestate load
+// BlitAfterReadback: line 0's readback into the early buffer, cleared by anything that changes the frame.
 void GLRenderer::PrepareEarlyCaptureFrame()
 {
     ReadBackCaptureFrame(EarlyPixelbufferID);
     EarlyCapture = true;
 }
 
-// at line 0, with use where PrepareCaptureFrame would run: the early buffer holds what it would
-// write into GetLine's, so the two swap instead. without use, or once it's stale, GetLine's buffer
-// stays as it is, and the next early readback overwrites the other
+// At line 0 with use, the early buffer and GetLine's swap; otherwise GetLine's stays.
 bool GLRenderer::TakeEarlyCaptureFrame(bool use)
 {
     // this frame reads the 3D back, here or with the PrepareCaptureFrame that follows
@@ -5467,10 +5097,7 @@ void GLRenderer::SavestateLoaded()
     // line 0 reads back MainFramebuffer again, as it did before the early readback
     EarlyCapture = false;
     ResetAdaptive();
-    // GPU::GLTexCache: nothing to do. the load ends in GPU::ResetVRAMCache, so every texture and
-    // palette chunk counts as changed at the next frame's DeriveState: the records are rehashed
-    // against VRAM, and (128, step 4b) every color plane's palette words against the loaded palette
-    // (step 4a had no palette tracking and cleared the heap here)
+    // Nothing to do: the load ends in ResetVRAMCache, so every texture and palette chunk counts as changed.
 }
 
 u32* GLRenderer::GetLine(int line)
@@ -5507,8 +5134,7 @@ void GLRenderer::SetupAccelFrame()
     glBindTexture(GL_TEXTURE_2D, KeptColorTex ? KeptColorTex : ColorBufferTex);
 }
 
-// debug only (GPU::GLTimers): the compositor's parts (ComputePass::Comp and the ones after it), in
-// the Blit's set
+// Debug only (GLTimers): the compositor's parts in the Blit's set.
 void GLRenderer::BeginGPUTimer(int pass)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -5528,9 +5154,7 @@ void GLRenderer::EndGPUTimer()
 #endif
 }
 
-// debug only (GPU::Hash3DLogging): the frame RenderFrame left in MainFramebuffer (drawn or kept as
-// identical), downscaled into the capture's target the way the capture readback does it, and read back
-// into the hash ring. the capture readbacks blit into that target again before they read it
+// Debug only (Hash3DLogging): downscale MainFramebuffer like the capture readback and hash it.
 void GLRenderer::QueueHash3D(GPU& gpu, u32 frame)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -5565,9 +5189,7 @@ void GLRenderer::QueueHash3D(GPU& gpu, u32 frame)
 }
 
 #ifdef MELONADE_DEBUG_TOOLS
-// at the start of every RenderFrame while GPU::GLTimers or GPU::SceneStats 2 is on, or their stats
-// still exist: makes the timers when the switch is on (again if it changed), drops them when it's
-// off, sets up the fragment counter once, and lets them read finished results and log
+// At each RenderFrame while GLTimers or SceneStats 2 is on: make, drop or read the stats.
 void GLRenderer::UpdateDebugStats(const GPU& gpu)
 {
     int mode = (gpu.GLTimers == 1 || gpu.GLTimers == 2) ? gpu.GLTimers : 0;
@@ -5591,8 +5213,7 @@ void GLRenderer::UpdateDebugStats(const GPU& gpu)
         FragCounter->FrameStart(now);
 }
 
-// GPU::SceneStats 2: the render programs are rebuilt as their counting builds, for the rest of the
-// renderer's life. needs SSBOs in fragment shaders, which GLES 3.1 and 3.2 allow a driver to leave out
+// SceneStats 2: rebuild the render programs as counting builds; needs fragment-shader SSBOs GLES may omit.
 void GLRenderer::SetupFragCount()
 {
     GLint fragmentBlocks = 0, bindings = 0;
@@ -5639,14 +5260,12 @@ void GLRenderer::SetupFragCount()
     }
     glDeleteProgram(normal[0]);
     glDeleteProgram(normal[1]);
-    // the framebuffer fetch builds (GPU::GLTransSkip bit 2) are made again as counting builds the
-    // next time a frame wants them
+    // The framebuffer fetch builds are made again as counting builds when next needed.
     glDeleteProgram(RenderShader[2]);
     glDeleteProgram(RenderShader[3]);
     RenderShader[2] = RenderShader[3] = 0;
     FragPassLoc[2] = FragPassLoc[3] = -1;
-    // and GPU::GLTexCache step 2's twins, the next frame a polygon needs them, and GPU::GLEdgeMark 1's
-    // builds, the next edge-marking frame
+    // The same for the twins and the edge-marking builds.
     DropFullShaders();
     DropEdgeShaders();
     FetchShadersTried = false;
@@ -5672,8 +5291,7 @@ void GLRenderer::SetFragPass(int pass)
     }
 }
 
-// after the frame's last draw: counts the pixels whose stencil a polygon wrote (see GLFragCounter),
-// and leaves the state as it found it
+// After the last draw: count the pixels whose stencil a polygon wrote, leaving state as found.
 void GLRenderer::CountCoveredPixels()
 {
     GLboolean colorMask[2][4];
@@ -5725,8 +5343,7 @@ void GLRenderer::CountCoveredPixels()
     glBindVertexArray(vertexArray);
 }
 
-// with a clear alpha of 0, before fog: the pixels of the color target with alpha (see kCoverAlphaCS).
-// with the clear bitmap, its own pixels with alpha count too. leaves the state as it found it
+// With clear alpha 0, before fog: count color-target pixels with alpha, leaving state as found.
 void GLRenderer::CountCoveredByAlpha()
 {
     GLint program = 0, activeTexture = 0, texture = 0;

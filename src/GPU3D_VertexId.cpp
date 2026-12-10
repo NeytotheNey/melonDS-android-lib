@@ -61,8 +61,7 @@ static u64 MixWords(u64 hash, const u32* words, u32 count)
     return hash;
 }
 
-// the old polygon matcher, from the shelved geometry interpolation (docs/frame-interpolation.md).
-// all distances are in 1/16 pixels, like the hi-res positions
+// The old polygon matcher; distances are in 1/16 pixels, like the hi-res positions.
 static constexpr s32 Pixel = 16;
 static constexpr u32 SearchWindow = 32;
 static constexpr s32 MaxMatchError = 12 * Pixel;
@@ -140,8 +139,7 @@ void VertexIdLogger::OnMatrixCommand(u32 command, const u32* params, const GPU3D
 
     if (gpu.MatrixMode == 0)
     {
-        // a camera could be sent in the projection matrix. what's on its stack doesn't matter here,
-        // this is only what the scene sent
+        // A camera could be sent in the projection matrix; only what the scene sent matters, not its stack.
         if (command >= 0x15)
         {
             Sampled([&]()
@@ -237,8 +235,7 @@ void VertexIdLogger::OnPolygon(u32 index, const GPU3D& gpu)
     if (index >= MaxPolygons)
         return;
 
-    // a polygon is always the last vertices submitted, for strips too, whatever the swaps in
-    // TempVertexBuffer and the clipping did to the copies in the vertex RAM
+    // A polygon is always the last vertices submitted, whatever swaps and clipping did to the copies.
     Sampled([&]()
     {
         PolygonSources[index] = { Scene.Overflow ? 0 : NumRecords, (gpu.PolygonMode & 1) ? 4u : 3u };
@@ -400,8 +397,7 @@ void VertexIdLogger::AnalyzeVertices()
                 Scene.PlacementsNew++;
         }
 
-        // neither of these says anything about a camera: with an identity load, it's in the placement
-        // hash, and a load of 0 means the matrix isn't known
+        // Neither says anything about a camera: identity is in the placement hash, load 0 is unknown.
         if (record.Load == IdentityLoad)
         {
             Scene.IdentityVertices++;
@@ -493,10 +489,7 @@ void VertexIdLogger::AnalyzePolygons(const GPU3D& gpu)
     NumPolygonRecords[Bank] = numPolygons;
 }
 
-// walks the new scene against the previous one the way the shelved GeometryInterpolator::Build paired
-// polygons (signature, 32 polygon window, resync past it, last pair's shift), and counts where that
-// pairing differs from the one the keys give. it pairs them like the old one did before its later
-// per-vertex distance check, which didn't affect the walk
+// Pairs polygons like the shelved GeometryInterpolator::Build and counts where that differs from the keys.
 void VertexIdLogger::CompareWithSignatures()
 {
     const PolygonRecord* oldScene = PolygonRecords[Bank ^ 1].data();

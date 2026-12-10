@@ -277,9 +277,6 @@ layout (std430, binding = 6) buffer BinResultBuffer
 #ifdef VariantCountVec4
     uvec4 VariantWorkCount[MaxVariants];
 #else
-    // a uint per component, the same bytes as a uvec4 each (std430 stride 16). Mali's driver
-    // (r54p3, Pixel 8) applies an atomic on a component of a uvec4 array element to element 0
-    // whatever the index, so the counters are plain uints (debug.melonade.computeflat 0: uvec4s)
     uint VariantWorkCountFlat[MaxVariants*4];
 #endif
     uint SortedWorkOffset[MaxVariants];
@@ -336,23 +333,7 @@ const uint WorkDescsSortedStart = WorkDescsUnsortedStart+uint(MaxWorkTiles);
 
 )"};
 
-/*
-    what Rasterise leaves for DepthBlend, for every pixel of a work tile: a color, a depth and
-    an attribute word, each in a buffer of its own.
-
-    OptPackAttr: there are no attribute words. a tile color is r, g and b in 6 bits and alpha
-    in 5, at bits 0, 8, 16 and 24, which leaves bits 6-7, 14-15, 22-23 and 29-31 free. the
-    attributes are 4 edge flags at bits 0-3 and a 5 bit coverage at bits 8-12, so they fit:
-        attribute bits 2-3 and 10-11 at color bits 6-7 and 14-15 (4 up)
-        attribute bits 0-1 and 8-9 at color bits 22-23 and 30-31 (22 up)
-        attribute bit 12 at color bit 29 (17 up)
-    with those three shifts no free bit lands on an attribute bit that isn't its own, so both
-    ways it's three shifts of the whole word and one mask. no two shifts can do it. the colors
-    stay where DepthBlend's blending wants them.
-
-    OptOneTileBuffer (only with OptPackAttr): a pixel's color and depth words are side by side
-    in one buffer, twice the size
-*/
+/* The attribute bit packing is in docs/code-notes.md. */
 // the attribute packing alone, which SporkGL's fragment shader has without the tile memory
 inline const std::string TileAttrPacking{R"(#ifdef OptPackAttr
 const uint TileColorMask = 0x1F3F3F3FU;
@@ -421,8 +402,7 @@ const int FramebufferStride = ScreenWidth*ScreenHeight;
 const int TilesPerLine = ScreenWidth/TileSize;
 const int TileLines = ScreenHeight/TileSize;
 
-// MaxPolygons is 4096 for WideMelon's wide list (GPU::WidePolys), else 2048. a WorkDesc keeps the
-// polygon index in PolyIdxBits (12 or 11), the work tile index above it
+// MaxPolygons is 4096 for WideMelon's wide list, else 2048; PolyIdxBits is 12 or 11.
 const int BinStride = MaxPolygons/32;
 const int CoarseBinStride = BinStride/32;
 const uint PolyIdxMask = uint(MaxPolygons - 1);
@@ -713,14 +693,6 @@ uint InterpolateZWBuffer(int z0, int z1, int ifactor)
 
 )";
 
-// GPU::PreciseDepth: goes between Common and the source of the Z-buffer InterpSpans and Rasterise
-// programs while the frame's polygons have it (ComputeRenderer::CompileShader), so with it off the
-// sources are what they were. InterpolateZZBuffer is the DS's way: along an edge it keeps the top 10
-// bits of the depth difference, along a span it drops the low 9. that loses nothing while depth
-// comes in 0x200 steps, but with the full depth it's off by up to 0x1FF along a span and more along
-// a long edge, and differently on every line, so decals a little in front of a surface lose to it
-// in stripes. this one is z0 + (z1 - z0) * i / idiff rounded down, exactly, which is what the
-// OpenGL renderer's interpolation gets to within a step or two
 inline const char* const PreciseDepthZ = R"(
 #if defined(InterpSpans) || defined(Rasterise)
 uint InterpolateZPrecise(int z0, int z1, int i, int irecip, int idiff)
@@ -745,8 +717,7 @@ uint InterpolateZPrecise(int z0, int z1, int i, int irecip, int idiff)
     uint diff = uint(abs(idiff));
     uint recip = uint(abs(irecip));
 
-    // disp * factor has up to 38 bits (a depth difference under 1 << 24, a span or edge under 1 << 14
-    // pixels). times recip >> 30 it's under the quotient by at most product >> 30, plus one
+    // disp * factor has up to 38 bits; times recip >> 30 it is under the quotient by at most product >> 30, plus one.
     uint pHi, pLo, mHi, mLo;
     umulExtended(disp, factor, pHi, pLo);
     umulExtended(pLo, recip, mHi, mLo);
@@ -774,8 +745,7 @@ inline const std::string InterpSpans =
 layout (local_size_x = 32) in;
 
 #ifdef SetupIndicesSSBO
-// debug.melonade.computessbo: the same buffer as a storage buffer, two words a setup index
-// (PolyIdx | SpanIdxL << 16, SpanIdxR | Y << 16)
+// debug.melonade.computessbo: a storage buffer, two words a setup index.
 layout (std430, binding = 3) readonly buffer SetupIndicesBuffer
 {
     uint SetupIndicesPacked[];
@@ -1011,8 +981,7 @@ void main()
 
 )";
 
-// a polygon's bin test for a tile: its rows, then the X range from its extremes or the X spans at
-// the tile's top and bottom rows. SporkGL runs the same test per pixel
+// A polygon's bin test for a tile; SporkGL runs the same test per pixel.
 inline const std::string BinPolygonFunction{R"(
 bool BinPolygon(Polygon polygon, ivec2 topLeft, ivec2 botRight)
 {
@@ -1089,8 +1058,7 @@ void main()
     ivec2 coarseTile = ivec2(gl_WorkGroupID.yz);
 
 #if defined(BinNoShared)
-    // debug.melonade.computebin 2 and 3: no shared coarse mask and no barrier, the fine pass
-    // below tests every polygon of the group
+    // computebin 2 and 3: no shared coarse mask or barrier; the fine pass tests every polygon.
     int localIdx = int(gl_LocalInvocationIndex);
     int groupPolygons = clamp(int(NumPolygons) - groupIdx * 32, 0, 32);
     uint mergedMask = groupPolygons == 32 ? 0xFFFFFFFFU : ((1U << uint(groupPolygons)) - 1U);
@@ -1113,8 +1081,7 @@ void main()
 
     bool binned = false;
 #ifdef BinFirstPass32
-    // debug.melonade.computebin 1: only the first 32 invocations test a polygon, so the shift
-    // below stays under 32
+    // computebin 1: only the first 32 invocations test a polygon, so the shift stays under 32.
     if (localIdx < 32 && uint(polygonIdx) < NumPolygons)
 #else
     if (uint(polygonIdx) < NumPolygons)
@@ -1154,9 +1121,7 @@ void main()
 
     int linearTile = fineTile.x + fineTile.y * TilesPerLine + coarseTile.x * CoarseTileCountX + coarseTile.y * TilesPerLine * CoarseTileCountY;
 
-    // WorkDescs and the tile memory only have room for MaxWorkTiles, so the polygons past that
-    // are dropped from this tile. it's done before the masks are stored, so DepthBlend only sees
-    // the work that was written. VariantWorkCount[0].w can still end up past MaxWorkTiles
+    // Polygons past MaxWorkTiles are dropped before the masks are stored, so DepthBlend sees only written work.
     uint workOffset = 0U;
     if (binnedMask != 0U)
     {
@@ -1220,36 +1185,28 @@ layout (local_size_x = 32) in;
 void main()
 {
 #ifdef CalcAtomic
-    // debug.melonade.computecalc 1: the offsets from an atomic on VariantWorkCount[1].w, as it
-    // was. Mali's driver (r54p3, Pixel 8) adds those to [0].w instead, which doubles the total
 
     if (gl_GlobalInvocationID.x < NumVariants)
     {
         if (gl_GlobalInvocationID.x == 0u)
         {
-            // a bit of a cheat putting this here, but this shader won't run that often
-            // (binning only wrote the first MaxWorkTiles entries)
+            // This shader is rare enough to host the work-count setup; binning wrote only the first MaxWorkTiles entries.
             SortWorkWorkCount = uvec4((min(VariantCountW(0), uint(MaxWorkTiles)) + 31u) / 32u, 1u, 1u, 0u);
         }
         uint realCount = VariantCountZ(gl_GlobalInvocationID.x);
         SortedWorkOffset[gl_GlobalInvocationID.x] = atomicAdd(VariantCountW(1), realCount);
 
-        // the rasterise dispatch is (1, y, z) with y*z >= the count and neither past the 65535 GL
-        // guarantees, split evenly so at most y-1 groups are empty. only .y and .z change, [0].w and
-        // [1].w are still counters
+        // The rasterise dispatch is (1, y, z) with y*z >= count, each under 65535; only .y and .z change.
         uint chunks = (realCount + 65534u) / 65535u;
         VariantWorkRealCount[gl_GlobalInvocationID.x] = realCount;
         VariantCountY(gl_GlobalInvocationID.x) = chunks;
         VariantCountZ(gl_GlobalInvocationID.x) = chunks == 0u ? 0u : (realCount + chunks - 1u) / chunks;
     }
 #else
-    // one invocation hands out the sorted offsets as a running sum, in variant order, with plain
-    // stores, and does every variant's other writes too, so no other invocation (or work group)
-    // overwrites a variant's .z before it's read. [1].w gets the sum, which the atomics left there
+    // One invocation hands out sorted offsets as a running sum so no one overwrites a variant's .z early.
     if (gl_GlobalInvocationID.x == 0u)
     {
-        // a bit of a cheat putting this here, but this shader won't run that often
-        // (binning only wrote the first MaxWorkTiles entries)
+        // Binning wrote only the first MaxWorkTiles entries.
         SortWorkWorkCount = uvec4((min(VariantCountW(0), uint(MaxWorkTiles)) + 31u) / 32u, 1u, 1u, 0u);
 
         uint sum = 0u;
@@ -1259,8 +1216,7 @@ void main()
             SortedWorkOffset[i] = sum;
             sum += realCount;
 
-            // the rasterise dispatch is (1, y, z) with y*z >= the count and neither past the 65535 GL
-            // guarantees, split evenly so at most y-1 groups are empty
+            // The rasterise dispatch is (1, y, z) with y*z >= count, each under 65535, split evenly.
             uint chunks = (realCount + 65534u) / 65535u;
             VariantWorkRealCount[i] = realCount;
             VariantCountY(i) = chunks;
@@ -1283,8 +1239,7 @@ layout (local_size_x = 32) in;
 
 void main()
 {
-    // binning dropped the work past MaxWorkTiles. the indirect dispatch has a thread per work tile,
-    // the direct one is sized on the CPU from an estimate, so it strides over whatever is left
+    // Binning dropped work past MaxWorkTiles; the direct dispatch strides over what is left.
     uint count = min(VariantCountW(0), uint(MaxWorkTiles));
     uint stride = gl_NumWorkGroups.x * 32u;
     for (uint workIdx = gl_GlobalInvocationID.x; workIdx < count; workIdx += stride)
@@ -1301,10 +1256,7 @@ void main()
 
 )";
 
-// RasteriseTile's work for one pixel, from the coverage test to the tile memory stores, leaving the
-// tile color in color. before it: position, tileOffset, and the polygon loads, polygonIdx, polyYTop
-// and polyYBot with OptFieldLoads, polygon without. SporkGL's fragment shader runs the same text
-// with its own TileDepth and the Spork hooks defined (SporkBinAfterCover needs polygonIdx either way)
+// RasteriseTile's per-pixel work, from coverage test to tile memory stores; SporkGL runs the same text.
 inline const std::string RasterisePixelBody{R"(
     uint color = 0U;
 #ifdef OptFieldLoads
@@ -1328,8 +1280,7 @@ inline const std::string RasterisePixelBody{R"(
                 || (insidePolygonInside && (spanFlags & XSpanSetup_FillInside) != 0U)))
         {
 #ifdef SporkBinAfterCover
-            // SporkGL: the bin test, only for covered pixels. its wrapper returns the tile color,
-            // and 0 is a pixel left out
+            // SporkGL: the bin test, only for covered pixels; 0 means a pixel left out.
             if (!BinnedPixel(position, polygonIdx))
                 return 0U;
 #endif
@@ -1432,8 +1383,7 @@ inline const std::string RasterisePixelBody{R"(
 #endif
             {
 #if defined(OptLinearNoDivide) && defined(ZBuffer)
-                // z-buffering only uses the factor for a perspective span's attributes, so a
-                // linear one skips the divide
+                // Z-buffering uses the factor only for a perspective span's attributes, so a linear one skips the divide.
                 int ifactor = 0;
                 if ((xspan.Flags & XSpanSetup_Linear) == 0U)
 #ifdef SporkDivB
@@ -1520,8 +1470,7 @@ inline const std::string RasterisePixelBody{R"(
 
 #ifdef UseTexture
 #ifdef OptSmall
-            // InvTextureSize has the 1/16 in it (RenderFrame). both are powers of two, so the
-            // product is exact either way
+            // InvTextureSize has the 1/16 in it; both are powers of two, so the product is exact.
             vec2 uvf = vec2(ivec2(u, v)) * InvTextureSize;
 #else
             vec2 uvf = vec2(ivec2(u, v)) * vec2(1.0 / 16.0) * InvTextureSize;
@@ -1575,8 +1524,7 @@ inline const std::string RasterisePixelBody{R"(
             {
                 color = r | (g << 8) | (b << 16) | (a << 24);
 #ifdef OptPackAttr
-                // alpha is 1 to 31 here, so the word still isn't 0. the color mask only does
-                // something to a channel past its bits, which would end up in the attributes
+                // Alpha is 1 to 31 here so the word is not 0; the color mask must not push a channel into the attributes.
                 color = (color & TileColorMask) | PackTileAttr(attr);
 #endif
 
@@ -1594,14 +1542,6 @@ inline const std::string RasterisePixelBody{R"(
 
 // the color dither, which SporkGL's fragment shader has too
 inline const std::string DitherFunctions{R"(// the vertex colors are interpolated with 3 bits below the 6 the polygon gets, which the
-// hardware drops. with ColorDither they pick between the two nearest 6 bit values with a
-// 4x4 ordered pattern over the framebuffer pixels instead, so gradients don't band. a vertex's
-// own color is (c << 4) | 0xF or 0, which minus 7 has those 3 bits clear, so it lands on the
-// same 6 bit value as without (flat polygons don't get the pattern) and the result never goes
-// past 63. the table is 7 minus a 4x4 Bayer matrix halved, so (0, 0) has 7, which gives exactly
-// the hardware's c >> 3: the low-res copy (LowResFB, what capture and GetLine read) only takes
-// the hi-res pixels at multiples of the scale, all (0, 0) in the pattern at scale 4 and 8, so
-// it stays as on hardware there instead of a level darker
 const int DitherThresholds[16] = int[16](7, 3, 6, 2, 1, 5, 0, 4, 6, 2, 7, 3, 0, 4, 1, 5);
 
 int DitherColor(int c, int threshold)
@@ -1631,8 +1571,7 @@ void RasteriseTile(uint workIdx)
 {
     uvec2 workDesc = WorkDescs[WorkDescsSortedStart + SortedWorkOffset[CurVariant] + workIdx];
 #ifdef OptFieldLoads
-    // only the words the coverage test needs are read up front, the rest once the pixel is
-    // covered. the values are the same ones
+    // Read only the words the coverage test needs up front, the rest once covered.
     uint polygonIdx = bitfieldExtract(workDesc.y, 0, PolyIdxBits);
     int polyYTop = Polygons[polygonIdx].YTop;
     int polyYBot = Polygons[polygonIdx].YBot;
@@ -1648,10 +1587,7 @@ void RasteriseTile(uint workIdx)
 
 void main()
 {
-    // the dispatch is split across Y and Z (see CalcOffsets), the last chunk can go past the end.
-    // the indirect dispatch has a group per work tile, the direct one is sized on the CPU from an
-    // estimate, so a group strides over whatever is left. the loop is the same for the whole group
-    // and RasteriseTile has no barriers
+    // The last chunk of a Y/Z split can pass the end, so a group strides over what is left.
     uint workIdx = gl_WorkGroupID.y * gl_NumWorkGroups.z + gl_WorkGroupID.z;
     uint stride = gl_NumWorkGroups.y * gl_NumWorkGroups.z;
     uint count = VariantWorkRealCount[CurVariant];
@@ -1661,10 +1597,7 @@ void main()
 
 )";
 
-// DepthBlend's visit of one polygon at one pixel, on a tile color that isn't 0. before it:
-// polygonIdx, tileColor, pixelindex for TileDepth (and AttrTiles without OptPackAttr), and the
-// pixel's color, depth, attr, stencil and prevIsShadowMask. a continue ends the visit with what it
-// changed so far, so SporkGL's fragment shader runs the same text in a loop of one
+// DepthBlend's visit of one polygon at one pixel; a continue ends it, so SporkGL runs it in a loop of one.
 inline const std::string DepthBlendVisitBody{R"(
                 uint polygonAttr = Polygons[polygonIdx].Attr;
 
@@ -1729,9 +1662,7 @@ inline const std::string DepthBlendVisitBody{R"(
                     if (srcA == 0x1F000000U)
                     {
 #ifdef OptPackAttr
-                        // only an opaque pixel's attributes are used, and only here is the
-                        // color taken whole. a blend masks the channels it reads, and a shadow
-                        // mask's 0xFFFFFFFF never gets here
+                        // Only an opaque pixel's attributes are used; a shadow mask's 0xFFFFFFFF never gets here.
                         srcAttr |= UnpackTileAttr(tileColor);
                         tileColor &= TileColorMask;
 #else
@@ -1891,11 +1822,7 @@ void main()
     uvec2 attr = uvec2(ClearAttr, 0U);
     if ((DispCnt & (1U<<14)) != 0U)
     {
-        // clear bitmap: tiled at native resolution across the whole target, scrolled by
-        // ClearAttr2 (with a wide target's centre folded in, see RenderFrame) and wrapping at
-        // 256. ScreenWidth is the tile-rounded width, so the scale comes from the height, or
-        // with a margin (whose height is rounded too) from ScreenScale.
-        // the colour is already the packed 6-bit format, the depth texel is depth24 | fog<<24
+        // Clear bitmap: tiled at native resolution, scrolled by ClearAttr2, wrapping at 256; depth texel is depth24 | fog<<24.
 #ifdef ScreenScale
         const int scale = ScreenScale;
 #else
@@ -1924,9 +1851,7 @@ void main()
 
     int resultOffset = int(gl_GlobalInvocationID.x) + int(gl_GlobalInvocationID.y) * ScreenWidth;
 #ifdef OptSecondLayer
-    // only the final pass reads this, and it's picked by the same DispCnt: the second layer's
-    // color is only used with anti-aliasing (bit 4), its depth and attributes only when fog (bit 7)
-    // is on as well. what isn't stored keeps an older frame's values, which nothing reads
+    // The second layer's color is used only with anti-aliasing, its depth and attributes only with fog too.
     ResultValue[ResultColorStart+uint(resultOffset)] = color.x;
     ResultValue[ResultDepthStart+uint(resultOffset)] = depth.x;
     ResultValue[ResultAttrStart+uint(resultOffset)] = attr.x;
@@ -2132,8 +2057,7 @@ void main()
     if (lowresCoordinateRest == ivec2(0, 0) && lowresCoordinate.x >= 0 && lowresCoordinate.x < 256
         && lowresCoordinate.y >= 0 && lowresCoordinate.y < 192)
 #elif defined(WideOutputWidth)
-    // the game only ever sees the native 256 it asked for, so capture (and GetLine) take the
-    // centre of a wide view
+    // The game sees only the native 256, so capture and GetLine take the centre of a wide view.
     const int scale = ScreenHeight/192;
     ivec2 lowresCoordinate = ivec2(gl_GlobalInvocationID.xy) / scale - ivec2(WideLowResOffset, 0);
     ivec2 lowresCoordinateRest = ivec2(gl_GlobalInvocationID.xy) % scale;
@@ -2157,10 +2081,7 @@ void main()
 
 )";
 
-// debug.melonade.computecheck: reads every setup index back through the texture buffer, the
-// way InterpSpans does (imageLoad on image unit 0) and with texelFetch (texture unit 7), into
-// two uvec4s each, which the CPU compares with what it uploaded (ComputeRenderer::RunCheck).
-// a whole program of its own, compiled only while the switch is on
+// computecheck reads each setup index back both ways and the CPU compares them; compiled only while on.
 inline const char* const CheckSetupIndices = R"(#version 320 es
 precision highp int;
 

@@ -451,9 +451,7 @@ void DSi::SetupDirectBoot()
         tsc->SetMode(0x00);
         Set_SCFG_Clock9(0x0000);
 
-        // what the launcher leaves for NDS cartridges (GBATEK, SCFG_EXT9/SCFG_EXT7): NITRO
-        // circuits, 4MB RAM, and no access to the SCFG/MBK registers. without bit 31 cleared,
-        // SCFG_A9ROM stays visible and games that check it think they run in DSi mode
+        // NDS-cartridge launcher state (GBATEK); clear bit 31 or SCFG_A9ROM makes games think they run in DSi mode.
         SCFG_EXT[0] = 0x03000000;
         SCFG_EXT[1] = 0x12A03000;
         ApplyNewRAMSize(0);

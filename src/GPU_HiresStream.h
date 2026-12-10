@@ -21,11 +21,7 @@
 
 #include "types.h"
 
-// hi-res display capture, regular display lines (see GLCompositor::PrepareHiresStream): a game can
-// send a captured image to a screen by any route (DMA through main RAM, CPU copies, remapping the
-// bank), and what proves a line shows that image is its pixels. these are the comparisons, with no
-// GL in them, on a frame's lines in the accelerated format: 3 planes of 256 words, then the
-// control word (GPU2D::SoftRenderer::DrawScanline)
+// Hi-res capture, regular display lines: pixel comparisons, with no GL, on a frame's accelerated-format lines.
 namespace melonDS::HiresStream
 {
 
@@ -37,17 +33,13 @@ inline bool IsRegularDisplay(const u32* line) noexcept
     return ((line[256*3] >> 16) & 0x3) == 1;
 }
 
-// the color a captured word shows as: unpacked to 6 bits like the native VRAM display line, so
-// the top bit (the capture's alpha) is ignored
+// The color a captured word shows as: unpacked to 6 bits like native VRAM display, ignoring the alpha bit.
 inline u32 WordColor(u16 word) noexcept
 {
     return ((word & 0x001F) << 1) | ((word & 0x03E0) << 4) | ((word & 0x7C00) << 7);
 }
 
-// whether a regular display line shows exactly this row of captured words. a pixel only qualifies
-// when the compositor's final color for it is plane 0's: plane 2's compmode is above 4
-// (kCompositePixelFS), so it reads no 3D and blends nothing. plane 0's top byte is the 2D layer
-// flags, which never reach the screen
+// Whether a display line shows exactly this row of captured words; only pixels whose final color is plane 0's count.
 inline bool LineMatchesRow(const u32* line, const u16* row) noexcept
 {
     for (int x = 0; x < 256; x++)
@@ -72,8 +64,7 @@ inline bool LineIsUniform(const u32* line) noexcept
     return true;
 }
 
-// a hi-res image's native side: Words has 256 per bank row, for the rows from RowStart on below
-// 192 (display line L can only show row L). no Words = no image
+// A hi-res image's native side: 256 words per bank row, rows from RowStart below 192; no Words means no image.
 struct Source
 {
     const u16* Words = nullptr;
@@ -87,8 +78,7 @@ struct Source
     }
 };
 
-// whether the compositor shows plane 0 as it is all along the line, so whether the line can tell
-// anything: under live 3D it's a 2D layer that may not even be visible
+// Whether the compositor shows plane 0 as is along the whole line, so the line can tell anything.
 inline bool LineIsPlain(const u32* line) noexcept
 {
     for (int x = 0; x < 256; x++)
@@ -99,17 +89,6 @@ inline bool LineIsPlain(const u32* line) noexcept
     return true;
 }
 
-// the one source a frame's lines are streamed from, or -1. screens are the frame's two halves,
-// and count is at most MaxSources. the lines that can tell are the regular display ones that are
-// plain and not uniform (uniform lines still show the image once it's picked), and the source
-// that most of them match wins. one line can't decide it: a static HUD row can equal an older
-// capture, and the top of two captures can be the same. a tie means the images look the same
-// over those lines, and the first one wins, so a bank's copy over the older scratch one.
-// a source that's matched by less than half of them isn't a stream either, as most of what's on
-// screen came from somewhere else.
-// anyDetail says whether there were such lines, so whether a -1 means the frame's lines came from
-// somewhere else or there was nothing to tell by. it stays false without any source, as nothing
-// is scanned then
 constexpr int MaxSources = 8;
 inline int FindSource(const u32* const screens[2], const Source* sources, int count, bool& anyDetail) noexcept
 {

@@ -32,68 +32,7 @@
 namespace melonDS
 {
 
-// debug only (debug.melonade.gpu2dstats, GPU::Stats2D): what a GPU 2D renderer would have to deal with
-// in a game (docs/plan-gpu-2d.md, step 1). how many lines would look different at hi-res, and how often
-// memory changes mid-frame, which forces it to draw in bands or fall back. it only counts: nothing here
-// changes emulation, runs a barrier or goes into savestates, and it's all on the emulator thread, when
-// each LineJob is built, so threaded 2D, deferred capture and the renderer make no difference.
-//
-// a BG pass reads memory as of its own line's HBlank, and a sprite pass as of the HBlank before its line
-// (sprite line 0 at VCount 262), so a change is counted at the line it first shows on. all of OBJ VRAM and
-// OAM go by sprite line. line 0 is the frame's starting state, so it's the between-frame uploads and not a
-// mid-frame change. a frame's sprite line 0 is counted in the frame before it, as it's built before
-// FinishFrame. the first frame after a reset or a load is dropped, because the flat copies' trackers and
-// the private copies below start over and everything would show as changed in it.
-//
-// approximate:
-// - VRAM goes by the flat copies' dirty sets, so it's 512-byte pages written or remapped, whatever the value
-//   and whether or not anything reads them. that's the same thing a renderer uploading from those sets would see.
-// - palette, OAM and registers are compared with the last line's, so a change undone within a line isn't seen.
-// - the affine reference points are only checked for a write without vertical mosaic on that BG.
-// - sprite features only count sprites that reach the screen, by their box. spr counts the off-screen ones too.
-//
-// one line per second per engine, as space separated key=value with commas inside a value. text through 3d
-// and the sprite fields only count while the engine is on and not forced blank. the rest count either way.
-//
-//   eng     A or B
-//   frames  frames in this line. the first average below is over all of them, not just those with any
-//   lines   lines seen, active: engine on and not forced blank
-//   disp    lines per display mode: 0,1,2,3
-//   text affrot affid ext bmp8 bmp16 large: lines per enabled layer, so a line with two layers counts twice.
-//           affrot and affid are affine layers with and without a non-identity matrix
-//   extrot bmprot largerot: how many of the ext, bmp8+bmp16 and large ones have a non-identity matrix
-//   rotbg rotobj hires: lines in display mode 1 with a non-identity BG, a non-identity sprite, or either.
-//           hires is the number of visible lines that would look different at a higher resolution
-//   bgmos objmos win blend 3d: lines with BG mosaic (on an enabled layer, size not 0), a sprite with mosaic on
-//           that line (size not 0), a window on (DISPCNT), BLDCNT effect not 0, 3D on BG0
-//   bright  lines where master brightness does something: mode 1 or 2, factor not 0
-//   cap     lines DoCapture runs for, even if the bank isn't in LCDC mode. always 0 on engine B
-//   spr vis sprrot sprid sprbmp sprmos sprwin sprsemi: per frame from OAM at sprite line 0, as avg,max:
-//           enabled sprites, those on screen, and of those: affine with a non-identity matrix, affine with
-//           identity, bitmap, mosaic (size not 0), OBJ window, semi-transparent. 0 if OBJ is off for that line
-//   bgv objv extp pal bd oam regs: lines 1-191 at which a class changed, as frames with any,avg,max per frame:
-//           BG VRAM, OBJ VRAM, extended palettes (BG and OBJ), standard palette without the backdrop, the
-//           backdrop color only, OAM, and DISPCNT/BGCNT (and the layer enable and forced blank latches)
-//   bands   the same for the distinct lines where any of those changed. the key figure
-//   bandsnb the same again without bd, for a renderer that takes the backdrop color per line
-//   scroll  the same for scroll changes on an enabled text BG or 3D BG0, per line state with no band
-//   aff     the same for matrix or reference point writes on an enabled affine, extended or large BG, no band
-//   upbg upobj: BG and OBJ VRAM dirty between frames, as avg,max KB per frame, to size uploads
-//   bandsvis as bands, but only for lines that show: on, not forced blank, display mode 1. a change on a line
-//           that doesn't show counts at the next line that does, as that one depends on it, and only if an
-//           earlier line of the frame showed, since otherwise nothing has been drawn that it could cut short.
-//           a change with no line showing after it doesn't count. capture reads lines that don't show,
-//           so with display mode 2 and capture this is too low for what the capture needs
-//   uptotal all dirty pages of the frame's checks as avg,max KB per frame: BG, OBJ and extended palettes, between
-//           frames and mid-frame. a page dirty at two checks counts twice, as a renderer uploading from
-//           each check would send it twice. it's every check, including those on lines that don't show
-//   dirtymid real: BG, OBJ and extended palette pages dirty at lines 1-191, and of those the ones whose bytes
-//           changed (against a private copy of the flats), as frames with any,avg,max pages per frame. a page
-//           dirty at two lines counts twice. realpal: the same for the two 512-byte standard palette pages,
-//           without the backdrop color
-//   log logev: the page log's size per frame as frames with any,avg,max: distinct pages that really changed
-//           mid-frame (VRAM and palette), and all of their changes (real + realpal). logkb is log in KB.
-//           logboth logbothkb logbothev, on A only: the same for both engines together
+// Debug only (debug.melonade.gpu2dstats): counts what a GPU 2D renderer would have to handle; changes no emulation.
 struct GPU2DStats
 {
     enum : u32
@@ -156,8 +95,7 @@ struct GPU2DStats
         Series Dirty, Real, RealPal, Log, LogEvents, Both, BothEvents;  // pages
     };
 
-    // the flats per engine for real, as 512-byte pages: BG, BG and OBJ extended palettes, OBJ, then the
-    // standard palette's BG and OBJ pages
+    // The flats per engine as 512-byte pages: BG, extended palettes, OBJ, then the standard palette pages.
     enum : u32 { Flat_BG = 0, Flat_BGExtPal, Flat_OBJExtPal, Flat_OBJ, Flat_Count };
     static constexpr u32 FlatPages[2][Flat_Count] = {{1024, 64, 16, 512}, {256, 64, 16, 256}};
     static constexpr u32 PalettePage = 1616, PageWords = (1618 + 63) / 64, ShadowPages = 1616 + 592;
@@ -203,8 +141,7 @@ struct GPU2DStats
         LogFrames = logFrames;
     }
 
-    // after the flat copy: which of the dirty pages really changed. the private copy is taken whole the
-    // first time, then only the dirty pages, and the flats only change at these copies
+    // After the flat copy: which dirty pages really changed, against a private copy taken whole the first time.
     void NoteCopied(u32 num, u32 flat, const u8* data, const u64* bits, u32 words) noexcept
     {
         if (!Shadow)
@@ -240,8 +177,7 @@ struct GPU2DStats
         }
     }
 
-    // GPU::MakeVRAMFlat_2DBGCoherent, with the dirty sets it just worked out, which nothing else can get
-    // once DeriveState has cleared the banks' bits. they're per engine and BG or OBJ already
+    // Dirty sets from MakeVRAMFlat_2DBGCoherent, which nothing else can get once DeriveState clears the bank bits.
     void NoteBGDirty(u32 num, const u64* bits, u32 words, const u64* bgExtBits, u32 bgExtWords, const u64* objExtBits, u32 objExtWords) noexcept
     {
         Engines[num].BGPages = CountPages(bits, words);
@@ -499,8 +435,7 @@ private:
             affine = affine || u.BGRotA[i] != p.BGRotA[i] || u.BGRotB[i] != p.BGRotB[i]
                 || u.BGRotC[i] != p.BGRotC[i] || u.BGRotD[i] != p.BGRotD[i];
 
-            // Unit::PostDrawScanline advances them by B and D on every line the layer is enabled, so
-            // anything else was a write. with vertical mosaic the latched ones don't follow along
+            // PostDrawScanline advances them by B and D every enabled line, so any other change was a write.
             if ((u.BGCnt[layer] | p.BGCnt[layer]) & 0x0040)
                 continue;
             bool advanced = p.LayerEnable & (4 << i);

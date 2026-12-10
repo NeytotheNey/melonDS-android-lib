@@ -1,5 +1,4 @@
-/* Flat image at LOAD_ADDR (set with --defsym), .bss included as zeros so the
-   direct boot's copy clears it. */
+/* Flat image at LOAD_ADDR with .bss as zeros, so the direct boot's copy clears it. */
 ENTRY(_start)
 SECTIONS
 {

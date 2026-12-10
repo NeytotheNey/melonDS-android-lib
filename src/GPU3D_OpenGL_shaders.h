@@ -58,9 +58,7 @@ void main()
 }
 )";
 
-// clear bitmap (DISP3DCNT bit 14): the colour and depth bitmaps are slots 2 and 3 of texture
-// VRAM, which TexMem already holds (R8UI, 1024 bytes per row), so they are fetched from there
-// instead of being converted and uploaded separately like upstream's GL renderer does
+// Clear bitmaps are read from TexMem slots 2 and 3, not uploaded separately.
 const char* kClearBitmapVS = kShaderHeader R"(
 
 in vec2 vPosition;
@@ -96,8 +94,7 @@ uint ReadTexVRAM16(int addr)
 
 void main()
 {
-    // native pixel, scrolled by the clear attributes, wrapping at 256 both ways.
-    // our targets keep DS line 0 at row 0, so no Y flip
+    // Native pixel, scrolled by the clear attributes and wrapped at 256; no Y flip.
     int x = ((int(gl_FragCoord.x) / uScale) + uOffset.x) & 0xFF;
     int y = ((int(gl_FragCoord.y) / uScale) + uOffset.y) & 0xFF;
     int addr = ((y << 8) + x) << 1;
@@ -158,17 +155,10 @@ layout(std140) uniform uConfig
 
 layout(location = 0) out vec4 oColor;
 
-// GPU::GLEdgeMark (E1, GLRenderer::RenderSceneChunk): uEdgeScale, the neighbor offset, one DS
-// pixel in target pixels (the 3D scale, wide views too). uClearPolyID and uClearDepth: what a
-// neighbor outside the target reads, the clear plane's ID and depth, as the software renderer
-// fills its screen borders with (texelFetch outside a texture is undefined in GLES). uDepthUnbias:
-// what SetPolygonDepthBias moved a depth-equal polygon's depth nearer by (0x200 Z, 0xFF W, in
-// depth units), added back where attr G says the opaque draw was biased (kRenderFS's EdgeAttrG),
-// so a coplanar decal compares with its own depth, as the software renderer stores it
+// texelFetch outside a texture is undefined in GLES, so outside neighbors read the clear plane's values.
 uniform int uEdgeScale;
 uniform float uDepthUnbias;
-// GPU::GLEdgeFast bit 0: pixels without the flag are discarded right after the attr fetch, before
-// the depth fetch (the same result: the blend leaves them as they are)
+// Pixels without the edge flag are discarded before the depth fetch.
 uniform int uEdgeFast;
 uniform int uClearPolyID;
 uniform float uClearDepth;
@@ -327,14 +317,6 @@ void main()
 }
 )";
 
-// the frame's depth for the frontend's depth of field (GLRenderer::ResolveDepth), into an RGBA8
-// target: the window depth's 24 bits in RGB, high byte in R, and in A the flags, of which these are
-// set here (see kCompositorDepthFS for the others): 4 for a W-buffered frame, 8 for a pixel whose
-// depth a polygon under another camera than the frame's wrote (attr A 1, GLRenderer::TagCamera),
-// 16 for one in such a polygon's sun shadow (attr A 0.5, GLRenderer::DrawSunShadows), 32 for one a
-// light texture's polygon wrote (attr A 0.25, GLRenderer::VtxAttr_Light), and 64 for one a UI
-// texture's polygon wrote (attr A 0.125, GLRenderer::VtxAttr_Ui), which the compositor's depth pass
-// hands over as 2D. attr A is RGBA8, so the thresholds sit halfway between the steps
 const char* kDepthResolveFS = kShaderHeader R"(
 
 precision highp float;
@@ -350,9 +332,7 @@ void main()
 {
     ivec2 coord = ivec2(gl_FragCoord.xy);
     float depth = texelFetch(DepthBuffer, coord, 0).r;
-    // the DS's 24-bit depth z: the render shaders write z / 2^24, which the depth buffer stores as
-    // round(z * (2^24 - 1) / 2^24), one below z from 2^23 up. sampled as that over 2^24 - 1 and rounded
-    // to fp32, times 2^24 (exact) is z again, or z + 0.5 below 2^23, which int() drops
+    // The depth buffer rounds z / 2^24, so this recovers z exactly (int() drops the leftover 0.5).
     int value = min(int(depth * 16777216.0), 0xFFFFFF);
     float tag = texelFetch(AttrBuffer, coord, 0).a;
     int flags = (uWBuffer != 0 ? 4 : 0) | (tag > 0.75 ? 8 : (tag > 0.375 ? 16 : (tag > 0.1875 ? 32 : (tag > 0.0625 ? 64 : 0))));
@@ -390,8 +370,7 @@ smooth out vec4 fColor;
 smooth out vec2 fTexcoord;
 flat out ivec3 fPolygonAttr;
 
-// shifts the polygon's depth, in DS depth units. only set for the depth-equal margin of shadow
-// masks and shadows (GLRenderer::SetDepthBias), 0 otherwise
+// Shifts the polygon depth in DS depth units; only non-zero for shadow depth-equal margins.
 uniform float uDepthBias;
 )";
 
@@ -404,20 +383,15 @@ precision mediump usampler2D;
 uniform usampler2D TexMem;
 uniform sampler2D TexPalMem;
 #ifdef TexCache
-// GPU::GLTexCache (T2, GLRenderer::BuildRenderShader): the decoded texel heap (RGBA8UI, 1024 wide,
-// mediump like TexMem) and the palette 256 entries a row, declared like TexPalMem so its fetches
-// come back at the same precision
+// Decoded texel heap and palette, declared like TexMem so fetches have the same precision.
 uniform usampler2D TexHeap;
 uniform sampler2D TexPalLinear;
 #ifdef TexColorPlane
-// GPU::GLTexCache 128 (T2 step 4a, measurement only): the heap's color plane, the same size and
-// offsets as TexHeap, each texel's palette word as TexPalLinear holds it (RGB5_A1, the same 16 bits)
-// with A the record's 0/1 alpha. declared like TexPalMem and TexPalLinear, the same precision
+// Heap color plane: each texel's palette word, same precision as TexPalLinear.
 uniform sampler2D TexColor;
 #endif
 #ifdef TexWrapVS
-// GPU::GLTexCache 64 (T2 step 3): kRenderVS's per-polygon wrap constants, (P.x, P.y, R.x, R.y).
-// all within [-1, 2047], so mediump (16 bits on the phones) holds them exactly
+// Per-polygon wrap constants, all in [-1, 2047], so mediump holds them exactly.
 flat in mediump ivec4 fTexWrap;
 #endif
 #endif
@@ -440,8 +414,7 @@ smooth in vec2 fTexcoord;
 flat in ivec3 fPolygonAttr;
 
 #ifdef FramebufferFetch
-// GPU::GLTransSkip bit 2 (GLRenderer::BuildRenderShader's fetch build): oColor starts out as the
-// color target's value (GL_EXT_shader_framebuffer_fetch)
+// oColor starts as the color target's value (GL_EXT_shader_framebuffer_fetch).
 layout(location = 0) inout highp vec4 oColor;
 #else
 layout(location = 0) out vec4 oColor;
@@ -640,12 +613,7 @@ vec4 TextureFetch_Direct(ivec2 addr, ivec4 st, int wrapmode)
 }
 
 #if defined(TexProbeFetch)
-// GPU::GLTexProbe 1 (T2 measurement probe, GLRenderer::BuildRenderShader, renders wrong on purpose):
-// what a lookup into decoded RGBA textures would cost at most, one texelFetch from a float sampler
-// that's bound anyway (TexPalMem, 1024 x 48), at the texcoord's texel masked into its first 32 rows so
-// neighboring fragments read neighboring texels as with a real texture. no wrap, no format decode,
-// no palette fetch. alpha 1: the per-texel alpha (color 0, A3I5/A5I3, direct's bit, 4x4 mode 3) needs
-// the decoded texel, and the polygon's own alpha still decides the pass through modulate and decal
+// Measurement probe, renders wrong on purpose: one texelFetch in place of the texture lookup.
 vec4 TextureProbe(vec2 st)
 {
     return vec4(texelFetch(TexPalMem, ivec2(st) & ivec2(0x3FF, 0x1F), 0).rgb, 1.0);
@@ -657,11 +625,7 @@ vec4 TextureProbe(vec2 st)
     return vec4(1.0);
 }
 #elif defined(TexProbeWrap) || defined(TexProbeChain)
-// GPU::GLTexProbe 3 and 4 (T2 measurement probes, render wrong on purpose): both wrap the texcoord
-// with the old path's code first. 3 then makes probe 1's one fetch at the wrapped texel (masked into
-// TexPalMem's first 32 rows), so 1 against 3 is the wrap. 4 instead makes two dependent fetches like
-// T2's: a TexMem byte at I8's address from the wrapped texel and the VRAM offset, then the palette
-// entry it indexes as I8 does, alpha 1, with no kind branches or alpha decode
+// Measurement probes 3 and 4, render wrong on purpose: the wrap plus one or two fetches.
 vec4 TextureProbe(vec2 st)
 {
     int attr = int(fPolygonAttr.z << 16);
@@ -684,23 +648,11 @@ vec4 TextureProbe(vec2 st)
 #endif
 
 #ifdef TexCache
-// GPU::GLTexCache (T2 step 1): a polygon whose texture is in the heap (fPolygonAttr.y is
-// 0x40000000 | its block's offset) reads the texel's record, decoded on the CPU from the integer
-// code of the TextureFetch_* above (GPU3D_OpenGLTexHeap.cpp), and runs that fetch's float tail on
-// it, written as it is there: the same wrap, the same palette words fetched at the same precision
-// and the same expressions, so the color comes out the same. a record's A & 7 is its kind:
-// 0 palette with alpha 0/1 in B, 1 palette with alpha 0..31 in B (A3I5, A5I3), 2 direct color,
-// 3 4x4 half and half, 4 4x4 5:3, 5 4x4 3:5 (color 1 is the entry after color 0), 6 transparent
+// The record kind table is in docs/code-notes.md.
 vec4 TextureLookup_Cached(vec2 st)
 {
 #ifdef TexWrapVS
-    // GPU::GLTexCache 64 (T2 step 3): TexcoordWrap without branches, from kRenderVS's constants.
-    // per axis, P is the mask (m = size-1 for repeat, 2m+1 for repeat and flip, -1 for clamp), R the
-    // mirror (2m+1 for flip, else size) and H = R + P the clamp's top (4m+2, 2m+1, m). repeat:
-    // c & m. flip: u = c & (2m+1) is mirrored by min(u, u ^ (2m+1)) = min(u, 2m+1-u). clamp:
-    // clamp(c, 0, m), and u ^ size = u + size leaves the min alone. the same texel as TexcoordWrap
-    // for every int c (checked for all c in [-2^24, 2^24] and 2^24 random ints, every size and
-    // mode). R.x's top bit is log2(tw) in every mode, so the row is a shift
+    // Branchless TexcoordWrap from per-polygon constants; same texel as TexcoordWrap for every int c.
     ivec4 w = fTexWrap;
     ivec2 c = ivec2(st);
     ivec2 u = clamp(c & w.xy, ivec2(0), w.zw + w.xy);
@@ -719,15 +671,10 @@ vec4 TextureLookup_Cached(vec2 st)
     int a = (fPolygonAttr.y & 0x3FFFFF) + ((c.y * tw) + c.x);
 #endif
 #ifdef TexColorPlane
-    // GPU::GLTexCache 128 (T2 step 4a): a polygon whose texture has a color plane (I2, I4, I8: bit
-    // 22 of fPolygonAttr.y; A3I5, A5I3: bits 22 and 23) reads the palette word straight from it, so
-    // there's no dependent fetch. rgb is kind 0's and 1's (the same word, format and precision as
-    // their TexPalLinear fetch), A is kind 0's 0/1 alpha; with bit 23 the alpha is kind 1's, from
-    // the record at the same address
+    // Polygons with a color plane read the palette word directly, with no dependent fetch.
     ivec2 ta = ivec2(a&0x3FF, a>>10);
 #ifdef TexColorOnly
-    // GPU::GLTexCache 256 (debug, measurement): built without the record path. polygons without the
-    // color plane never draw with this build (AssignTexCache gives them RenderKey_TexFull)
+    // Debug build without the record path; polygons lacking a color plane never draw with it.
     {
 #else
     if ((fPolygonAttr.y & 0x400000) != 0)
@@ -787,9 +734,7 @@ vec4 TextureLookup_Nearest(vec2 st)
 #if defined(TexProbeFetch) || defined(TexProbeConst) || defined(TexProbeWrap) || defined(TexProbeChain)
     return TextureProbe(st);
 #elif defined(TexCacheOnly)
-    // GPU::GLTexCache step 2 (GLRenderer::BuildRenderShader): no old path here. only polygons the heap
-    // serves (and untextured ones) draw with this build; the others carry RenderKey_TexFull and draw
-    // with the twin built without TexCacheOnly
+    // Debug build without the old path; polygons the heap can't serve use the TexFull twin.
     return TextureLookup_Cached(st);
 #else
 #ifdef TexCache
@@ -821,9 +766,7 @@ vec4 TextureLookup_Nearest(vec2 st)
 #endif
 }
 
-// not called (FinalColor's call is commented out). with GPU::GLTexCache, fPolygonAttr.y can be a heap
-// word (0x40000000 | offset) instead of a VRAM offset, which this reads as an offset: before using it
-// again, give it TextureLookup_Nearest's TexCache branch or keep the cache off
+// Not called: it can't read heap words (0x40000000 | offset); add the TexCache branch before use.
 vec4 TextureLookup_Linear(vec2 texcoord)
 {
 #if defined(TexProbeFetch) || defined(TexProbeConst) || defined(TexProbeWrap) || defined(TexProbeChain)
@@ -998,9 +941,7 @@ vec4 FinalColor()
 )";
 
 
-// the render shaders come in a Z-buffer and a W-buffer build (WBuffer defined by
-// BuildRenderShader); the pass (opaque / translucent / shadow mask) is picked per draw
-// through uRenderMode, as upstream does, instead of a program per combination
+// Z-buffer and W-buffer builds; the pass is picked per draw by uRenderMode, as upstream does.
 const char* kRenderVS = R"(
 
 #ifdef WBuffer
@@ -1008,13 +949,11 @@ smooth out float fZ;
 #endif
 
 #ifdef EdgeMark
-// GPU::GLEdgeMark 1 (E1): where the polygon's outline is in EdgeTex, the same for each of its
-// vertices (GLRenderer::BuildEdges), for kRenderFS's EdgeFlag
+// Where the polygon's outline is in EdgeTex, the same for each vertex.
 in uint vEdgeInfo;
 flat out highp uint fEdgeInfo;
 #ifdef EdgeLines
-// GPU::GLEdgeFast bit 1: the outline of a polygon with up to 4 edges, as kRenderFS's EdgeFlag reads
-// it from EdgeTex otherwise, (nx, ny, c) an edge packed into 12 floats (GLRenderer::BuildEdges)
+// Outline of a polygon with up to 4 edges, packed into 12 floats, in place of the EdgeTex read.
 in vec4 vEdgeLine0;
 in vec4 vEdgeLine1;
 in vec4 vEdgeLine2;
@@ -1025,10 +964,7 @@ flat out highp vec4 fEdgeLine2;
 #endif
 
 #ifdef TexWrapVS
-// GPU::GLTexCache 64 (T2 step 3): the per-polygon part of TexcoordWrap for the heap's lookup
-// (kRenderFSCommon's TextureLookup_Cached), once a vertex instead of once a fragment. (P, R) for
-// one axis of size 1 << k, mode as TexcoordWrap's (bit 0 repeat, bit 2 flip). the same for every
-// vertex of a polygon, so flat. polygons the heap doesn't serve get them too, unused
+// Per-polygon part of TexcoordWrap, flat across vertices; polygons the heap doesn't serve get unused values.
 flat out mediump ivec4 fTexWrap;
 
 ivec2 TexWrapAxis(int k, int mode)
@@ -1052,8 +988,7 @@ void main()
     fpos.z = 0.0;
     fZ = (float(vPosition.z << zshift) + uDepthBias) / 16777216.0;
 #else
-    // the shift is at most 8 here (24-bit depths), and bits 0-3 and 20-23 are the ones it drops,
-    // with GPU::PreciseDepth (0 without it, GLRenderer's PackDepth)
+    // The shift is at most 8 here; it drops bits 0-3 and 20-23.
     int zshift = (attr >> 16) & 0xF;
     uint zlow = uint((attr & 0xF) | ((attr >> 16) & 0xF0));
     fpos.z = ((float((vPosition.z << zshift) | zlow) + uDepthBias) / 8388608.0) - 1.0;
@@ -1092,16 +1027,6 @@ smooth in float fZ;
 #endif
 
 #ifdef EdgeMark
-// GPU::GLEdgeMark (E1, GLRenderer::BuildEdges): the edge flag of an opaque fragment. set
-// when one of its four neighbors one DS pixel away (uEdgeScale target pixels, the edge pass's
-// offset) is outside the polygon, the hi-res form of the software renderer's flags (span ends, top
-// and bottom rows). EdgeTex holds the polygon's outline only, so the fan's inner diagonals don't
-// count: one texel an edge, (nx, ny, c), its inward unit normal and c = -dot(n, v0) - reach, reach
-// being how far the farthest of the four neighbors is from the edge's line, scale * max(|nx|, |ny|),
-// plus a little for neighbors right on it. a neighbor is outside an edge's half plane when
-// dot(n, p) + c < 0. fEdgeInfo: the first texel (low 16 bits) and the edge count (high bits);
-// a count of 0 (lines, polygons without area, every polygon with GPU::GLEdgeMark 2) flags every
-// fragment
 flat in highp uint fEdgeInfo;
 uniform highp sampler2D EdgeTex;
 #ifdef EdgeLines
@@ -1144,8 +1069,7 @@ float EdgeFlag()
     return 0.0;
 }
 
-// attr G: (2 * edge flag + depth biased) / 3, which the edge pass decodes (kFinalPassEdgeFS's
-// AttrG). the bias bit lets it compare a depth-equal polygon with the depth the DS would store
+// Attr G is (2 * edge flag + depth biased) / 3, decoded by the edge pass.
 float EdgeAttrG()
 {
     return (EdgeFlag() * 2.0 + (uDepthBias != 0.0 ? 1.0 : 0.0)) / 3.0;
@@ -1155,11 +1079,7 @@ float EdgeAttrG()
 #define EDGE_ATTR_G 0.0
 #endif
 
-// attr A, which the depth resolve turns into a flag (kDepthResolveFS): 1 for a polygon built under another camera than the
-// scene's (GLRenderer::VtxAttr_OtherCamera, bit 30 of the attribute word), and 0.5 for a sun shadow GLRenderer::DrawSunShadows
-// draws (VtxAttr_SunShadow, bit 13), which keeps the larger of the two, so a shadow over a light wins. 0.25 for a light texture's
-// polygon (VtxAttr_Light, bit 12), unless it's under another camera. 0.125 for a UI texture's (VtxAttr_Ui, bit 10), whatever its
-// camera, as it's 2D to the effects (no sun shadow is drawn over one in front of the scene). written where the polygon writes depth
+// Attr A tag for the depth resolve: 1 other camera, 0.5 sun shadow, 0.25 light texture, 0.125 UI texture.
 float DepthTag()
 {
     if ((fPolygonAttr.x & 0x2000) != 0) return 0.5;
@@ -1169,10 +1089,7 @@ float DepthTag()
 }
 
 #ifdef NoDiscard
-// GPU::GLNoDiscard (R1 step 1, GLRenderer::BuildRenderShader's nodiscard build, Z-buffer only): the
-// opaque pass of polygons whose fragments always come out at alpha 31, so it's the opaque branch
-// below without its discard, and no other branch, so nothing in the program discards and the GPU
-// can test depth before the shader runs
+// Opaque pass for always-alpha-31 polygons: no discard, so the GPU can test depth early.
 void main()
 {
     vec4 col = FinalColor();
@@ -1216,11 +1133,7 @@ void main()
             oAttr.a = DepthTag();
 
 #ifdef FramebufferFetch
-            // the blend GLRenderer's fixed-function state does (GL_FUNC_ADD with SRC_ALPHA,
-            // ONE_MINUS_SRC_ALPHA when DISP3DCNT bit 3 is on, ONE, ZERO when off; GL_MAX on alpha),
-            // done here with blending off so a destination alpha of 0 can write the source as it is,
-            // like the software renderer's AlphaBlend and the clear0 pass this replaces. the same
-            // expression as the blend equation, so rounding should match it
+            // Same blend as the fixed-function state, done here so a destination alpha of 0 writes the source as is.
             vec4 dst = oColor;
             if (dst.a > 0.0 && (uDispCnt & (1<<3)) != 0)
                 col.rgb = col.rgb * col.a + dst.rgb * (1.0 - col.a);
@@ -1239,9 +1152,7 @@ void main()
 )";
 
 #ifdef MELONADE_DEBUG_TOOLS
-// debug only (GPU::SceneStats 2, GLFragCounter): GLRenderer::BuildRenderShader's counting build puts
-// this between kRenderFSCommon and kRenderFS, and kRenderFSFragCountHit first in kRenderFS's main.
-// the normal build's source stays as it is
+// Debug only: the counting build splices this between kRenderFSCommon and kRenderFS.
 const char* kRenderFSFragCount = R"(
 
 layout(std430, binding = 0) buffer FragCounts
@@ -1253,8 +1164,7 @@ uniform int uFragPass;
 
 const char* kRenderFSFragCountHit = "\n    atomicAdd(uFragCount[uFragPass], 1u);\n";
 
-// the covered pixel count: drawn over the whole target with the stencil test set to pass where a
-// polygon drew, and early fragment tests so only those run
+// Covered pixel count: stencil passes where a polygon drew, with early fragment tests.
 const char* kCoverVS = kShaderHeader R"(
 
 in vec2 vPosition;
@@ -1285,9 +1195,7 @@ void main()
 }
 )";
 
-// the covered pixel count when the clear plane's alpha is 0, where the shadow masks of pass 2 leave
-// stencil values the count above can't tell from polygons: every polygon pixel has alpha 1 or more
-// then and a clear pixel 0, so it counts the color target's pixels with alpha, before fog changes it
+// Covered count when clear alpha is 0: counts color target pixels with alpha, before fog.
 const char* kCoverAlphaCS = kShaderHeader R"(
 
 precision highp float;

@@ -72,14 +72,11 @@ private:
     bool LiteralOptimizations = false;
     bool BranchOptimizations = false;
     bool FastMemory = false;
-    // melonade: multi-register loads (LDM, POP, Thumb LDMIA) take the fastmem path on ARM64 as well as stores.
-    // Not part of JITArgs, so the app's JITArgs stay as they are; an A/B switch (debug.melonade.ldmfast)
+    // melonade: LDM/POP loads take the fastmem path on ARM64; switch debug.melonade.ldmfast.
     bool FastBlockLoads = true;
-    // melonade: block transfers on the slow path done straight in host memory when every word is in one plain region
-    // (DirectBlockTransfer9/7 in ARMJIT.cpp); an A/B switch (debug.melonade.ldmdirect)
+    // melonade: slow-path block transfers go straight to host memory in one plain region; switch debug.melonade.ldmdirect.
     bool DirectBlockTransfers = true;
-    // melonade: ARM64, a block exit looks up and jumps to the next block itself (Compiler::Gen_DispatchStubs) instead of
-    // going back to the Execute loop for it; same emulation either way. An A/B switch (debug.melonade.jitdispatch)
+    // melonade: ARM64 block exits jump to the next block themselves; switch debug.melonade.jitdispatch.
     bool JitDispatch = true;
 
 public:
@@ -102,11 +99,11 @@ public:
     void SetLiteralOptimizations(bool enabled) noexcept;
     void SetBranchOptimizations(bool enabled) noexcept;
     void SetFastMemory(bool enabled) noexcept;
-    // ARM64 only (x64 always has loads on the fast path). Blocks already compiled are thrown away when it changes
+    // ARM64 only (x64 always has loads on the fast path); changing it discards the compiled blocks.
     void SetFastBlockLoads(bool enabled) noexcept;
     // read on every slow block transfer, so it can change at any time; nothing compiled depends on it
     void SetDirectBlockTransfers(bool enabled) noexcept { DirectBlockTransfers = enabled; }
-    // ARM64 only (no effect on x64). Read when a block compiles, so blocks already compiled are thrown away when it changes
+    // ARM64 only (no effect on x64); it is read at compile time, so changing it discards the compiled blocks.
     void SetJitDispatch(bool enabled) noexcept;
     // melonade: LDMSTATS lines on the slow block transfers (ARMJIT_LdmStats.h, debug.melonade.ldmstats); clears the counts
     void SetLdmStats(bool enabled) noexcept;

@@ -617,12 +617,7 @@ void Compiler::Comp_Mul_Mla(bool S, bool mla, ARM64Reg rd, ARM64Reg rm, ARM64Reg
     }
     else
     {
-        // ARM7 multiplies stop early. W0 = index of the multiplier's highest
-        // bit that differs from its sign bit (0 if none), so W0 >> 3 is the
-        // number of extra internal cycles: 0 when bits 31-8 are all 0s or
-        // all 1s, 1 for bits 31-16, 2 for bits 31-24, else 3.
-        // Thumb MUL (Rd = Rd * Rm) is timed on Rd, passed here as rm, and
-        // the interpreter only checks it for leading 0s there.
+        // W0 >> 3 is the extra internal cycles of an ARM7 multiply, which stops early on the multiplier's leading bits.
         if (Thumb)
             ORRI2R(W0, rm, 1);
         else
@@ -649,10 +644,7 @@ void Compiler::Comp_Mul_Mla(bool S, bool mla, ARM64Reg rd, ARM64Reg rm, ARM64Reg
     Comp_MulClearCarry7(S);
 }
 
-// The ARM7 clears C on a flag-setting multiply, like the interpreter's
-// SetC(0). The decoder only lists N and Z as written by multiplies, so
-// SetFlags never has C here and we can't tell whether it gets read; always
-// clear it. That's still exact, since liveness treats C as passing through.
+// Always clear C: the ARM7 does on flag-setting multiplies, and the decoder never lists C.
 void Compiler::Comp_MulClearCarry7(bool S)
 {
     if (S && Num == 1)
@@ -679,8 +671,7 @@ void Compiler::A_Comp_Mul_Long()
     }
     else
     {
-        // Same early termination as Comp_Mul_Mla. UMULL/UMLAL only stop
-        // early on leading 0s, SMULL/SMLAL on leading 0s or 1s.
+        // UMULL/UMLAL stop early on leading 0s, SMULL/SMLAL on leading 0s or 1s.
         if (sign)
         {
             EOR(W0, rs, rs, ArithOption(rs, ST_ASR, 31));

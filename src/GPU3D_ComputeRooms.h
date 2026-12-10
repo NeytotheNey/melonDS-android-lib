@@ -23,11 +23,7 @@
 
 #include "types.h"
 
-// the compute renderer's work buffers start small and grow (ComputeRenderer::GrowWorkBuffers),
-// and a game that needs more grows on the same frame every time, often mid-animation (White 2's
-// title at 8x: 140-180 ms). this remembers the room each game grew to, per everything that changes
-// what a room means, so the next start allocates it up front, at the first frame. a small file
-// next to the program cache (OpenGL::SetShaderCachePath): a bad one is just no rooms
+// Remembers the room each game grew to, per key, so the next start allocates it up front; a bad file means no rooms.
 namespace melonDS::ComputeWorkRooms
 {
 
@@ -48,13 +44,10 @@ struct Key
 // the file, empty (the default) for none. read at the first Find or Remember
 void SetPath(const std::string& path);
 
-// the rooms remembered for key, which are whole steps (a layer of work tiles, a 64th of the spans)
-// no bigger than the key's most. a stamp that fell behind is written back, so a game that never
-// grows again isn't the first one dropped
+// Rooms remembered for key, whole steps no bigger than its most; stale stamps are written back.
 bool Find(const Key& key, int& workTiles, int& spans);
 
-// after a grow: keeps the larger of what's remembered and each of these (0, a buffer that has no
-// storage, is none), and writes the file if that grew
+// After a grow keep the larger of old and new rooms (0 means none) and write the file if it grew.
 void Remember(const Key& key, int workTiles, int spans);
 
 }
