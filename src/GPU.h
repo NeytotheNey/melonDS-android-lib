@@ -913,6 +913,10 @@ public:
     // frame, so each frame scans afresh. any nonzero value turns step 1 on (2 acts as 3). only
     // changed by a debug switch
     int GLNoDiscard = 3;
+    // OpenGL renderer: orphan ShaderConfigUBO with GL_MAP_INVALIDATE_BUFFER_BIT before mapping
+    // each frame, so drivers don't stall waiting for the previous frame's draws to finish reading
+    // it. 1 on by default, 0 for A/Bs (old GL_MAP_WRITE_BIT map)
+    int GLBufOrphan = 1;
     // OpenGL renderer, floor seams (docs/plan-gl-floor-seams.md), a sum of bits. GL only fills pixels
     // whose center is inside a polygon, where the DS fills each span from the left edge's pixel to the
     // right edge's inclusive, so where a T-junction's vertex is rounded off its neighbor's edge
@@ -989,6 +993,12 @@ public:
     // set by the frontend before each frame, for Comp1x 1 and 2: whether everything that shows the
     // output can show a half drawn at 1x. off, every half is drawn in full
     bool Comp1xFrontend = false;
+    // GLCompositor: skip compositing DS halves that no active display surface shows (CompShownHalves).
+    // 1 on by default, 0 draws both halves as before (for A/Bs)
+    int CompSkipHidden = 1;
+    // GLCompositor: which DS halves active display surfaces show (bit 0 top, bit 1 bottom), set by
+    // the frontend before each frame; 3 (both) when unknown or capturing a full-frame screenshot
+    int CompShownHalves = 3;
     // OpenGL and compute renderers, wide view: the field edge carry. a line of unit A on the top
     // screen sets control word bits 19 (left) and 20 (right) by PokeDaisy's field carry rule
     // (SoftRenderer::WideFieldBits), and the GL compositor repeats that side's last two columns, as
@@ -1249,9 +1259,11 @@ public:
     // it off (DebugProperties) to compare
     bool BlitAfterReadback = true;
     // compute renderer: before mapping the capture readback, poll a fence for up to this many µs
-    // (yielding in between) instead of sleeping in the driver's map, which keeps the emulator
-    // thread's clock up. 0 = no fence, no poll. only changed by a debug switch
-    int CaptureSpinUs = 6000;
+    // (yielding in between) instead of sleeping in the driver's map. -1 (default) picks by GPU
+    // (0 on NVIDIA Tegra, where spinning burns ~5-6 ms/frame with no FPS gain; 6000 elsewhere so
+    // short waits don't drop the emulator thread's CPU clock), 0 disables the fence and poll
+    // everywhere, and 1..20000 sets the spin cap in µs. only changed by a debug switch
+    int CaptureSpinUs = -1;
 
     // hi-res display capture, OpenGL and compute renderers: the GL compositor keeps an upscaled
     // shadow copy of the banks (A-D) display capture writes, redone each capture frame from the

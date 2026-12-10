@@ -1412,6 +1412,23 @@ void ClipSegment(V* outbuf, V* vin, V* vout)
 template<int comp, bool attribs, typename V>
 int ClipAgainstPlane(const GPU3D& gpu, V* vertices, int nverts, int clipstart)
 {
+    if (nverts >= clipstart)
+    {
+        bool allInside = true;
+        for (int i = clipstart; i < nverts; i++)
+        {
+            const s32 w = vertices[i].Position[3];
+            const s32 p = vertices[i].Position[comp];
+            if (w < 0 || p > w || p < -w)
+            {
+                allInside = false;
+                break;
+            }
+        }
+        if (allInside)
+            return nverts;
+    }
+
     V temp[10];
     int prev, next;
     int c = clipstart;
@@ -1505,6 +1522,23 @@ int ClipPolygon(GPU3D& gpu, V* vertices, int nverts, int clipstart)
     // TODO: the hardware seems to use a different algorithm. it reacts differently to vertices with W=0
     // some vertices that should get Y=-0x1000 get Y=0x1000 for some reason on hardware. it doesn't make sense.
     // clipping seems to process the Y plane before the X plane.
+
+    // Skip all three clipping passes when every vertex is already inside the positive-W frustum.
+    bool allInside = true;
+    for (int i = clipstart; i < nverts; i++)
+    {
+        const s32 w = vertices[i].Position[3];
+        if (w < 0 ||
+            vertices[i].Position[0] > w || vertices[i].Position[0] < -w ||
+            vertices[i].Position[1] > w || vertices[i].Position[1] < -w ||
+            vertices[i].Position[2] > w || vertices[i].Position[2] < -w)
+        {
+            allInside = false;
+            break;
+        }
+    }
+    if (allInside)
+        return nverts;
 
     // Z clipping
     nverts = ClipAgainstPlane<2, attribs>(gpu, vertices, nverts, clipstart);
@@ -1818,43 +1852,39 @@ void GPU3D::SubmitPolygon() noexcept
         // note: the DS performs these divisions using a 32-bit divider
         // thus, if W is greater than 0xFFFF, some precision is sacrificed
         // to make the numbers fit into the divider
-        u32 posX, posY;
         u32 w = vtx->Position[3];
         if (w == 0)
         {
-            posX = 0;
-            posY = 0;
+            vtx->FinalPosition[0] = 0;
+            vtx->FinalPosition[1] = 0;
         }
         else
         {
-            posX = vtx->Position[0] + w;
-            posY = -vtx->Position[1] + w;
-            u32 den = w;
-
-            if (w > 0xFFFF)
+            u32 rawX = (u32)(vtx->Position[0] + w);
+            u32 rawY = (u32)(-vtx->Position[1] + w);
+            if (w <= 0xFFFF && (rawX | rawY) < 0x800000)
             {
-                posX >>= 1;
-                posY >>= 1;
-                den  >>= 1;
+                // Derive both native and hi-res positions from one division per axis.
+                u64 hiresX = (((u64)(rawX * Viewport[4])) << 3) / w;
+                u64 hiresY = (((u64)(rawY * Viewport[5])) << 3) / w;
+                vtx->FinalPosition[0] = (u32)((hiresX >> 4) + Viewport[0]) & 0x1FF;
+                vtx->FinalPosition[1] = (u32)((hiresY >> 4) + Viewport[3]) & 0xFF;
+                vtx->HiresPosition[0] = (u32)(hiresX + (Viewport[0] << 4)) & 0x1FFF;
+                vtx->HiresPosition[1] = (u32)(hiresY + (Viewport[3] << 4)) & 0xFFF;
             }
+            else
+            {
+                u32 posX = rawX, posY = rawY, den = w;
+                if (w > 0xFFFF) { posX >>= 1; posY >>= 1; den >>= 1; }
+                den <<= 1;
+                vtx->FinalPosition[0] = (((posX * Viewport[4]) / den) + Viewport[0]) & 0x1FF;
+                vtx->FinalPosition[1] = (((posY * Viewport[5]) / den) + Viewport[3]) & 0xFF;
 
-            den <<= 1;
-            posX = ((posX * Viewport[4]) / den) + Viewport[0];
-            posY = ((posY * Viewport[5]) / den) + Viewport[3];
-        }
-
-        vtx->FinalPosition[0] = posX & 0x1FF;
-        vtx->FinalPosition[1] = posY & 0xFF;
-
-        // hi-res positions
-        // to consider: only do this when using the GL renderer? apply the aforementioned quirk to this?
-        if (w != 0)
-        {
-            posX = ((((s64)(vtx->Position[0] + w) * Viewport[4]) << 4) / (((s64)w) << 1)) + (Viewport[0] << 4);
-            posY = ((((s64)(-vtx->Position[1] + w) * Viewport[5]) << 4) / (((s64)w) << 1)) + (Viewport[3] << 4);
-
-            vtx->HiresPosition[0] = posX & 0x1FFF;
-            vtx->HiresPosition[1] = posY & 0xFFF;
+                u32 hposX = (u32)(((((s64)rawX * Viewport[4]) << 4) / (((s64)w) << 1)) + (Viewport[0] << 4));
+                u32 hposY = (u32)(((((s64)rawY * Viewport[5]) << 4) / (((s64)w) << 1)) + (Viewport[3] << 4));
+                vtx->HiresPosition[0] = hposX & 0x1FFF;
+                vtx->HiresPosition[1] = hposY & 0xFFF;
+            }
 
             if (ViewWidth != WideMelon::NativeWidth)
             {
@@ -2056,7 +2086,7 @@ void GPU3D::SubmitPolygon() noexcept
     u32 vtop = 0, vbot = 0;
     s32 ytop = 192, ybot = 0;
     s32 xtop = 256, xbot = 0;
-    u32 wsize = 0;
+    u32 wmask = 0;
 
     for (int i = 0; i < nverts; i++)
     {
@@ -2078,9 +2108,10 @@ void GPU3D::SubmitPolygon() noexcept
         u32 w = (u32)vtx->Position[3];
         if (w == 0) poly->Degenerate = true;
 
-        while ((w >> wsize) && (wsize < 32))
-            wsize += 4;
+        wmask |= w;
     }
+
+    u32 wsize = wmask ? (((31u - (u32)__builtin_clz(wmask)) & ~3u) + 4u) : 0u;
 
     poly->VTop = vtop; poly->VBottom = vbot;
     poly->YTop = ytop; poly->YBottom = ybot;
@@ -2563,7 +2594,7 @@ void GPU3D::VecTest(u32 param) noexcept
 
 
 
-void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
+[[gnu::always_inline]] inline bool GPU3D::CmdFIFOWriteInline(const CmdFIFOEntry& entry) noexcept
 {
     if (CmdFIFO.IsEmpty() && !CmdPIPE.IsFull())
     {
@@ -2571,7 +2602,7 @@ void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
     }
     else
     {
-        if (CmdFIFO.IsFull())
+        if (CmdFIFO.IsFull()) [[unlikely]]
         {
             // store it to the stall queue. stall the system.
             // worst case is if a STMxx opcode causes this, which is why our stall queue
@@ -2579,7 +2610,7 @@ void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
 
             CmdStallQueue.Write(entry);
             NDS.GXFIFOStall();
-            return;
+            return true;
         }
 
         CmdFIFO.Write(entry);
@@ -2597,9 +2628,16 @@ void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
         GXStat |= (1<<0); // box/pos/vec test
         NumTestCommands++;
     }
+
+    return false;
 }
 
-GPU3D::CmdFIFOEntry GPU3D::CmdFIFORead() noexcept
+void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
+{
+    CmdFIFOWriteInline(entry);
+}
+
+[[gnu::always_inline]] inline GPU3D::CmdFIFOEntry GPU3D::CmdFIFOReadInline() noexcept
 {
     CmdFIFOEntry ret = CmdPIPE.Read();
 
@@ -2612,13 +2650,13 @@ GPU3D::CmdFIFOEntry GPU3D::CmdFIFORead() noexcept
 
         // empty stall queue if needed
         // CmdFIFO should not be full at this point.
-        if (!CmdStallQueue.IsEmpty())
+        if (!CmdStallQueue.IsEmpty()) [[unlikely]]
         {
             while (!CmdStallQueue.IsEmpty())
             {
                 if (CmdFIFO.IsFull()) break;
                 CmdFIFOEntry entry = CmdStallQueue.Read();
-                CmdFIFOWrite(entry);
+                CmdFIFOWriteInline(entry);
             }
 
             if (CmdStallQueue.IsEmpty())
@@ -2630,6 +2668,11 @@ GPU3D::CmdFIFOEntry GPU3D::CmdFIFORead() noexcept
     }
 
     return ret;
+}
+
+GPU3D::CmdFIFOEntry GPU3D::CmdFIFORead() noexcept
+{
+    return CmdFIFOReadInline();
 }
 
 // inlined into both of its callers, so that the emulator's only cost from replay is ExecuteCommand's check
@@ -3306,7 +3349,9 @@ void GPU3D::Run() noexcept
             if (NumPushPopCommands == 0) GXStat &= ~(1<<14);
             if (NumTestCommands == 0)    GXStat &= ~(1<<0);
 
-            ExecuteCommand();
+            CmdFIFOEntry entry = CmdFIFOReadInline();
+            if (HalfCam) [[unlikely]] HalfCam->Record(entry.Command, entry.Param);
+            RunCommand(entry);
         }
     }
 
@@ -3330,13 +3375,17 @@ void GPU3D::CheckFIFOIRQ() noexcept
     case 2: irq = CmdFIFO.IsEmpty(); break;
     }
 
-    if (irq) NDS.SetIRQ(0, IRQ_GXFIFO);
-    else     NDS.ClearIRQ(0, IRQ_GXFIFO);
+    bool irqSet = (NDS.IF[0] & (1u << IRQ_GXFIFO)) != 0;
+    if (irq != irqSet)
+    {
+        if (irq) NDS.SetIRQ(0, IRQ_GXFIFO);
+        else     NDS.ClearIRQ(0, IRQ_GXFIFO);
+    }
 }
 
 void GPU3D::CheckFIFODMA() noexcept
 {
-    if (CmdFIFO.Level() < 128)
+    if (NDS.ARM9GXFIFODMAMask && CmdFIFO.Level() < 128)
         NDS.CheckDMAs(0, 0x07);
 }
 
@@ -3979,10 +4028,11 @@ void GPU3D::WriteToGXFIFO(u32 val) noexcept
         if ((CurCommand & 0xFF) || (NumCommands == 4 && CurCommand == 0))
         {
             // zeroed, padding too: the FIFOs are saved whole, so stack bytes would make states differ
-            CmdFIFOEntry entry {};
+            CmdFIFOEntry entry;
+            entry._contents = 0;
             entry.Command = CurCommand & 0xFF;
             entry.Param = val;
-            CmdFIFOWrite(entry);
+            CmdFIFOWriteInline(entry);
         }
 
         if (ParamCount >= TotalParams)
@@ -3997,6 +4047,79 @@ void GPU3D::WriteToGXFIFO(u32 val) noexcept
         if (ParamCount < TotalParams)
             break;
     }
+}
+
+u32 GPU3D::WriteToGXFIFOBurst(const u8* mainRAM, u32 mainRAMMask, u32 curSrc, u32 maxWords, bool& stalled) noexcept
+{
+    u32 numCommands = NumCommands;
+    u32 curCommand = CurCommand;
+    u32 paramCount = ParamCount;
+    u32 totalParams = TotalParams;
+
+    u32 done = 0;
+    stalled = false;
+
+    for (; done < maxWords; )
+    {
+        u32 val;
+        memcpy(&val, &mainRAM[(curSrc & ~3u) & mainRAMMask], sizeof(u32));
+        curSrc += 4;
+
+        if (numCommands == 0)
+        {
+            numCommands = 4;
+            curCommand = val;
+            paramCount = 0;
+            totalParams = CmdNumParams[curCommand & 0xFF];
+
+            if (totalParams > 0)
+            {
+                done++;
+                continue;
+            }
+        }
+        else
+            paramCount++;
+
+        bool wordStalled = false;
+        for (;;)
+        {
+            if ((curCommand & 0xFF) || (numCommands == 4 && curCommand == 0))
+            {
+                CmdFIFOEntry entry;
+                entry._contents = 0;
+                entry.Command = curCommand & 0xFF;
+                entry.Param = val;
+                wordStalled |= CmdFIFOWriteInline(entry);
+            }
+
+            if (paramCount >= totalParams)
+            {
+                curCommand >>= 8;
+                numCommands--;
+                if (numCommands == 0) break;
+
+                paramCount = 0;
+                totalParams = CmdNumParams[curCommand & 0xFF];
+            }
+            if (paramCount < totalParams)
+                break;
+        }
+
+        done++;
+        if (wordStalled) [[unlikely]]
+        {
+            stalled = true;
+            break;
+        }
+    }
+
+    NumCommands = numCommands;
+    CurCommand = curCommand;
+    ParamCount = paramCount;
+    TotalParams = totalParams;
+
+    return done;
 }
 
 

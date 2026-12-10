@@ -74,9 +74,10 @@ public:
     // covers 3 3D pixels a side at most. need 0 (unknown), or none of those, keeps scale
     [[nodiscard]] static int CappedScale(int scale, int need, bool anyRatio) noexcept;
     // GPU::OutputCap: whether CappedScale may take an output scale that doesn't divide the 3D's: always
-    // with bit 2, never with bit 4 (and not bit 2), otherwise while the frontend debands
-    // (GPU::OutputCapDeband). [why] says which, for the OUTCAP line
-    [[nodiscard]] static bool OutputAnyRatio(const GPU& gpu, const char** why = nullptr) noexcept;
+    // with bit 2, never with bit 4 (and not bit 2), never on Tegra (where fractional DOWN3D costs
+    // more than debandfold saves), otherwise while the frontend debands (GPU::OutputCapDeband).
+    // [why] says which, for the OUTCAP line
+    [[nodiscard]] bool OutputAnyRatio(const GPU& gpu, const char** why = nullptr) const noexcept;
     // GPU::OutputCap: the need the renderers cap the output by (see Renderer's SetOutputNeed), from
     // the frontend's need, or GPU::OutputCapNeed over it, or 0 for no cap: with OutputCap off, and while
     // anything that reads the 3D at the output's scale and isn't ported to the DOWN3D programs is on
@@ -175,6 +176,7 @@ private:
     {
         // what the last draw into each buffer left, and whether TakeOutputLayout has had it yet
         std::array<int, 2> Halves {};
+        std::array<int, 2> DrawnHalves {3, 3};
         std::array<int, 2> Scale {};
         std::array<int, 2> HalfScale {};
         std::array<bool, 2> Drawn {};
@@ -299,6 +301,8 @@ private:
     // the screen only step by 1/8 of a native pixel and its texel index past 2048 by 2, so 12x and
     // 16x 3D would show at about 6x-8x there. below 9x the program stays the mediump one it always was
     bool CompShaderForHighScale = false;
+    // GL_RENDERER names a Tegra GPU, where fractional DOWN3D costs more than debandfold saves
+    bool IsTegra = false;
     void SetupCompShader() noexcept;
     void BuildCompShader(bool highScale) noexcept;
 

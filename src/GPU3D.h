@@ -117,6 +117,7 @@ public:
     void DoSavestate(Savestate* file) noexcept;
 
     void SetEnabled(bool geometry, bool rendering) noexcept;
+    [[nodiscard]] bool IsGeometryEnabled() const noexcept { return GeometryEnabled; }
 
     void ExecuteCommand() noexcept;
 
@@ -151,6 +152,7 @@ public:
     u32* GetLine(int line, u16 xpos, bool abort) noexcept;
 
     void WriteToGXFIFO(u32 val) noexcept;
+    u32 WriteToGXFIFOBurst(const u8* mainRAM, u32 mainRAMMask, u32 curSrc, u32 maxWords, bool& stalled) noexcept;
 
     [[nodiscard]] bool IsRendererAccelerated() const noexcept;
     // the accelerated 2D line format (planes + control word): the GL renderers, or the wide check
@@ -310,7 +312,9 @@ private:
     void BoxTest(const u32* params) noexcept;
     void PosTest() noexcept;
     void VecTest(u32 param) noexcept;
+    bool CmdFIFOWriteInline(const CmdFIFOEntry& entry) noexcept;
     void CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept;
+    CmdFIFOEntry CmdFIFOReadInline() noexcept;
     CmdFIFOEntry CmdFIFORead() noexcept;
     void RunCommand(CmdFIFOEntry entry) noexcept;
     // one FIFO word of a replayed scene. only for the shadow, it does what ExecuteCommand does without the FIFO
@@ -726,6 +730,8 @@ struct TextureList
 struct OutputLayout
 {
     int HalvesAt1x = 0;
+    // bit 0 top, bit 1 bottom: which halves the compositor drew in this frame
+    int DrawnHalves = 3;
     int Scale = 1;
     int HalfScale = 1;
     // WideMelon camera: the top screen's lines with 3D wings, its own (control word bit 18) or

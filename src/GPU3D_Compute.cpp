@@ -491,6 +491,8 @@ std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
             "fetch=%d maxfragssbo=%d\n", vendor ? vendor : "?", renderer ? renderer : "?", version ? version : "?", glsl ? glsl : "?",
             maxTexBuffer, result->HasFramebufferFetch ? 1 : 0, result->MaxFragmentSSBOs);
         result->IsAdreno = renderer && strstr(renderer, "Adreno");
+        result->IsTegra = renderer && strstr(renderer, "Tegra") != nullptr;
+        result->CaptureSpinUs = result->ResolveCaptureSpinUs(-1);
     }
 
     //glDebugMessageCallback(blah, NULL);
@@ -686,6 +688,11 @@ void ComputeRenderer::DeleteShaders()
 #endif
 }
 
+int ComputeRenderer::ResolveCaptureSpinUs(int requested) const noexcept
+{
+    return requested >= 0 ? std::min(requested, 20000) : (IsTegra ? 0 : 6000);
+}
+
 void ComputeRenderer::Reset(GPU& gpu)
 {
     // set before the first compile, which comes before the first RenderFrame
@@ -693,6 +700,7 @@ void ComputeRenderer::Reset(GPU& gpu)
     PreciseZWanted = gpu.PreciseDepth;
     SporkBatchDrawsWanted = gpu.SporkBatchDraws;
     SporkRowBinWanted = gpu.SporkRowBin;
+    CaptureSpinUs = ResolveCaptureSpinUs(gpu.CaptureSpinUs);
     UpdateSporkMode(gpu);
     // and before the targets' first setup (SetRenderSettings), which starts the rooms. without
     // ComputeGrow the rooms are the most at the first frame, so there's nothing to remember.
@@ -963,7 +971,7 @@ void ComputeRenderer::SetOutputNeed(const GPU& gpu, int frontendNeed) noexcept
     CurGLCompositor.SetOutputCap3D(gpu);
 
     int need = CurGLCompositor.OutputNeed(gpu, frontendNeed);
-    bool anyRatio = GLCompositor::OutputAnyRatio(gpu);
+    bool anyRatio = CurGLCompositor.OutputAnyRatio(gpu);
     if (need != OutputNeed || anyRatio != OutputAnyRatio)
     {
         OutputNeed = need;
@@ -2051,10 +2059,11 @@ void ComputeRenderer::UpdatePace(const GPU& gpu) noexcept
 }
 
 // GPU::ComputePace: holds the emulator thread until at most one earlier render is unfinished. like
-// GetLine's wait for the capture readback, it polls and yields for up to GPU::CaptureSpinUs first, so
-// the thread's clock doesn't drop over a short wait, and only sleeps in the driver for what's left
-// of a longer one. 100 ms at most in all, so a fence that never signals can't hang the thread. the
-// fences were flushed when they were made, so the polls don't flush
+// GetLine's wait for the capture readback, it polls and yields for up to the resolved CaptureSpinUs
+// first (0 on Tegra when GPU::CaptureSpinUs is -1), so the thread's clock doesn't drop over a short
+// wait, and only sleeps in the driver for what's left of a longer one. 100 ms at most in all, so a
+// fence that never signals can't hang the thread. the fences were flushed when they were made, so
+// the polls don't flush
 void ComputeRenderer::WaitForPace() noexcept
 {
     s64 start = SteadyNowNs();
@@ -2753,7 +2762,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         UpdateStats(gpu);
     Hash3DFullOn = gpu.Hash3DFullLogging;
 #endif
-    CaptureSpinUs = gpu.CaptureSpinUs;
+    CaptureSpinUs = ResolveCaptureSpinUs(gpu.CaptureSpinUs);
     // the COMPWHY log tells a swap with the same scene from one with a new scene
     gpu.GPU3D.SceneHashLogging = gpu.ComputeWhy;
 
@@ -3706,9 +3715,10 @@ u32* ComputeRenderer::GetLine(int line)
 #endif
         if (CaptureFence)
         {
-            // wait for the readback on the CPU, polling, instead of sleeping in the map, so the
-            // emulator thread's clock doesn't drop meanwhile. the first poll also flushes, in case
-            // nothing flushed the fence yet (the early flushes are off)
+            // wait for the readback on the CPU, polling for up to the resolved CaptureSpinUs
+            // (0 on Tegra when GPU::CaptureSpinUs is -1, where no fence is created), instead of
+            // sleeping in the map, so the emulator thread's clock doesn't drop meanwhile. the first
+            // poll also flushes, in case nothing flushed the fence yet (the early flushes are off)
             s64 deadline = SteadyNowNs() + (s64)CaptureSpinUs * 1000;
             GLbitfield flags = GL_SYNC_FLUSH_COMMANDS_BIT;
             while (glClientWaitSync(CaptureFence, flags, 0) == GL_TIMEOUT_EXPIRED && SteadyNowNs() < deadline)
@@ -3763,7 +3773,8 @@ void ComputeRenderer::ReadBackCaptureFrame(GLuint pixelBuffer, GLsync& fence) no
     glReadPixels(0, 0, 256, 192, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, nullptr);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    // GetLine(0) polls this before it maps the readback (see GPU::CaptureSpinUs)
+    // GetLine(0) polls this before it maps the readback; CaptureSpinUs holds the resolved value
+    // (0 on Tegra when GPU::CaptureSpinUs is -1), so 0 skips the fence and lets the map sleep
     if (fence)
     {
         glDeleteSync(fence);

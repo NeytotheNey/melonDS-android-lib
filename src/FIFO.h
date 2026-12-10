@@ -54,9 +54,14 @@ public:
 
         Entries[WritePos] = val;
 
-        WritePos++;
-        if (WritePos >= NumEntries)
-            WritePos = 0;
+        if constexpr ((NumEntries & (NumEntries - 1)) == 0)
+            WritePos = (WritePos + 1) & (NumEntries - 1);
+        else
+        {
+            WritePos++;
+            if (WritePos >= NumEntries)
+                WritePos = 0;
+        }
 
         NumOccupied++;
     }
@@ -68,9 +73,14 @@ public:
 
         T ret = Entries[ReadPos];
 
-        ReadPos++;
-        if (ReadPos >= NumEntries)
-            ReadPos = 0;
+        if constexpr ((NumEntries & (NumEntries - 1)) == 0)
+            ReadPos = (ReadPos + 1) & (NumEntries - 1);
+        else
+        {
+            ReadPos++;
+            if (ReadPos >= NumEntries)
+                ReadPos = 0;
+        }
 
         NumOccupied--;
         return ret;
