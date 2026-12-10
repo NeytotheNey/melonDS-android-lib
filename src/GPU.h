@@ -1259,9 +1259,11 @@ public:
     // it off (DebugProperties) to compare
     bool BlitAfterReadback = true;
     // compute renderer: before mapping the capture readback, poll a fence for up to this many µs
-    // (yielding in between) instead of sleeping in the driver's map, which keeps the emulator
-    // thread's clock up. 0 = no fence, no poll. only changed by a debug switch
-    int CaptureSpinUs = 6000;
+    // (yielding in between) instead of sleeping in the driver's map. -1 (default) picks by GPU
+    // (0 on NVIDIA Tegra, where spinning burns ~5-6 ms/frame with no FPS gain; 6000 elsewhere so
+    // short waits don't drop the emulator thread's CPU clock), 0 disables the fence and poll
+    // everywhere, and 1..20000 sets the spin cap in µs. only changed by a debug switch
+    int CaptureSpinUs = -1;
 
     // hi-res display capture, OpenGL and compute renderers: the GL compositor keeps an upscaled
     // shadow copy of the banks (A-D) display capture writes, redone each capture frame from the
