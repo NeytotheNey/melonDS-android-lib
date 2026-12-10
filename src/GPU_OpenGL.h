@@ -202,32 +202,19 @@ private:
     };
     Comp1xState OneX {};
 
-    // the field edge carry (GPU::WideField), after the main draw and the shadow's, before the held
-    // wings are copied. EdgesTex holds the output's two edge columns a side (DS columns 0-1, then
-    // 254-255) at the output's scale, all its rows; the program draws the flagged rows' wings from
-    // it. Rows has a bit per output line (half * 192 + line), the left wing's 12 words, then the
-    // right's. a program or target that fails leaves the pass off for the compositor's life (Failed).
-    // the counts and Readback are only for the check (GPU::WideField 4)
+    // the field edge carry's check (GPU::WideField 4). the main draw and the shadow's draw the carry
+    // themselves (CarryToEdge in kCompositorFS_Nearest_Main); this reads the output back after them.
+    // Rows has a bit per output line (half * 192 + line), the left wing's 12 words, then the right's
     struct WideFieldState
     {
-        GLuint Program = 0, EdgesTex = 0, EdgesFB = 0;
-        GLint ScaleLoc = -1, WingLeftLoc = -1, TopLoc = -1, SecondLoc = -1, RowsLoc = -1, EdgesLoc = -1;
-        int EdgesW = 0, EdgesH = 0;
-        bool Failed = false;
-        // whether the pass drew this frame's wings, for the depth pass (kCompositorDepthFS)
-        bool Ran = false;
         std::array<u32, 24> Rows {};
         std::vector<u8> Readback;
         u32 Frames = 0, CarriedFrames = 0, LeftRows = 0, RightRows = 0, Checks = 0, Mismatches = 0;
     };
     WideFieldState WideField {};
-    static constexpr int WideFieldUnit = 14;
-    void RunWideField(const GPU& gpu, int backbuf) noexcept;
-    bool PrepareWideField(int backbuf) noexcept;
-    void DrawWideField(int backbuf, bool left, bool right) noexcept;
+    void RunWideFieldCheck(int backbuf) noexcept;
     void CheckWideField(int backbuf) noexcept;
     void LogWideField(u32 left, u32 right) noexcept;
-    void FreeWideField() noexcept;
 
     // the frontend's depth of field (Renderer3D::SetOutputDepthTexture): its texture for each buffer
     // and the framebuffer that draws into it, and the depth pass's program for each view (kCompositorDepthFS,
@@ -237,7 +224,7 @@ private:
     {
         GLuint Program = 0;
         GLint ScaleLoc = -1, HiresCapLoc = -1, WideRatioLoc = -1, WideOffsetLoc = -1, WideShiftLoc = -1, WideTopLoc = -1;
-        GLint WideFieldLoc = -1, WideWeatherLoc = -1;
+        GLint WideWeatherLoc = -1;
     };
     struct DepthOutState
     {

@@ -992,7 +992,7 @@ public:
     // OpenGL and compute renderers, wide view: the field edge carry. a line of unit A on the top
     // screen sets control word bits 19 (left) and 20 (right) by PokeDaisy's field carry rule
     // (SoftRenderer::WideFieldBits), and the GL compositor repeats that side's last two columns, as
-    // shown, into its wing (GLCompositor::RunWideField). the frontend turns it on per frame where the
+    // shown, into its wing (CarryToEdge in its draws). the frontend turns it on per frame where the
     // game wants it (the app's Pokemon overworld). each line takes it from its job (LineJob::WideField)
     void SetWideFieldEdges(bool enable) noexcept { WideFieldEdges = enable; }
     bool WideFieldEdges = false;
