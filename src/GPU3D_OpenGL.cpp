@@ -2555,14 +2555,15 @@ void GLRenderer::BuildSkirt(RendererPolygon* rp, u32 rim, u32& vidx, u32& sidx)
         return;
 
     const double scale = 1 << PosFrac;
+    const double invScale = 1.0 / scale;
     const double dist = ScaleFactor > 1 ? 1.0 : 0.5;
 
     double px[10], py[10];
     for (u32 j = 0; j < n; j++)
     {
         u32 pos = VertexBuffer[(rim + j) * 7];
-        px[j] = (pos & 0xFFFF) / scale;
-        py[j] = (pos >> 16) / scale;
+        px[j] = (pos & 0xFFFF) * invScale;
+        py[j] = (pos >> 16) * invScale;
     }
 
     double area = 0;
@@ -2578,47 +2579,80 @@ void GLRenderer::BuildSkirt(RendererPolygon* rp, u32 rim, u32& vidx, u32& sidx)
     // the outward unit normal of edge j (vertex j to j+1), none for an edge without length
     double ex[10], ey[10];
     bool has[10];
+    bool allHas = true;
     for (u32 j = 0; j < n; j++)
     {
         u32 k = (j + 1 == n) ? 0 : j + 1;
         double dx = px[k] - px[j], dy = py[k] - py[j];
         double len = std::sqrt(dx * dx + dy * dy);
         has[j] = len > 1.0 / 1024;
+        allHas &= has[j];
         if (has[j])
         {
-            ex[j] = dy * sign / len;
-            ey[j] = -dx * sign / len;
+            double invLen = sign / len;
+            ex[j] = dy * invLen;
+            ey[j] = -dx * invLen;
         }
     }
 
     // what's extrapolated: 1/W, then color, texcoords and depth, over W where GL interpolates them
     // perspective-correct (all but the Z-buffer's depth)
+    const bool wbuf = poly->WBuffer;
     enum { Q, R, G, B, S, T, Z, NumAttr };
     double attr[10][NumAttr];
-    double lo[NumAttr], hi[NumAttr];
-    for (u32 j = 0; j < n; j++)
+
+    if (poly->FinalW[0] <= 0)
+        return;
+    const Vertex* vtx0 = poly->Vertices[0];
+    s32 minW = poly->FinalW[0], maxW = minW;
+    s32 minR = vtx0->FinalColor[0] >> 1, maxR = minR;
+    s32 minG = vtx0->FinalColor[1] >> 1, maxG = minG;
+    s32 minB = vtx0->FinalColor[2] >> 1, maxB = minB;
+    s32 minS = vtx0->TexCoords[0], maxS = minS;
+    s32 minT = vtx0->TexCoords[1], maxT = minT;
+    s32 minZ = poly->FinalZ[0], maxZ = minZ;
+    {
+        double q = 1.0 / minW;
+        attr[0][Q] = q;
+        attr[0][R] = minR * q;
+        attr[0][G] = minG * q;
+        attr[0][B] = minB * q;
+        attr[0][S] = minS * q;
+        attr[0][T] = minT * q;
+        attr[0][Z] = wbuf ? minZ * q : (double)minZ;
+    }
+    for (u32 j = 1; j < n; j++)
     {
         const Vertex* vtx = poly->Vertices[j];
-        if (poly->FinalW[j] <= 0)
+        const s32 fw = poly->FinalW[j];
+        if (fw <= 0)
             return;
-        double q = 1.0 / poly->FinalW[j];
-        attr[j][Q] = q;
-        attr[j][R] = (vtx->FinalColor[0] >> 1) * q;
-        attr[j][G] = (vtx->FinalColor[1] >> 1) * q;
-        attr[j][B] = (vtx->FinalColor[2] >> 1) * q;
-        attr[j][S] = vtx->TexCoords[0] * q;
-        attr[j][T] = vtx->TexCoords[1] * q;
-        attr[j][Z] = poly->WBuffer ? poly->FinalZ[j] * q : (double)poly->FinalZ[j];
+        const s32 r = vtx->FinalColor[0] >> 1;
+        const s32 g = vtx->FinalColor[1] >> 1;
+        const s32 b = vtx->FinalColor[2] >> 1;
+        const s32 s = vtx->TexCoords[0];
+        const s32 t = vtx->TexCoords[1];
+        const s32 fz = poly->FinalZ[j];
 
-        // the ranges, unweighted (W in Q's slot)
-        double plain[NumAttr] = {(double)poly->FinalW[j], (double)(vtx->FinalColor[0] >> 1), (double)(vtx->FinalColor[1] >> 1),
-            (double)(vtx->FinalColor[2] >> 1), (double)vtx->TexCoords[0], (double)vtx->TexCoords[1], (double)poly->FinalZ[j]};
-        for (int a = 0; a < NumAttr; a++)
-        {
-            lo[a] = j == 0 ? plain[a] : std::min(lo[a], plain[a]);
-            hi[a] = j == 0 ? plain[a] : std::max(hi[a], plain[a]);
-        }
+        double q = 1.0 / fw;
+        attr[j][Q] = q;
+        attr[j][R] = r * q;
+        attr[j][G] = g * q;
+        attr[j][B] = b * q;
+        attr[j][S] = s * q;
+        attr[j][T] = t * q;
+        attr[j][Z] = wbuf ? fz * q : (double)fz;
+
+        minW = std::min(minW, fw); maxW = std::max(maxW, fw);
+        minR = std::min(minR, r);  maxR = std::max(maxR, r);
+        minG = std::min(minG, g);  maxG = std::max(maxG, g);
+        minB = std::min(minB, b);  maxB = std::max(maxB, b);
+        minS = std::min(minS, s);  maxS = std::max(maxS, s);
+        minT = std::min(minT, t);  maxT = std::max(maxT, t);
+        minZ = std::min(minZ, fz); maxZ = std::max(maxZ, fz);
     }
+    double lo[NumAttr] = {(double)minW, (double)minR, (double)minG, (double)minB, (double)minS, (double)minT, (double)minZ};
+    double hi[NumAttr] = {(double)maxW, (double)maxR, (double)maxG, (double)maxB, (double)maxS, (double)maxT, (double)maxZ};
     // W and depth may go past the polygon's range, by up to its own span
     for (int a : {(int)Q, (int)Z})
     {
@@ -2647,31 +2681,47 @@ void GLRenderer::BuildSkirt(RendererPolygon* rp, u32 rim, u32& vidx, u32& sidx)
             lo[a] = hi[a] = std::floor((lo[a] + hi[a]) / 2);
     }
 
+    const bool edgeMark = EdgeMark != 0;
+    const bool edgeLines = EdgeMark == 1 && EdgeSet == EdgeLineShader;
+    const bool edgeBox = edgeMark && (EdgeFast & 1);
     const u32 outer = vidx;
     for (u32 j = 0; j < n; j++)
     {
         // the outer corner starts as a copy of the rim vertex: the polygon's words, its edge info
         u32* v = &VertexBuffer[(outer + j) * 7];
         memcpy(v, &VertexBuffer[(rim + j) * 7], 7 * sizeof(u32));
-        if (EdgeMark != 0)
+        if (edgeMark)
             EdgeInfoBuffer[outer + j] = EdgeInfoBuffer[rim + j];
-        if (EdgeMark == 1 && EdgeSet == EdgeLineShader)
+        if (edgeLines)
             memcpy(&EdgeLineBuffer[(outer + j) * 12], &EdgeLineBuffer[(rim + j) * 12], 12 * sizeof(float));
 
         // the edges into and out of this corner, past any without length
         int ea = -1, eb = -1;
-        for (u32 t = 1; t <= n && ea < 0; t++)
+        u32 p2;
+        if (allHas)
         {
-            u32 i = (j + n - t) % n;
-            if (has[i]) ea = i;
+            ea = (j == 0) ? (int)(n - 1) : (int)(j - 1);
+            eb = (int)j;
+            p2 = (j + 1 == n) ? 0 : j + 1;
         }
-        for (u32 t = 0; t < n && eb < 0; t++)
+        else
         {
-            u32 i = (j + t) % n;
-            if (has[i]) eb = i;
+            u32 i = (j == 0) ? n - 1 : j - 1;
+            for (u32 t = 0; t < n; t++)
+            {
+                if (has[i]) { ea = (int)i; break; }
+                i = (i == 0) ? n - 1 : i - 1;
+            }
+            i = j;
+            for (u32 t = 0; t < n; t++)
+            {
+                if (has[i]) { eb = (int)i; break; }
+                i = (i + 1 == n) ? 0 : i + 1;
+            }
+            if (ea < 0 || eb < 0 || ea == eb)
+                continue;
+            p2 = ((u32)eb + 1 == n) ? 0 : (u32)eb + 1;
         }
-        if (ea < 0 || eb < 0 || ea == eb)
-            continue;
 
         double mx = ex[ea] + ex[eb], my = ey[ea] + ey[eb];
         double denom = 1.0 + ex[ea] * ex[eb] + ey[ea] * ey[eb];
@@ -2679,25 +2729,27 @@ void GLRenderer::BuildSkirt(RendererPolygon* rp, u32 rim, u32& vidx, u32& sidx)
         if (denom >= 0.5)
         {
             // where the two moved edges meet, at most twice the distance out
-            ox = dist * mx / denom;
-            oy = dist * my / denom;
+            double s = dist / denom;
+            ox = mx * s;
+            oy = my * s;
         }
         else
         {
             double ml = std::sqrt(mx * mx + my * my);
             if (ml < 1.0 / 1024)
                 continue;
-            ox = 2 * dist * mx / ml;
-            oy = 2 * dist * my / ml;
+            double s = (2.0 * dist) / ml;
+            ox = mx * s;
+            oy = my * s;
         }
 
         u32 nx = (u32)std::clamp(RoundToInt((px[j] + ox) * scale), 0, 0xFFFF);
         u32 ny = (u32)std::clamp(RoundToInt((py[j] + oy) * scale), 0, 0xFFFF);
-        ox = nx / scale - px[j];
-        oy = ny / scale - py[j];
+        ox = nx * invScale - px[j];
+        oy = ny * invScale - py[j];
         v[0] = nx | (ny << 16);
         // GPU::GLEdgeFast bit 0's box takes the skirt in too
-        if (EdgeMark != 0 && (EdgeFast & 1))
+        if (edgeBox)
         {
             s32 x = nx >> PosFrac, y = ny >> PosFrac;
             OpaqueBox[0] = std::min(OpaqueBox[0], x - 1);
@@ -2707,7 +2759,7 @@ void GLRenderer::BuildSkirt(RendererPolygon* rp, u32 rim, u32& vidx, u32& sidx)
         }
 
         // the plane of this corner's triangle with the vertices the two edges lead to
-        u32 p1 = ea, p2 = (eb + 1) % n;
+        u32 p1 = (u32)ea;
         double x1 = px[p1] - px[j], y1 = py[p1] - py[j];
         double x2 = px[p2] - px[j], y2 = py[p2] - py[j];
         double det = x1 * y2 - x2 * y1;
@@ -2715,7 +2767,8 @@ void GLRenderer::BuildSkirt(RendererPolygon* rp, u32 rim, u32& vidx, u32& sidx)
             continue;
 
         // f(corner + o) = f0 + grad . o, the gradient from the two edges: (f1 - f0) c1 + (f2 - f0) c2
-        double c1 = (y2 * ox - x2 * oy) / det, c2 = (x1 * oy - y1 * ox) / det;
+        double invDet = 1.0 / det;
+        double c1 = (y2 * ox - x2 * oy) * invDet, c2 = (x1 * oy - y1 * ox) * invDet;
         double out[NumAttr];
         for (int a = 0; a < NumAttr; a++)
         {
@@ -2727,7 +2780,7 @@ void GLRenderer::BuildSkirt(RendererPolygon* rp, u32 rim, u32& vidx, u32& sidx)
         double w = 1.0 / out[Q];
         for (int a = R; a <= T; a++)
             out[a] *= w;
-        if (poly->WBuffer)
+        if (wbuf)
             out[Z] *= w;
         w = std::clamp(w, lo[Q], hi[Q]);
         for (int a = R; a < NumAttr; a++)

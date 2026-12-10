@@ -699,11 +699,12 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
 
             for (int i = 0; i < 256; i++)
             {
+                u32 val3 = BGOBJLine[512 + i];
+                u32 compmode = (val3 >> 24) & 0xF;
+                if (compmode > 4) continue;
+
                 u32 val1 = BGOBJLine[i];
                 u32 val2 = BGOBJLine[256+i];
-                u32 val3 = BGOBJLine[512+i];
-
-                u32 compmode = (val3 >> 24) & 0xF;
 
                 if (compmode == 4)
                 {
@@ -730,7 +731,7 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
                     else
                         val1 = val2;
                 }
-                else if (compmode <= 3)
+                else
                 {
                     // 3D on top, normal/fade
 
@@ -789,38 +790,76 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
         recordLine->SrcBRow = srcBaddr >> 8;
         if (srcB)
         {
-            for (u32 i = 0; i < 256; i++)
-                record->SrcB[line][i] = srcB[(srcBaddr + i) & 0xFFFF];
+            if (srcBaddr + 256 <= 0x10000)
+                memcpy(record->SrcB[line], &srcB[srcBaddr], 256 * sizeof(u16));
+            else
+            {
+                for (u32 i = 0; i < 256; i++)
+                    record->SrcB[line][i] = srcB[(srcBaddr + i) & 0xFFFF];
+            }
         }
     }
 
     static_assert(VRAMDirtyGranularity == 512);
     GPU.VRAMDirty[dstvram][(dstaddr * 2) / VRAMDirtyGranularity] = true;
 
+    const bool nowrap = (dstaddr + width <= 0x10000) && (!srcB || srcBaddr + width <= 0x10000);
+
     switch ((captureCnt >> 29) & 0x3)
     {
     case 0: // source A
         {
-            for (u32 i = 0; i < width; i++)
+            if (nowrap)
             {
-                u32 val = srcA[i];
+                for (u32 i = 0; i < width; i++)
+                {
+                    u32 val = srcA[i];
 
-                // TODO: check what happens when alpha=0
+                    // TODO: check what happens when alpha=0
 
-                u32 r = (val >> 1) & 0x1F;
-                u32 g = (val >> 9) & 0x1F;
-                u32 b = (val >> 17) & 0x1F;
-                u32 a = ((val >> 24) != 0) ? 0x8000 : 0;
+                    u32 r = (val >> 1) & 0x1F;
+                    u32 g = (val >> 9) & 0x1F;
+                    u32 b = (val >> 17) & 0x1F;
+                    u32 a = (val >> 24) ? 0x8000u : 0u;
 
-                dst[dstaddr] = r | (g << 5) | (b << 10) | a;
-                dstaddr = (dstaddr + 1) & 0xFFFF;
+                    dst[dstaddr + i] = r | (g << 5) | (b << 10) | a;
+                }
+            }
+            else
+            {
+                for (u32 i = 0; i < width; i++)
+                {
+                    u32 val = srcA[i];
+
+                    // TODO: check what happens when alpha=0
+
+                    u32 r = (val >> 1) & 0x1F;
+                    u32 g = (val >> 9) & 0x1F;
+                    u32 b = (val >> 17) & 0x1F;
+                    u32 a = ((val >> 24) != 0) ? 0x8000 : 0;
+
+                    dst[dstaddr] = r | (g << 5) | (b << 10) | a;
+                    dstaddr = (dstaddr + 1) & 0xFFFF;
+                }
             }
         }
         break;
 
     case 1: // source B
         {
-            if (srcB)
+            if (nowrap)
+            {
+                if (srcB)
+                {
+                    if (dst + dstaddr != srcB + srcBaddr)
+                        memmove(&dst[dstaddr], &srcB[srcBaddr], width * sizeof(u16));
+                }
+                else
+                {
+                    memset(&dst[dstaddr], 0, width * sizeof(u16));
+                }
+            }
+            else if (srcB)
             {
                 for (u32 i = 0; i < width; i++)
                 {
@@ -850,7 +889,35 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
             if (eva > 16) eva = 16;
             if (evb > 16) evb = 16;
 
-            if (srcB)
+            if (srcB && nowrap)
+            {
+                for (u32 i = 0; i < width; i++)
+                {
+                    u32 val = srcA[i];
+
+                    // TODO: check what happens when alpha=0
+
+                    u32 rA = (val >> 1) & 0x1F;
+                    u32 gA = (val >> 9) & 0x1F;
+                    u32 bA = (val >> 17) & 0x1F;
+                    u32 wA = (val & 0xFF000000u) ? eva : 0u;
+
+                    u32 valB = srcB[srcBaddr + i];
+
+                    u32 rB = valB & 0x1F;
+                    u32 gB = (valB >> 5) & 0x1F;
+                    u32 bB = (valB >> 10) & 0x1F;
+                    u32 wB = (valB >> 15) ? evb : 0u;
+
+                    u32 rD = std::min<u32>((rA * wA + rB * wB + 8u) >> 4, 0x1Fu);
+                    u32 gD = std::min<u32>((gA * wA + gB * wB + 8u) >> 4, 0x1Fu);
+                    u32 bD = std::min<u32>((bA * wA + bB * wB + 8u) >> 4, 0x1Fu);
+                    u32 aD = ((wA | wB) != 0) ? 0x8000u : 0u;
+
+                    dst[dstaddr + i] = rD | (gD << 5) | (bD << 10) | aD;
+                }
+            }
+            else if (srcB)
             {
                 for (u32 i = 0; i < width; i++)
                 {

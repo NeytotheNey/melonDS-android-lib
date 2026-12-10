@@ -1843,6 +1843,10 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     }
 
     // the frame's wing planes, screen planes and control words
+    int uploadHalves = (filterPasses > 0 || shadowLines > 0)
+        ? 3
+        : (drawHalves | (DepthOut.Tex[backbuf] != 0 ? 1 : 0));
+
     if (hasFramebuffers)
         BeginGPUTimer(ComputePass::CompUpload);
 
@@ -1857,8 +1861,11 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
         if (hasFramebuffers)
         {
             for (int half = 0; half < 2; half++)
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, half * 192, GPU2D::WingPlanesWords, 192, GL_RGBA_INTEGER,
-                                GL_UNSIGNED_BYTE, &gpu.Framebuffer[backbuf][half][GPU2D::AccelWingPlanesStart]);
+            {
+                if (uploadHalves & (1 << half))
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, half * 192, GPU2D::WingPlanesWords, 192, GL_RGBA_INTEGER,
+                                    GL_UNSIGNED_BYTE, &gpu.Framebuffer[backbuf][half][GPU2D::AccelWingPlanesStart]);
+            }
         }
     }
     // and the weather layer, in frames that have it
@@ -1884,14 +1891,25 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     // hi-res capture flag only on the lines that show an image (see PrepareHiresDisplay)
     if (hasFramebuffers)
     {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256*3 + 1, 192, GL_RGBA_INTEGER,
-                        GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][0].get());
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 192, 256*3 + 1, 192, GL_RGBA_INTEGER,
-                        GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][1].get());
+        if (uploadHalves & 1)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256*3 + 1, 192, GL_RGBA_INTEGER,
+                            GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][0].get());
+        if (uploadHalves & 2)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 192, 256*3 + 1, 192, GL_RGBA_INTEGER,
+                            GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][1].get());
 
         if (ctrlCopied)
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 0, 1, 384, GL_RGBA_INTEGER,
-                            GL_UNSIGNED_BYTE, CtrlWords.data());
+        {
+            if (uploadHalves == 3)
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 0, 1, 384, GL_RGBA_INTEGER,
+                                GL_UNSIGNED_BYTE, CtrlWords.data());
+            else if (uploadHalves == 1)
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 0, 1, 192, GL_RGBA_INTEGER,
+                                GL_UNSIGNED_BYTE, CtrlWords.data());
+            else if (uploadHalves == 2)
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 192, 1, 192, GL_RGBA_INTEGER,
+                                GL_UNSIGNED_BYTE, CtrlWords.data() + 192);
+        }
     }
 
     // after the upload: the pre-pass reads the frame's planes and the final control words
