@@ -628,6 +628,9 @@ std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
 
 ComputeRenderer::~ComputeRenderer()
 {
+    // the renders since the last FUSE line, when Stop didn't log them
+    if (FuseMode() != 0)
+        LogFuse(true);
 #ifdef MELONADE_DEBUG_TOOLS
     // its queries, while the context is still current
     Stats.reset();
@@ -4150,6 +4153,8 @@ void ComputeRenderer::LogFuse(bool now) noexcept
     u32 fallback = 0;
     for (int i = FuseWhy_Draw + 1; i < FuseWhy_Count; i++)
         fallback += n[i];
+    if (now && n[FuseWhy_Draw] + fallback == 0)
+        return;
     const s64 tileBytes = WorkTileRoom > 0 ? TileLayerBytes(WorkTileRoom) * TileLayersAlloc : 0;
     Platform::Log(Platform::LogLevel::Info, "FUSE mode=%d renders=%u fallback=%u clearbitmap=%u tiles=%u chunks=%u debug=%u "
         "unavailable=%u rchunks=%.2f maxchunks=%d pairs=%d units=%d kinds=0x%02x tilemem=%lld\n", FuseWanted, n[FuseWhy_Draw],
