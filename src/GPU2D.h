@@ -160,7 +160,14 @@ constexpr int AccelWingPlanesStart = AccelLineWords * 192;
 // buffer for the same reason as the wing planes, and GPU::LogHash2D doesn't read it
 constexpr int ShadowStateWords = 32;
 constexpr int AccelShadowStateStart = AccelWingPlanesStart + WingPlanesWords * 192;
-constexpr int AccelFramebufferWords = AccelShadowStateStart + ShadowStateWords * 192;
+// then, in unit A's buffer only, the weather layer (GPU::SetWideWeather): per line, 256 words, the
+// weather sprites' pixels as SoftRenderer::DrawWeatherLayer writes them on lines with 3D wings while
+// it's on (r, g, b as in plane 0, the top byte nonzero where a sprite is opaque)
+constexpr int AccelWeatherStart = AccelShadowStateStart + ShadowStateWords * 192;
+constexpr int AccelFramebufferWords = AccelWeatherStart + 256 * 192;
+// the OAM slots the weather layer draws: White 2's rain and snow
+// (perf_logs/2026-12-09-w2-weather/FINDINGS.md)
+constexpr u32 WeatherFirstSlot = 4, WeatherLastSlot = 27;
 // in a wing's plane 2, next to the compmode (bits 24-27): show the 3D pixel as opaque, whatever
 // the 3D at the edge is (see SoftRenderer::DrawWingPlanes)
 constexpr u32 WingRaw3D = 1u << 28;
@@ -182,6 +189,7 @@ struct LineJob
     u16 RenderXPos;         // 3D layer X position, for the accelerated format's control word
     bool WideView;          // the 3D output is wider than 256, so the control word carries the wings info
     u8 WideField;           // WideView only: 1 the field edge carry's rule sets bits 19-20, 2 every line sets both (GPU::WideField)
+    bool WideWeather;       // WideView only: unit A's lines also fill the weather layer (GPU::SetWideWeather)
     u32* Framebuffer[2];    // per Unit, as assigned when the job was built (POWCNT can swap them)
     u32* Line3D;            // unit A's 3D line, or null when this line didn't fetch it (the renderer keeps the last one)
     bool Fetch3DLine;       // held for display capture: Line3D is fetched when the job is drawn (GPU::Flush2DDeferred)
@@ -218,6 +226,9 @@ public:
     virtual void RunJob(const LineJob& job, u32 engines = EngineA | EngineB) = 0;
 
     virtual void VBlankEnd(Unit* unitA, Unit* unitB) = 0;
+    // GPU::SetWideWeather: forgets the weather sprites drawn ahead for the next line, for a reset or a
+    // savestate load, so the next weather row starts empty instead of showing older pixels
+    virtual void DropWeatherSprites() {}
 
     void SetFramebuffer(u32* unitA, u32* unitB)
     {

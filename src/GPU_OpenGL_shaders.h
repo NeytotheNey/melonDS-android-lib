@@ -161,6 +161,10 @@ uniform mediump sampler2D HeldWingsTex;
 // each line's wing planes (GPU2D::AccelWingPlanesStart): planes 0-2 of the left wing's pixel in
 // texels 0-2, the right one's in 3-5, at the screen texture's rows
 uniform usampler2D WingPlanesTex;
+// GPU::SetWideWeather: the frame's weather layer (GPU2D::AccelWeatherStart, unit A's 256 x 192), only
+// read while uWideWeather is set (WeatherPixel)
+uniform int uWideWeather;
+uniform usampler2D WideWeatherTex;
 #else
 #define WIDE_MARGIN 0
 #define WIDE_TOP 0
@@ -260,6 +264,25 @@ int WingSide(int edge)
     return fTexcoord.x < 0.0 ? 0 : 3;
 }
 
+// GPU::SetWideWeather: the weather layer's pixel a screen's width away from this wing pixel (the left
+// wing's column x shows the layer's x + 256, the right one's x - 256) on line [row] of unit A's
+// screen, true where it's opaque, then in [pixel] as a plane 0 pixel. a 3D line's wing shows it over
+// its 3D, with the line's master brightness, as the middle shows the sprite there. not in a margin
+// row, which has no line of its own, and nothing past the layer's sides (a wing wider than 256)
+bool WeatherPixel(int row, out ivec4 pixel)
+{
+    pixel = ivec4(0);
+    if (uWideWeather == 0 || MarginEdge() >= 0)
+        return false;
+    int x = int(floor(fTexcoord.x));
+    x += x < 0 ? 256 : -256;
+    if (x < 0 || x >= 256)
+        return false;
+    ivec4 weather = ivec4(texelFetch(WideWeatherTex, ivec2(x, row >= 192 ? row - 192 : row), 0));
+    pixel = ivec4(weather.rgb, 0);
+    return weather.a != 0;
+}
+
 // the wide output's extra columns. only unit A's 3D layer goes there, on the lines where it
 // shows it (control word bit 18), and the 2D layers stay native. unit A writes its control
 // words into whichever screen it's on, so the wings follow the 3D to the bottom half too (the
@@ -280,7 +303,8 @@ ivec4 WingPixel(int row, int side)
     {
         pixel = ivec4(0x3F);
     }
-    else if ((mbright.b & 0x4) != 0)
+    // a weather sprite's pixel takes the place of the composite (WeatherPixel sets it)
+    else if ((mbright.b & 0x4) != 0 && !WeatherPixel(row, pixel))
     {
         ivec4 val1 = ivec4(texelFetch(WingPlanesTex, ivec2(side, row), 0));
         ivec4 val2 = ivec4(texelFetch(WingPlanesTex, ivec2(side + 1, row), 0));
@@ -889,6 +913,10 @@ ivec3 WingDown3D(int row, int side)
         return FinishPixel(ivec4(0x3F), mbright, dispmode).bgr;
     if ((mbright.b & 0x4) == 0)
         return FinishPixel(ivec4(0), mbright, dispmode).bgr;
+    // a weather sprite's pixel covers the whole output pixel, which is inside one native pixel
+    ivec4 weather;
+    if (WeatherPixel(row, weather))
+        return FinishPixel(weather, mbright, dispmode).bgr;
 
     ivec4 val1 = ivec4(texelFetch(WingPlanesTex, ivec2(side, row), 0));
     ivec4 val2 = ivec4(texelFetch(WingPlanesTex, ivec2(side + 1, row), 0));
@@ -3489,6 +3517,9 @@ uniform int uWideOffset;
 uniform int uWideTop;
 // GLCompositor::RunWideField drew the carried wings this frame
 uniform int uWideField;
+// GPU::SetWideWeather: the frame's weather layer, while uWideWeather is set (WeatherPixel)
+uniform int uWideWeather;
+uniform mediump usampler2D WideWeatherTex;
 #endif
 uniform int uHiresCap;
 
@@ -3562,10 +3593,18 @@ void main()
 #ifdef WIDE
         bool carried = uWideField != 0 && fTexcoord.y >= 0.0 && fTexcoord.y < 192.0
                        && (mbright.b & (fTexcoord.x < 0.0 ? 0x08 : 0x10)) != 0;
+        // and a weather sprite's pixel is 2D, as in the middle (the main draw's WeatherPixel)
+        bool weather = false;
+        if (uWideWeather != 0 && fTexcoord.y >= 0.0 && fTexcoord.y < 192.0)
+        {
+            int x = int(floor(fTexcoord.x));
+            x += x < 0 ? 256 : -256;
+            weather = x >= 0 && x < 256 && texelFetch(WideWeatherTex, ivec2(x, line), 0).a != 0u;
+        }
 #else
-        bool carried = false;
+        bool carried = false, weather = false;
 #endif
-        if (!carried && (mbright.b & 0x20) == 0 && (mbright.b & 0x4) != 0)
+        if (!carried && !weather && (mbright.b & 0x20) == 0 && (mbright.b & 0x4) != 0)
             depth = Depth3D(fTexcoord.x + _3dxpos, row3D);
     }
     else if (uHiresCap != 0 && (mbright.r & 0x80) != 0)

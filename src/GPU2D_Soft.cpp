@@ -349,6 +349,8 @@ void SoftRenderer::DrawScanline(u32 line, const UnitState* unit)
                 {
                     dst[256*3] |= (1 << 18);
                     DrawWingPlanes(dst, &CurJob->Framebuffer[0][AccelWingPlanesStart + CurJob->Line * WingPlanesWords]);
+                    if (CurJob->WideWeather)
+                        DrawWeatherLayer(&CurJob->Framebuffer[0][AccelWeatherStart + CurJob->Line * 256]);
                 }
             }
 
@@ -508,6 +510,51 @@ u16 SoftRenderer::TextBGPixel(u32 line, u32 bgnum, u32 x) const
         color = pal[((tile & 0xF000) >> 8) + index];
     }
     return 0x8000 | (color & 0x7FFF);
+}
+
+// GPU::SetWideWeather: the weather layer's row for this line (GPU2D::AccelWeatherStart), from OBJLine[2],
+// which the sprite pass filled with the sprites in OAM slots WeatherFirstSlot-WeatherLastSlot alone:
+// each pixel where one of them is opaque, in front of the 3D (its priority at most BG0's, as
+// DrawScanlineBGMode interleaves it over BG0) and the OBJ layer shows it (layer on, the window
+// letting sprites through) gets its color as DrawPixel_Accel puts it in plane 0, with the top byte
+// set, and the rest is 0. the BGs and other sprites over it in the middle don't matter: the wings
+// have none. the compositor applies the line's master brightness, as for the middle. a
+// semi-transparent sprite is drawn opaque and sprite X mosaic isn't applied, as White 2's rain and
+// snow use neither
+void SoftRenderer::DrawWeatherLayer(u32* dst) const
+{
+    if (!WeatherOBJDrawn || !(CurUnit->LayerEnable & 0x10))
+    {
+        memset(dst, 0, 256*4);
+        return;
+    }
+
+    const u32* objLine = OBJLine[2];
+    const u16* pal = (const u16*)&CurPalette[0x200];
+    const u16* extpal = (CurUnit->DispCnt & 0x80000000) ? GetOBJExtPal() : nullptr;
+    const u32 bg0Prio = CurUnit->BGCnt[0] & 0x3;
+    for (int i = 0; i < 256; i++)
+    {
+        u32 pixel = objLine[i];
+        if (!(pixel & 0x40000) || ((pixel >> 16) & 0x3) > bg0Prio || !(WindowMask[i] & 0x10))
+        {
+            dst[i] = 0;
+            continue;
+        }
+
+        u16 color;
+        if (pixel & 0x8000)
+            color = pixel & 0x7FFF;
+        else if ((pixel & 0x1000) || !extpal)
+            color = pal[pixel & 0xFF];
+        else
+            color = extpal[pixel & 0xFFF];
+
+        u32 r = (color & 0x001F) << 1;
+        u32 g = ((color & 0x03E0) >> 4) | ((color & 0x8000) >> 15);
+        u32 b = (color & 0x7C00) >> 9;
+        dst[i] = r | (g << 8) | (b << 16) | 0x01000000;
+    }
 }
 
 // the field edge carry's bits for this line (19 left, 20 right), PokeDaisy's field carry rule
@@ -1961,12 +2008,30 @@ void SoftRenderer::DrawSprites(u32 line, const UnitState* unit)
     NumSprites[CurUnit->Num] = 0;
     memset(OBJLine[CurUnit->Num], 0, 256*4);
     memset(OBJWindow[CurUnit->Num], 0, 256);
+    // GPU::SetWideWeather: unit A's weather sprites again, alone, into OBJLine[2] (DrawWeatherLayer)
+    bool weather = CurUnit->Num == 0 && CurJob->WideWeather;
+    if (CurUnit->Num == 0)
+        WeatherOBJDrawn = weather;
+    if (weather)
+        memset(OBJLine[2], 0, 256*4);
     // the OBJ buffers don't get updated at all if the 2D engine is disabled
     if (!CurUnit->Enabled) return;
     // OBJ enable as latched for this line's sprite pass (see Unit::PreDrawScanline)
     if (!CurUnit->OBJEnable) return;
 
+    OBJTarget = CurUnit->Num;
+    NumSprites[CurUnit->Num] = DrawOAMSprites(line, 0, 127);
+    if (weather)
+    {
+        OBJTarget = 2;
+        DrawOAMSprites(line, WeatherFirstSlot, WeatherLastSlot);
+    }
+}
+
+u32 SoftRenderer::DrawOAMSprites(u32 line, u32 first, u32 last)
+{
     u16* oam = (u16*)&CurOAM[CurUnit->Num ? 0x400 : 0];
+    u32 drawn = 0;
 
     const s32 spritewidth[16] =
     {
@@ -1985,7 +2050,7 @@ void SoftRenderer::DrawSprites(u32 line, const UnitState* unit)
 
     // sprites are drawn in OAM order: a pixel replaces the one already there only if that one
     // is transparent or has a strictly lower priority (see DrawSpritePixel)
-    for (int sprnum = 0; sprnum < 128; sprnum++)
+    for (u32 sprnum = first; sprnum <= last; sprnum++)
     {
         u16* attrib = &oam[sprnum*4];
 
@@ -2028,7 +2093,7 @@ void SoftRenderer::DrawSprites(u32 line, const UnitState* unit)
 
             DoDrawSprite(Rotscale, sprnum, boundwidth, boundheight, width, height, xpos, ypos);
 
-            NumSprites[CurUnit->Num]++;
+            drawn++;
         }
         else
         {
@@ -2051,9 +2116,10 @@ void SoftRenderer::DrawSprites(u32 line, const UnitState* unit)
 
             DoDrawSprite(Normal, sprnum, width, height, xpos, ypos);
 
-            NumSprites[CurUnit->Num]++;
+            drawn++;
         }
     }
+    return drawn;
 }
 
 // one sprite pixel into the OBJ line, in OAM order. an opaque pixel only replaces an opaque one of
@@ -2101,8 +2167,8 @@ void SoftRenderer::DrawSprite_Rotscale(u32 num, u32 boundwidth, u32 boundheight,
     u32 objvrammask;
     GetOBJVRAM(objvram, objvrammask);
 
-    u32* objLine = OBJLine[CurUnit->Num];
-    u8* objWindow = OBJWindow[CurUnit->Num];
+    u32* objLine = OBJLine[OBJTarget];
+    u8* objWindow = OBJWindow[OBJTarget];
 
     s32 centerX = boundwidth >> 1;
     s32 centerY = boundheight >> 1;
@@ -2291,8 +2357,8 @@ void SoftRenderer::DrawSprite_Normal(u32 num, u32 width, u32 height, s32 xpos, s
     u32 objvrammask;
     GetOBJVRAM(objvram, objvrammask);
 
-    u32* objLine = OBJLine[CurUnit->Num];
-    u8* objWindow = OBJWindow[CurUnit->Num];
+    u32* objLine = OBJLine[OBJTarget];
+    u8* objWindow = OBJWindow[OBJTarget];
 
     // yflip
     if (attrib[1] & 0x2000)
