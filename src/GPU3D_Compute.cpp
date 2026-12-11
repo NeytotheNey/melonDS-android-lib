@@ -58,6 +58,23 @@ ComputeRenderer::ComputeRenderer(GLCompositor&& compositor)
     : Renderer3D(true), Texcache(TexcacheOpenGLLoader()), CurGLCompositor(std::move(compositor))
 {}
 
+// GPU::ComputeFuse -1: fused mode where it measured faster than Compute's passes (docs/plan-compute-fused.md,
+// "Adreno summary"): any Mali, Tegra, and Adreno 800 and up. Adreno 7xx and older, other GPUs and unknown ones stay off.
+static bool FuseAutoFor(const char* renderer, bool tegra)
+{
+    if (!renderer)
+        return false;
+    if (tegra || strstr(renderer, "Mali"))
+        return true;
+    // "Adreno (TM) 840": the first number after the name
+    const char* model = strstr(renderer, "Adreno");
+    if (!model)
+        return false;
+    while (*model && (*model < '0' || *model > '9'))
+        model++;
+    return *model && strtol(model, nullptr, 10) >= 800;
+}
+
 #ifdef MELONADE_DEBUG_TOOLS
 // Debug only: DepthBlend with counters inserted at its lines; false when a line it looks for is missing.
 static bool AddDepthStats(std::string& src)
@@ -557,11 +574,13 @@ std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
         const char* renderer = (const char*)glGetString(GL_RENDERER);
         const char* version = (const char*)glGetString(GL_VERSION);
         const char* glsl = (const char*)glGetString(GL_SHADING_LANGUAGE_VERSION);
-        Platform::Log(Platform::LogLevel::Info, "COMPGL vendor=\"%s\" renderer=\"%s\" version=\"%s\" glsl=\"%s\" maxtexbuffer=%d "
-            "fetch=%d maxfragssbo=%d\n", vendor ? vendor : "?", renderer ? renderer : "?", version ? version : "?", glsl ? glsl : "?",
-            maxTexBuffer, result->HasFramebufferFetch ? 1 : 0, result->MaxFragmentSSBOs);
         result->IsAdreno = renderer && strstr(renderer, "Adreno");
         result->IsTegra = renderer && strstr(renderer, "Tegra") != nullptr;
+        result->FuseAuto = FuseAutoFor(renderer, result->IsTegra);
+        // fuseauto: what GPU::ComputeFuse -1 (unset, the default) does on this GPU
+        Platform::Log(Platform::LogLevel::Info, "COMPGL vendor=\"%s\" renderer=\"%s\" version=\"%s\" glsl=\"%s\" maxtexbuffer=%d "
+            "fetch=%d maxfragssbo=%d fuseauto=%d\n", vendor ? vendor : "?", renderer ? renderer : "?", version ? version : "?",
+            glsl ? glsl : "?", maxTexBuffer, result->HasFramebufferFetch ? 1 : 0, result->MaxFragmentSSBOs, result->FuseAuto ? 1 : 0);
         result->CaptureSpinUs = result->ResolveCaptureSpinUs(-1);
     }
 
@@ -3779,10 +3798,10 @@ void ComputeRenderer::Stop(const GPU &gpu)
 
 /* computefuse prototype (docs/plan-compute-fused.md) */
 
-// GPU::ComputeFuse 0 drops the programs and the session fallback, as GPU::SporkGL 0 does SporkGL's.
+// GPU::ComputeFuse 0 drops the programs and the session fallback, as GPU::SporkGL 0 does SporkGL's; -1 is 1 or 0 by FuseAuto.
 void ComputeRenderer::UpdateFuseMode(const GPU& gpu) noexcept
 {
-    FuseWanted = std::clamp(gpu.ComputeFuse, 0, 7);
+    FuseWanted = gpu.ComputeFuse < 0 ? (FuseAuto ? 1 : 0) : std::min(gpu.ComputeFuse, 7);
     if (FuseWanted == 0 && (FuseBuilt || FuseFailed))
     {
         DeleteFusePrograms();

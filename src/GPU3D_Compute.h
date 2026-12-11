@@ -724,8 +724,10 @@ private:
     void LogSporkMemory(const char* why, double allocMs) noexcept;
 
     /* computefuse prototype (docs/plan-compute-fused.md): FusedTile runs Rasterise's body inside DepthBlend's walk. */
-    // GPU::ComputeFuse as Reset and RenderFrame last saw it; off while SporkGL is on
+    // GPU::ComputeFuse as Reset and RenderFrame last saw it, -1 resolved by FuseAuto; off while SporkGL is on
     int FuseWanted = 0;
+    // GPU::ComputeFuse -1 turns fused mode on for this GL_RENDERER (FuseAutoFor), from New
+    bool FuseAuto = false;
     // 0 off, 1 fused, 2 check; switch values 3 and 7 are check mode too
     [[nodiscard]] int FuseMode() const noexcept { return SporkWanted == 0 ? ((FuseWanted & 3) == 3 ? 2 : (FuseWanted & 3)) : 0; }
     // mode 1 draws without tile memory: ResizeTargets doesn't allocate it, a fallback render grows it
