@@ -265,6 +265,8 @@ void Thread_Wait(Thread* thread)
     if (thread->Handle.joinable()) thread->Handle.join();
 }
 
+void ShaderCompileProgress(int current, int count) {}
+
 struct Semaphore
 {
     std::mutex Lock;

@@ -255,6 +255,9 @@ Thread* Thread_Create(std::function<void()> func, const char* name = nullptr);
 void Thread_Free(Thread* thread);
 void Thread_Wait(Thread* thread);
 
+/// Called after each program of a Compute shader batch is built; current counts from 1, current == count ends the batch.
+void ShaderCompileProgress(int current, int count);
+
 struct Semaphore;
 Semaphore* Semaphore_Create();
 void Semaphore_Free(Semaphore* sema);
