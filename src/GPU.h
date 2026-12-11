@@ -896,7 +896,7 @@ public:
     int ComputeFlat = 1;
     // SporkGL: 0 Compute's passes, 1 SporkGL, 2 check both, 3 alternate with Compute, 4 fail on purpose.
     int SporkGL = 0;
-    // computefuse prototype (docs/plan-compute-fused.md), compute: 0 Compute's passes, 1 fused per-tile pass, 2 check against Compute,
+    // computefuse (docs/plan-compute-fused.md), compute: 0 Compute's passes, 1 fused per-tile pass, 2 check against Compute,
     // +4 a chunk every 128 polygons; -1 (default) is 1 on Mali, Tegra and Adreno 800 and up, else 0.
     int ComputeFuse = -1;
     // SporkGL: 1 draws a run of polygons of one program kind in one draw, 0 one variant per run, -1 picks by GPU.

@@ -724,7 +724,7 @@ private:
     void LogSpork() noexcept;
     void LogSporkMemory(const char* why, double allocMs) noexcept;
 
-    /* computefuse prototype (docs/plan-compute-fused.md): FusedTile runs Rasterise's body inside DepthBlend's walk. */
+    /* computefuse (docs/plan-compute-fused.md): FusedTile runs Rasterise's body inside DepthBlend's walk. */
     // GPU::ComputeFuse as Reset and RenderFrame last saw it, -1 resolved by FuseAuto; off while SporkGL is on
     int FuseWanted = 0;
     // GPU::ComputeFuse -1 turns fused mode on for this GL_RENDERER (FuseAutoFor), from New

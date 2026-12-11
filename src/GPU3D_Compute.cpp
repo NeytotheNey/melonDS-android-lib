@@ -3797,7 +3797,7 @@ void ComputeRenderer::Stop(const GPU &gpu)
         LogFuse(true);
 }
 
-/* computefuse prototype (docs/plan-compute-fused.md) */
+/* computefuse (docs/plan-compute-fused.md) */
 
 // GPU::ComputeFuse 0 (or 4, off with forced cuts) drops the programs and the session fallback, as GPU::SporkGL 0 does SporkGL's; -1 is 1 or 0 by FuseAuto.
 void ComputeRenderer::UpdateFuseMode(const GPU& gpu) noexcept
