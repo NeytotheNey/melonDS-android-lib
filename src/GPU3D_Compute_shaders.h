@@ -1121,6 +1121,7 @@ void main()
 
     int linearTile = fineTile.x + fineTile.y * TilesPerLine + coarseTile.x * CoarseTileCountX + coarseTile.y * TilesPerLine * CoarseTileCountY;
 
+#ifndef FuseBin
     // Polygons past MaxWorkTiles are dropped before the masks are stored, so DepthBlend sees only written work.
     uint workOffset = 0U;
     if (binnedMask != 0U)
@@ -1137,12 +1138,14 @@ void main()
                 binnedMask &= ~(1U << findMSB(binnedMask));
         }
     }
+#endif
 
     BinningMaskAndOffset[BinningMaskStart + linearTile * BinStride + groupIdx] = binnedMask;
     int coarseMaskIdx = linearTile * CoarseBinStride + (groupIdx >> 5);
     if (binnedMask != 0U)
         atomicOr(BinningMaskAndOffset[BinningCoarseMaskStart + coarseMaskIdx], 1U << (groupIdx & 0x1F));
 
+#ifndef FuseBin
     if (binnedMask != 0U)
     {
         BinningMaskAndOffset[BinningWorkOffsetsStart + linearTile * BinStride + groupIdx] = workOffset;
@@ -1173,6 +1176,7 @@ void main()
             idx++;
         }
     }
+#endif
 }
 
 )";
@@ -1872,6 +1876,322 @@ void main()
     ResultValue[ResultAttrStart+uint(resultOffset)] = attr.x;
     ResultValue[ResultAttrStart+uint(resultOffset)+uint(FramebufferStride)] = attr.y;
 #endif
+}
+
+)";
+
+/*
+    computefuse (docs/plan-compute-fused.md): one work group per tile walks the bin masks as DepthBlend
+    does and runs Rasterise's per-pixel body inline, tile memory as a register (as SporkGL does).
+    Program defines: FusedTile, Rasterise, ZBuffer or WBuffer, FuseUnits (16 or 32), FuseHighlight for highlight
+    shading (else toon), FuseSwitch for the constant-index texture switch (else a dynamic sampler index).
+    FuseBin is BinCombined with the FuseBin define: the masks only, no work count, cut or WorkDescs.
+*/
+
+// the switch form's texture read: a case with a constant index for each unit
+inline const std::string FuseTexelFunction = [] {
+    std::string s = "uvec4 FuseTexel(uint unit, vec3 coord)\n{\n    uvec4 texel;\n    switch (unit)\n    {\n";
+    for (int i = 31; i > 0; i--)
+        s += "#if FuseUnits > " + std::to_string(i) + "\n    case " + std::to_string(i) + "U: texel = texture(FuseTextures["
+            + std::to_string(i) + "], coord); break;\n#endif\n";
+    return s + "    default: texel = texture(FuseTextures[0], coord); break;\n    }\n    return texel;\n}\n";
+}();
+
+// One kind's Rasterise work at one pixel: RasteriseTile's preamble and RasterisePixelBody as they are; 0 where left out.
+inline std::string FuseKindFunction(const char* name, int bit, const std::string& defines)
+{
+    return "#if (FuseKinds & " + std::to_string(bit) + ") != 0\n" + defines + "uint " + name + R"((uvec4 variant, ivec2 position, uint polygonIdx)
+{
+    const int tileOffset = 0;
+    uint FuseUnit = variant.y;
+    vec2 InvTextureSize = uintBitsToFloat(variant.zw);
+#ifdef OptFieldLoads
+    int polyYTop = Polygons[polygonIdx].YTop;
+    int polyYBot = Polygons[polygonIdx].YBot;
+#else
+    Polygon polygon = Polygons[polygonIdx];
+#endif
+)" + RasterisePixelBody + R"(
+
+    return color;
+}
+#undef NoTexture
+#undef UseTexture
+#undef Decal
+#undef Modulate
+#undef Toon
+#undef Highlight
+#undef ShadowMask
+#endif
+)";
+}
+
+inline const std::string FuseToonDefine = "#ifdef FuseHighlight\n#define Highlight\n#else\n#define Toon\n#endif\n";
+
+inline const std::string FusedTile =
+    PolygonBuffer +
+    XSpanSetupBuffer +
+    BinningBuffer +
+    ResultBuffer +
+    TileAttrPacking + R"(
+
+layout (local_size_x = TileSize, local_size_y = TileSize) in;
+
+// stencil (bits 0-1) and prevIsShadowMask (bit 2) from one chunk to the next
+layout (std430, binding = 2) buffer FuseStateBuffer
+{
+    uint FuseState[];
+};
+
+// for each variant: its kind (SporkKindOf), its texture unit, InvTextureSize's bits. An SSBO: as a 256-entry UBO
+// the Adreno 722 fails to encode the program ("relative address offset overflow")
+layout (std430, binding = 3) readonly buffer FuseVariantBuffer
+{
+    uvec4 FuseVariants[MaxVariants];
+};
+
+layout (binding = 0) uniform usampler2DArray FuseTextures[FuseUnits];
+
+// the chunk's polygons, [FuseFirst, FuseEnd)
+layout (location = 0) uniform uint FuseFirst;
+layout (location = 1) uniform uint FuseEnd;
+layout (location = 2) uniform uint FuseFlags;
+// ComputeRenderer::SetColorDither, not hardware behaviour
+layout (location = 3) uniform uint ColorDither;
+
+const uint FuseFlagFirst = 1U; // start from the clear values
+const uint FuseFlagLast = 2U; // store as DepthBlend does
+
+// the raster body's tile memory, one pixel's worth: what it stores, the visit reads
+uint FuseTileDepth;
+#define TileDepth(i) FuseTileDepth
+#ifndef OptPackAttr
+uint AttrTiles[1];
+#endif
+
+)" + DitherFunctions + "\n\n#ifdef FuseSwitch\n" + FuseTexelFunction + R"(#define texture(s, c) FuseTexel(FuseUnit, c)
+#else
+#define CurrentTexture FuseTextures[FuseUnit]
+#endif
+// the kind functions the program has (fallbacks b and c): 1 NoTexture, 2 NoTexture toon/highlight, 4 Decal,
+// 8 Modulate, 16 UseTexture toon/highlight, 32 ShadowMask
+#ifndef FuseKinds
+#define FuseKinds 63
+#endif
+
+)" + FuseKindFunction("FuseNoTexture", 1, "#define NoTexture\n")
+   + FuseKindFunction("FuseNoTextureToon", 2, "#define NoTexture\n" + FuseToonDefine)
+   + FuseKindFunction("FuseTextureDecal", 4, "#define UseTexture\n#define Decal\n")
+   + FuseKindFunction("FuseTextureModulate", 8, "#define UseTexture\n#define Modulate\n")
+   + FuseKindFunction("FuseTextureToon", 16, "#define UseTexture\n" + FuseToonDefine)
+   + FuseKindFunction("FuseShadowMask", 32, "#define ShadowMask\n") + R"(
+#undef texture
+#undef CurrentTexture
+
+// SporkKindOf's numbers (GPU3D_Compute_Spork.cpp); toon and highlight share a function, the program has one of them
+uint FuseRasterise(uvec4 variant, ivec2 position, uint polygonIdx)
+{
+    switch (variant.x)
+    {
+#if (FuseKinds & 1) != 0
+    case 0U: return FuseNoTexture(variant, position, polygonIdx);
+#endif
+#if (FuseKinds & 2) != 0
+    case 1U: case 2U: return FuseNoTextureToon(variant, position, polygonIdx);
+#endif
+#if (FuseKinds & 4) != 0
+    case 3U: return FuseTextureDecal(variant, position, polygonIdx);
+#endif
+#if (FuseKinds & 8) != 0
+    case 4U: return FuseTextureModulate(variant, position, polygonIdx);
+#endif
+#if (FuseKinds & 16) != 0
+    case 5U: case 6U: return FuseTextureToon(variant, position, polygonIdx);
+#endif
+#if (FuseKinds & 32) != 0
+    case 7U: return FuseShadowMask(variant, position, polygonIdx);
+#endif
+    }
+    return 0U;
+}
+
+// the bits of the 32 indices from base that are in [first, end)
+uint FuseBits(uint first, uint end, uint base)
+{
+    int lo = clamp(int(first) - int(base), 0, 32);
+    int hi = clamp(int(end) - int(base), 0, 32);
+    return hi > lo ? bitfieldInsert(0U, 0xFFFFFFFFU, lo, hi - lo) : 0U;
+}
+
+)" + PlotTranslucentFunction + R"(
+
+// DepthBlend's ProcessCoarseMask with the tile memory reads replaced by FuseRasterise
+void ProcessCoarseMask(int linearTile, uint coarseMask, uint coarseOffset,
+    inout uvec2 color, inout uvec2 depth, inout uvec2 attr, inout uint stencil,
+    inout bool prevIsShadowMask)
+{
+    ivec2 position = ivec2(gl_GlobalInvocationID.xy);
+    const uint pixelindex = 0U;
+
+    while (coarseMask != 0U)
+    {
+        uint coarseBit = uint(findLSB(coarseMask));
+        coarseMask &= ~(1U << coarseBit);
+
+        uint tileOffset = uint(linearTile) * uint(BinStride) + coarseBit + coarseOffset;
+
+        uint fineMask = BinningMaskAndOffset[BinningMaskStart + int(tileOffset)] & FuseBits(FuseFirst, FuseEnd, (coarseBit + coarseOffset) * 32U);
+
+        while (fineMask != 0U)
+        {
+            uint fineIdx = uint(findLSB(fineMask));
+            fineMask &= ~(1U << fineIdx);
+
+            uint polygonIdx = fineIdx + (coarseBit + coarseOffset) * 32U;
+            // a local first: Mali rejects a readonly buffer's member as an argument
+            uvec4 variant = FuseVariants[Polygons[polygonIdx].Variant];
+            uint tileColor = FuseRasterise(variant, position, polygonIdx);
+
+            if (tileColor != 0U)
+            {)" + DepthBlendVisitBody + R"(
+            }
+        }
+    }
+}
+
+void main()
+{
+    int linearTile = int(gl_WorkGroupID.x + (gl_WorkGroupID.y * uint(TilesPerLine)));
+    int resultOffset = int(gl_GlobalInvocationID.x) + int(gl_GlobalInvocationID.y) * ScreenWidth;
+    // the coarse mask bits (groups of 32 polygons) the chunk has
+    uint coarseFirst = FuseFirst >> 5U, coarseEnd = (FuseEnd + 31U) >> 5U;
+
+    uvec2 color, depth;
+    uvec2 attr = uvec2(ClearAttr, 0U);
+    uint stencil = 0U;
+    bool prevIsShadowMask = false;
+    if ((FuseFlags & FuseFlagFirst) != 0U)
+    {
+        color = uvec2(ClearColor, 0U);
+        depth = uvec2(ClearDepth, 0U);
+    }
+    else
+    {
+        // a later chunk: a tile with none of its polygons stays as the chunk before stored it
+        uint chunkMask = 0U;
+        for (int i = 0; i < CoarseBinStride; i++)
+            chunkMask |= BinningMaskAndOffset[BinningCoarseMaskStart + linearTile*CoarseBinStride + i] & FuseBits(coarseFirst, coarseEnd, uint(i) * 32u);
+        if (chunkMask == 0U)
+            return;
+
+        color = uvec2(ResultValue[ResultColorStart+uint(resultOffset)], ResultValue[ResultColorStart+uint(resultOffset)+uint(FramebufferStride)]);
+        depth = uvec2(ResultValue[ResultDepthStart+uint(resultOffset)], ResultValue[ResultDepthStart+uint(resultOffset)+uint(FramebufferStride)]);
+        attr = uvec2(ResultValue[ResultAttrStart+uint(resultOffset)], ResultValue[ResultAttrStart+uint(resultOffset)+uint(FramebufferStride)]);
+        uint state = FuseState[resultOffset];
+        stencil = state & 0x3U;
+        prevIsShadowMask = (state & 0x4U) != 0U;
+    }
+
+    // a coarse mask word for each 32 groups of 32 polygons, in order
+    for (int i = 0; i < CoarseBinStride; i++)
+    {
+        uint coarseMask = BinningMaskAndOffset[BinningCoarseMaskStart + linearTile*CoarseBinStride + i] & FuseBits(coarseFirst, coarseEnd, uint(i) * 32u);
+        ProcessCoarseMask(linearTile, coarseMask, uint(i) * 32u, color, depth, attr, stencil, prevIsShadowMask);
+    }
+
+    if ((FuseFlags & FuseFlagLast) == 0U)
+    {
+        // a chunk before the last stores all six words and the state for the next
+        ResultValue[ResultColorStart+uint(resultOffset)] = color.x;
+        ResultValue[ResultColorStart+uint(resultOffset)+uint(FramebufferStride)] = color.y;
+        ResultValue[ResultDepthStart+uint(resultOffset)] = depth.x;
+        ResultValue[ResultDepthStart+uint(resultOffset)+uint(FramebufferStride)] = depth.y;
+        ResultValue[ResultAttrStart+uint(resultOffset)] = attr.x;
+        ResultValue[ResultAttrStart+uint(resultOffset)+uint(FramebufferStride)] = attr.y;
+        FuseState[resultOffset] = stencil | (prevIsShadowMask ? 0x4U : 0U);
+        return;
+    }
+#ifdef OptSecondLayer
+    // The second layer's color is used only with anti-aliasing, its depth and attributes only with fog too.
+    ResultValue[ResultColorStart+uint(resultOffset)] = color.x;
+    ResultValue[ResultDepthStart+uint(resultOffset)] = depth.x;
+    ResultValue[ResultAttrStart+uint(resultOffset)] = attr.x;
+    if ((DispCnt & (1U<<4)) != 0U)
+    {
+        ResultValue[ResultColorStart+uint(resultOffset)+uint(FramebufferStride)] = color.y;
+        if ((DispCnt & (1U<<7)) != 0U)
+        {
+            ResultValue[ResultDepthStart+uint(resultOffset)+uint(FramebufferStride)] = depth.y;
+            ResultValue[ResultAttrStart+uint(resultOffset)+uint(FramebufferStride)] = attr.y;
+        }
+    }
+#else
+    ResultValue[ResultColorStart+uint(resultOffset)] = color.x;
+    ResultValue[ResultColorStart+uint(resultOffset)+uint(FramebufferStride)] = color.y;
+    ResultValue[ResultDepthStart+uint(resultOffset)] = depth.x;
+    ResultValue[ResultDepthStart+uint(resultOffset)+uint(FramebufferStride)] = depth.y;
+    ResultValue[ResultAttrStart+uint(resultOffset)] = attr.x;
+    ResultValue[ResultAttrStart+uint(resultOffset)+uint(FramebufferStride)] = attr.y;
+#endif
+}
+
+)";
+
+// computefuse check mode (GPU::ComputeFuse 2): SporkCheck's compare, the fused pass's words from binding 3
+inline const std::string FuseCheck =
+    ResultBuffer + R"(
+
+layout (local_size_x = 32) in;
+
+// what the fused pass stored, laid out as ResultValue
+layout (std430, binding = 3) readonly buffer FuseCheckBuffer
+{
+    uint FuseValue[];
+};
+
+// Mismatch counts per word, the lowest bad pixel index, then slots for the first 8 mismatches.
+layout (std430, binding = 4) buffer FuseCheckOutBuffer
+{
+    uint FuseCheckOut[8 + 8 * 13];
+};
+
+// a bit for each word compared, in that order
+layout (location = 0) uniform uint FuseCheckWords;
+
+void main()
+{
+    uint offset = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * uint(ScreenWidth);
+    uint got[6] = uint[6](FuseValue[ResultColorStart+offset], FuseValue[ResultDepthStart+offset],
+        FuseValue[ResultAttrStart+offset], FuseValue[ResultColorStart+offset+uint(FramebufferStride)],
+        FuseValue[ResultDepthStart+offset+uint(FramebufferStride)], FuseValue[ResultAttrStart+offset+uint(FramebufferStride)]);
+    uint want[6] = uint[6](ResultValue[ResultColorStart+offset], ResultValue[ResultDepthStart+offset],
+        ResultValue[ResultAttrStart+offset], ResultValue[ResultColorStart+offset+uint(FramebufferStride)],
+        ResultValue[ResultDepthStart+offset+uint(FramebufferStride)], ResultValue[ResultAttrStart+offset+uint(FramebufferStride)]);
+
+    bool mismatch = false;
+    for (int i = 0; i < 6; i++)
+    {
+        if ((FuseCheckWords & (1U << uint(i))) != 0U && got[i] != want[i])
+        {
+            atomicAdd(FuseCheckOut[i], 1U);
+            mismatch = true;
+        }
+    }
+    if (mismatch)
+    {
+        atomicMin(FuseCheckOut[6], offset);
+        uint slot = atomicAdd(FuseCheckOut[7], 1U);
+        if (slot < 8U)
+        {
+            uint base = 8U + slot * 13U;
+            FuseCheckOut[base] = offset;
+            for (int i = 0; i < 6; i++)
+            {
+                FuseCheckOut[base + 1U + uint(i)] = got[i];
+                FuseCheckOut[base + 7U + uint(i)] = want[i];
+            }
+        }
+    }
 }
 
 )";
