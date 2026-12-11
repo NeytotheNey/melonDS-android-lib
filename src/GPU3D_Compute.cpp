@@ -251,7 +251,7 @@ std::string ComputeRenderer::ShaderPrelude(const std::string& source, const char
 }
 
 bool ComputeRenderer::CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines,
-    bool cached)
+    OpenGL::ShaderCacheStats* ownCache)
 {
     std::string shaderFileName = "shader_";
     std::string shaderName;
@@ -303,7 +303,8 @@ bool ComputeRenderer::CompileShader(GLuint& shader, const std::string& source, c
     }
 #endif
 
-    return OpenGL::CompileComputeProgram(shader, shaderSource.c_str(), shaderName.c_str(), UseShaderCache && cached ? &ShaderBatch : nullptr);
+    OpenGL::ShaderCacheStats* cache = ownCache ? ownCache : &ShaderBatch;
+    return OpenGL::CompileComputeProgram(shader, shaderSource.c_str(), shaderName.c_str(), UseShaderCache ? cache : nullptr);
 }
 
 #ifdef MELONADE_DEBUG_TOOLS
@@ -3833,7 +3834,8 @@ void ComputeRenderer::DeleteFusePrograms() noexcept
     FuseCheckFailed = false;
 }
 
-// FuseBin and the four FusedTile programs, past the program cache; one that doesn't build turns fused mode off.
+// FuseBin and the four FusedTile programs, through the program cache as a batch of their own; one that doesn't build turns
+// fused mode off.
 bool ComputeRenderer::BuildFusePrograms()
 {
     FuseBuilt = true;
@@ -3847,12 +3849,15 @@ bool ComputeRenderer::BuildFusePrograms()
         return false;
     }
     const std::string units = "FuseUnits " + std::to_string(FuseUnits);
-    auto build = [this](GLuint& program, const std::string& source, std::initializer_list<const char*> defines, const char* name)
+    OpenGL::ShaderCacheStats cache;
+    auto build = [this, &cache](GLuint& program, const std::string& source, std::initializer_list<const char*> defines, const char* name)
     {
         s64 start = SteadyNowNs();
-        bool ok = CompileShader(program, source, defines, false);
-        Platform::Log(ok ? Platform::LogLevel::Info : Platform::LogLevel::Warn, "FUSEPROG %s ok=%d ms=%.1f scale=%d tile=%d units=%d\n",
-            name, ok ? 1 : 0, (SteadyNowNs() - start) / 1e6, ScaleFactor, TileSize, FuseUnits);
+        const u32 hits = cache.Hits;
+        bool ok = CompileShader(program, source, defines, &cache);
+        Platform::Log(ok ? Platform::LogLevel::Info : Platform::LogLevel::Warn,
+            "FUSEPROG %s ok=%d ms=%.1f cached=%d scale=%d tile=%d units=%d\n", name, ok ? 1 : 0, (SteadyNowNs() - start) / 1e6,
+            cache.Hits != hits ? 1 : 0, ScaleFactor, TileSize, FuseUnits);
         if (!ok)
         {
             std::string error = OpenGL::LastShaderError();
@@ -3869,6 +3874,12 @@ bool ComputeRenderer::BuildFusePrograms()
         && build(ShaderFused[0][1], FusedTile, {"FusedTile", "Rasterise", "ZBuffer", units.c_str(), "FuseHighlight"}, "FusedTile_Z_highlight")
         && build(ShaderFused[1][0], FusedTile, {"FusedTile", "Rasterise", "WBuffer", units.c_str()}, "FusedTile_W_toon")
         && build(ShaderFused[1][1], FusedTile, {"FusedTile", "Rasterise", "WBuffer", units.c_str(), "FuseHighlight"}, "FusedTile_W_highlight");
+    // one cache write for the programs that were compiled, then the binaries leave memory, as after Compute's batch
+    if (UseShaderCache)
+    {
+        OpenGL::SaveShaderCache(cache);
+        OpenGL::ReleaseShaderCache();
+    }
     if (!ok)
     {
         DeleteFusePrograms();

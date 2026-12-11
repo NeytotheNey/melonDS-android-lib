@@ -577,8 +577,9 @@ private:
     void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, int to, int side, s32 positions[10][2]);
     void SetupYSpanDummy(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int vertex, int side, s32 positions[10][2]);
 
-    // cached false: past the program cache (computefuse's programs)
-    bool CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines, bool cached = true);
+    // ownCache: through the program cache with these stats in place of the batch's (computefuse's programs)
+    bool CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines,
+        OpenGL::ShaderCacheStats* ownCache = nullptr);
 #ifdef MELONADE_DEBUG_TOOLS
     // MELONADE_SHADER_DUMP: writes each program's source as it goes to the driver, for diffing builds (tools/shadercheck).
     void DumpShaderSource(const std::string& name, const std::string& source);
@@ -735,7 +736,7 @@ private:
     // texture units FusedTile has, min(32, GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS), from New
     int FuseUnits = 0;
     GLint FuseOffsetAlign = 0;
-    // FuseBin and FusedTile [wbuffer][highlight], built uncached at first use after each ResizeTargets
+    // FuseBin and FusedTile [wbuffer][highlight], built through the program cache at first use after each ResizeTargets
     GLuint ShaderFuseBin {};
     GLuint ShaderFused[2][2] {};
     bool FuseBuilt = false;
