@@ -726,7 +726,8 @@ private:
     /* computefuse prototype (docs/plan-compute-fused.md): FusedTile runs Rasterise's body inside DepthBlend's walk. */
     // GPU::ComputeFuse as Reset and RenderFrame last saw it; off while SporkGL is on
     int FuseWanted = 0;
-    [[nodiscard]] int FuseMode() const noexcept { return SporkWanted == 0 ? (FuseWanted & 3) : 0; }
+    // 0 off, 1 fused, 2 check; switch values 3 and 7 are check mode too
+    [[nodiscard]] int FuseMode() const noexcept { return SporkWanted == 0 ? ((FuseWanted & 3) == 3 ? 2 : (FuseWanted & 3)) : 0; }
     // mode 1 draws without tile memory: ResizeTargets doesn't allocate it, a fallback render grows it
     [[nodiscard]] bool FuseSkipsTileMemory() const noexcept { return FuseMode() == 1 && !FuseFailed; }
     // texture units FusedTile has, min(32, GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS), from New
@@ -774,6 +775,8 @@ private:
     void UpdateFuseMode(const GPU& gpu) noexcept;
     bool BuildFusePrograms();
     void DeleteFusePrograms() noexcept;
+    // mode 1: 4 bytes in each tile memory buffer, so a fallback render never binds one without storage
+    void StubTileMemory() noexcept;
     int FuseFallback(const GPU& gpu, u32 totalTileBound, int numPolygons, u32 numVariants, const Variant* variants);
     bool PlanFuseChunks(int numPolygons, u32 numVariants, const Variant* variants, bool highlight);
     bool DrawFused(GPU& gpu, int numPolygons, int numSetupIndices, int numYSpans);

@@ -1008,6 +1008,8 @@ void ComputeRenderer::SetRenderSettings(const GPU& gpu, int scale, bool highReso
 
     // A SporkGL change goes through here, since without new targets its steps compile in RenderFrame.
     UpdateSporkMode(gpu);
+    // and a computefuse change, which decides whether ResizeTargets allocates tile memory
+    UpdateFuseMode(gpu);
     ResizeTargets(scale, highResolutionCoordinates, targetWidth, targetMargin);
 }
 
@@ -1157,6 +1159,8 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
     s64 allocStart = SteadyNowNs();
     if (!deferWork && !FuseSkipsTileMemory())
         AllocStartTileMemory();
+    else if (FuseSkipsTileMemory())
+        StubTileMemory();
     s64 tileAllocNs = SteadyNowNs() - allocStart;
 
     // GPU span indices start at a 16th (33k spans at 4x) or the remembered room; polygon setup still stops at maxYSpanIndices.
@@ -1310,6 +1314,8 @@ void ComputeRenderer::AllocComputeWork()
     ComputeWorkAlloc = AllocComputeBuffers(true);
     if (WorkTileRoom == 0 && !FuseSkipsTileMemory())
         AllocStartTileMemory();
+    else if (WorkTileRoom == 0)
+        StubTileMemory();
     AllocRetryWait = ComputeWorkAlloc ? 0 : std::clamp(AllocRetryWait * 2, 16, 512);
     AllocRetryIn = AllocRetryWait;
 }
@@ -3261,8 +3267,10 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     SLOW_LAP(Setup);
     // Compute's passes draw this render: all in Compute mode, as a fallback in SporkGL, or both in check mode.
     const bool computePasses = (!spork || SporkWanted == 2) && !fused;
+    // Fused renders use Compute's work buffers too (final tile memory, bins), so SporkGL's empty ones are allocated for them.
+    const bool needsWork = computePasses || fused;
     // Give Compute's work buffers storage if SporkGL left them empty, unless retries are paused (AllocRetryIn).
-    if (computePasses && !ComputeWorkAlloc)
+    if (needsWork && !ComputeWorkAlloc)
     {
         if (AllocRetryIn > 0)
             AllocRetryIn--;
@@ -3283,7 +3291,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         }
     }
     // the frame isn't drawn then (below), so nothing grows for it
-    const bool workMissing = computePasses && !ComputeWorkAlloc;
+    const bool workMissing = needsWork && !ComputeWorkAlloc;
     // SporkGL's draws only use the X spans of what grows
     const u32 tileBound = computePasses ? totalTileBound : 0;
     if (numYSpans > 0 && !workMissing)
@@ -3311,7 +3319,10 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         if (spork)
             SporkLog.Renders[SporkWhy_Draw]--;
         if (fuseWhy == FuseWhy_Draw)
+        {
             FuseLog.Renders[FuseWhy_Draw]--;
+            FuseLog.Chunks -= (u64)FuseChunks;
+        }
 #ifdef MELONADE_DEBUG_TOOLS
         LogSlow(numPolygons, numVariants, totalTileBound, numSetupIndices);
 #endif
@@ -3775,6 +3786,17 @@ void ComputeRenderer::UpdateFuseMode(const GPU& gpu) noexcept
         DeleteFusePrograms();
         FuseFailed = false;
     }
+}
+
+void ComputeRenderer::StubTileMemory() noexcept
+{
+    for (GLuint buffer : TileMemory)
+    {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
+    }
+    TileLayersAlloc = 0;
+    WorkTileRoom = 0;
 }
 
 void ComputeRenderer::DeleteFusePrograms() noexcept
