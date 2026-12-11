@@ -3799,11 +3799,11 @@ void ComputeRenderer::Stop(const GPU &gpu)
 
 /* computefuse prototype (docs/plan-compute-fused.md) */
 
-// GPU::ComputeFuse 0 drops the programs and the session fallback, as GPU::SporkGL 0 does SporkGL's; -1 is 1 or 0 by FuseAuto.
+// GPU::ComputeFuse 0 (or 4, off with forced cuts) drops the programs and the session fallback, as GPU::SporkGL 0 does SporkGL's; -1 is 1 or 0 by FuseAuto.
 void ComputeRenderer::UpdateFuseMode(const GPU& gpu) noexcept
 {
     FuseWanted = gpu.ComputeFuse < 0 ? (FuseAuto ? 1 : 0) : std::min(gpu.ComputeFuse, 7);
-    if (FuseWanted == 0 && (FuseBuilt || FuseFailed))
+    if ((FuseWanted & 3) == 0 && (FuseBuilt || FuseFailed))
     {
         DeleteFusePrograms();
         FuseFailed = false;
