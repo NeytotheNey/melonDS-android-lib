@@ -756,12 +756,14 @@ private:
     GLuint FuseCheckOut {};
     enum
     {
-        FuseWhy_Draw, FuseWhy_ClearBitmap, FuseWhy_Tiles, FuseWhy_Chunks, FuseWhy_Debug, FuseWhy_Unavailable, FuseWhy_Count
+        FuseWhy_Draw, FuseWhy_ClearBitmap, FuseWhy_Chunks, FuseWhy_Debug, FuseWhy_Unavailable, FuseWhy_Count
     };
     struct
     {
         s64 StartNs = 0;
         u32 Renders[FuseWhy_Count] {};
+        // fused renders past Compute's work tile bound (totalTileBound > MaxWorkTiles), where its binning may drop polygons
+        u32 Overbound = 0;
         u64 Chunks = 0;
         int MaxChunks = 0, MaxPairs = 0;
         u32 Kinds = 0;
@@ -769,6 +771,8 @@ private:
     struct
     {
         u32 Renders = 0, Mismatched = 0, ReadFailed = 0;
+        // renders Compute's binning cut at MaxWorkTiles, and those of them that mismatched (expected, not in Mismatched)
+        u32 Cut = 0, CutMismatched = 0;
         u32 Words[6] {};
         s32 FirstX = -1, FirstY = -1;
     } FuseCheckLog;

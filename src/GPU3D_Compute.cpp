@@ -3322,6 +3322,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         {
             FuseLog.Renders[FuseWhy_Draw]--;
             FuseLog.Chunks -= (u64)FuseChunks;
+            if (totalTileBound > (u32)MaxWorkTiles)
+                FuseLog.Overbound--;
         }
 #ifdef MELONADE_DEBUG_TOOLS
         LogSlow(numPolygons, numVariants, totalTileBound, numSetupIndices);
@@ -3871,14 +3873,14 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
         why = FuseWhy_Unavailable;
     else if (gpu.GPU3D.RenderDispCnt & (1<<14))
         why = FuseWhy_ClearBitmap;
-    // FuseBin doesn't copy BinCombined's cut at MaxWorkTiles
-    else if (totalTileBound > (u32)MaxWorkTiles)
-        why = FuseWhy_Tiles;
     else if (debug)
         why = FuseWhy_Debug;
     else if (!PlanFuseChunks(numPolygons, numVariants, variants, gpu.GPU3D.RenderDispCnt & (1<<1)))
         why = FuseWhy_Chunks;
     FuseLog.Renders[why]++;
+    // Past the bound Compute's binning may cut polygons at MaxWorkTiles (BinCombined); FuseBin doesn't, so all are drawn.
+    if (why == FuseWhy_Draw && totalTileBound > (u32)MaxWorkTiles)
+        FuseLog.Overbound++;
     return why;
 }
 
@@ -4124,21 +4126,41 @@ void ComputeRenderer::CheckFused(const GPU& gpu, int numPolygons, int numYSpans,
         memcpy(result, mapped, sizeof(result));
         glUnmapBuffer(GL_COPY_READ_BUFFER);
     }
+    // the work tiles Compute's binning wanted (VariantWorkCount[0].w); past MaxWorkTiles it dropped polygons
+    u32 wanted = 0;
+    if (mapped)
+    {
+        glBindBuffer(GL_COPY_READ_BUFFER, BinResultMemory);
+        const u32* counts = (const u32*)glMapBufferRange(GL_COPY_READ_BUFFER, offsetof(BinResultHeader, VariantWorkCount),
+            4 * sizeof(u32), GL_MAP_READ_BIT);
+        if (counts)
+        {
+            wanted = counts[3];
+            glUnmapBuffer(GL_COPY_READ_BUFFER);
+        }
+    }
     glBindBuffer(GL_COPY_READ_BUFFER, 0);
     if (!mapped)
     {
         FuseCheckLog.ReadFailed++;
         return;
     }
+    const bool cut = wanted > (u32)MaxWorkTiles;
+    FuseCheckLog.Cut += cut ? 1 : 0;
 
     bool mismatch = false;
     for (int i = 0; i < 6; i++)
-    {
-        FuseCheckLog.Words[i] += result[i];
         mismatch = mismatch || result[i] != 0;
-    }
     if (!mismatch)
         return;
+    // Compute drew fewer polygons than the fused pass, so the words differ by design: counted apart, no FUSEDIFF
+    if (cut)
+    {
+        FuseCheckLog.CutMismatched++;
+        return;
+    }
+    for (int i = 0; i < 6; i++)
+        FuseCheckLog.Words[i] += result[i];
     FuseCheckLog.Mismatched++;
     if (FuseCheckLog.FirstX < 0)
     {
@@ -4178,17 +4200,17 @@ void ComputeRenderer::LogFuse(bool now) noexcept
     if (now && n[FuseWhy_Draw] + fallback == 0)
         return;
     const s64 tileBytes = WorkTileRoom > 0 ? TileLayerBytes(WorkTileRoom) * TileLayersAlloc : 0;
-    Platform::Log(Platform::LogLevel::Info, "FUSE mode=%d renders=%u fallback=%u clearbitmap=%u tiles=%u chunks=%u debug=%u "
+    Platform::Log(Platform::LogLevel::Info, "FUSE mode=%d renders=%u overbound=%u fallback=%u clearbitmap=%u chunks=%u debug=%u "
         "unavailable=%u rchunks=%.2f maxchunks=%d pairs=%d units=%d kinds=0x%02x tilemem=%lld\n", FuseWanted, n[FuseWhy_Draw],
-        fallback, n[FuseWhy_ClearBitmap], n[FuseWhy_Tiles], n[FuseWhy_Chunks], n[FuseWhy_Debug], n[FuseWhy_Unavailable],
+        FuseLog.Overbound, fallback, n[FuseWhy_ClearBitmap], n[FuseWhy_Chunks], n[FuseWhy_Debug], n[FuseWhy_Unavailable],
         n[FuseWhy_Draw] ? (double)FuseLog.Chunks / n[FuseWhy_Draw] : 0.0, FuseLog.MaxChunks, FuseLog.MaxPairs, FuseUnits,
         FuseLog.Kinds, (long long)tileBytes);
     if (FuseMode() == 2)
     {
         const auto& c = FuseCheckLog;
         Platform::Log(Platform::LogLevel::Info, "FUSECHECK renders=%u mismatched=%u color0=%u depth0=%u attr0=%u color1=%u depth1=%u "
-            "attr1=%u first=%d,%d readfailed=%u\n", c.Renders, c.Mismatched, c.Words[0], c.Words[1], c.Words[2], c.Words[3],
-            c.Words[4], c.Words[5], c.FirstX, c.FirstY, c.ReadFailed);
+            "attr1=%u first=%d,%d readfailed=%u cut=%u cutmismatched=%u\n", c.Renders, c.Mismatched, c.Words[0], c.Words[1],
+            c.Words[2], c.Words[3], c.Words[4], c.Words[5], c.FirstX, c.FirstY, c.ReadFailed, c.Cut, c.CutMismatched);
     }
     FuseLog = {};
     FuseLog.StartNs = nowNs;
