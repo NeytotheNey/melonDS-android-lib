@@ -255,7 +255,8 @@ Thread* Thread_Create(std::function<void()> func, const char* name = nullptr);
 void Thread_Free(Thread* thread);
 void Thread_Wait(Thread* thread);
 
-/// Called after each program of a Compute shader batch is built; current counts from 1, current == count ends the batch.
+/// Called after each program of a Compute shader batch is built: current is the step just built, counted from 1 (a SporkGL-only
+/// batch starts at 34), count the batch's last step; current == count ends the batch.
 void ShaderCompileProgress(int current, int count);
 
 struct Semaphore;
