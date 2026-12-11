@@ -338,6 +338,10 @@ void Thread_Wait(Thread* thread)
     ((QThread*) thread)->wait();
 }
 
+void ShaderCompileProgress(int current, int count)
+{
+}
+
 Semaphore* Semaphore_Create()
 {
     return (Semaphore*)new QSemaphore();

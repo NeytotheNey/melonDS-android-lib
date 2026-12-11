@@ -395,6 +395,7 @@ void ComputeRenderer::ShaderCompileStep(int& current, int& count)
         MissingPrograms = CountMissingPrograms();
         MissingLogged = false;
     }
+    Platform::ShaderCompileProgress(current + 1, count);
 }
 
 void ComputeRenderer::ClearImages() noexcept
