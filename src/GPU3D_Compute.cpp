@@ -4156,9 +4156,10 @@ void ComputeRenderer::CheckFused(const GPU& gpu, int numPolygons, int numYSpans,
         memcpy(result, mapped, sizeof(result));
         glUnmapBuffer(GL_COPY_READ_BUFFER);
     }
-    // the work tiles Compute's binning wanted (VariantWorkCount[0].w); past MaxWorkTiles it dropped polygons
+    // the work tiles Compute's binning wanted (VariantWorkCount[0].w); past MaxWorkTiles it dropped polygons.
+    // Without polygons nothing was binned and the count is the last render's.
     u32 wanted = 0;
-    if (mapped)
+    if (mapped && numYSpans > 0)
     {
         glBindBuffer(GL_COPY_READ_BUFFER, BinResultMemory);
         const u32* counts = (const u32*)glMapBufferRange(GL_COPY_READ_BUFFER, offsetof(BinResultHeader, VariantWorkCount),
