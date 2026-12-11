@@ -44,6 +44,7 @@
 #ifdef __ANDROID__
 // computefuse's build worker makes its context from the emulator thread's
 #include <EGL/egl.h>
+#include <pthread.h>
 #endif
 
 namespace melonDS
@@ -3264,7 +3265,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     const int fuseMode = FuseMode();
     if (fuseMode != 0)
         LogFuse();
-    const int fuseWhy = fuseMode != 0 ? FuseFallback(gpu, totalTileBound, numPolygons, numVariants, variants) : FuseWhy_Count;
+    const int fuseWhy = fuseMode != 0 ? FuseFallback(gpu, totalTileBound, numPolygons, numYSpans, numVariants, variants)
+        : FuseWhy_Count;
     const bool fused = fuseMode == 1 && fuseWhy == FuseWhy_Draw;
     const bool fuseCheck = fuseMode == 2 && fuseWhy == FuseWhy_Draw;
 #ifdef MELONADE_DEBUG_TOOLS
@@ -3802,16 +3804,19 @@ void ComputeRenderer::Stop(const GPU &gpu)
 
 /* computefuse (docs/plan-compute-fused.md) */
 
-// FuseBin and the four FusedTile programs while they build, shared by the renderer and the worker thread.
+// FuseBin and one FusedTile variant while they build, shared by the renderer and the worker thread.
 struct FuseBuildJob
 {
+    // FuseBin, then FusedTile [wbuffer][highlight] at 1 + 2 * wbuffer + highlight
     static constexpr int Programs = 5;
     enum { Building, Done, Abandoned };
     // Leaves Building once: Done by the worker (release), or Abandoned by the renderer, and then the worker deletes its programs.
     std::atomic<int> State { Building };
-    // set by the renderer before the worker starts
+    // set by the renderer before the worker starts; InJob: the variant's programs that weren't ready
+    bool InJob[Programs] {};
     std::string Sources[Programs], ShaderNames[Programs];
     const char* Names[Programs] {};
+    const char* Variant = "";
     bool Cached[Programs] {};
     s64 StartNs = 0;
     // the builder's results for the programs the cache didn't have; the renderer reads them once State is Done
@@ -3823,7 +3828,7 @@ struct FuseBuildJob
     bool OnWorker = false;
     // the worker's eglMakeCurrent error when OnWorker is false (Android)
     int WorkerError = 0;
-    // emulator thread only: renders Compute's passes drew while waiting
+    // emulator thread only: renders Compute's passes drew while it built
     u32 Renders = 0;
 };
 
@@ -3832,7 +3837,7 @@ static void RunFuseJob(FuseBuildJob& job)
 {
     for (int i = 0; i < FuseBuildJob::Programs; i++)
     {
-        if (job.Cached[i])
+        if (!job.InJob[i] || job.Cached[i])
             continue;
         if (job.State.load(std::memory_order_relaxed) == FuseBuildJob::Abandoned)
             return;
@@ -3849,6 +3854,8 @@ static void RunFuseJob(FuseBuildJob& job)
 // The worker thread: builds in its own context, then marks the job done or, if the renderer dropped it, deletes its programs.
 static void RunFuseWorker(FuseBuildJob& job, EGLDisplay display, EGLSurface surface, EGLContext context)
 {
+    // perf logs count its time apart from the emulator thread's
+    (void)pthread_setname_np(pthread_self(), "FuseBuild");
     job.OnWorker = eglMakeCurrent(display, surface, surface, context) == EGL_TRUE;
     if (!job.OnWorker)
         job.WorkerError = eglGetError();
@@ -3930,7 +3937,7 @@ static bool StartFuseWorker(const std::shared_ptr<FuseBuildJob>&)
 void ComputeRenderer::UpdateFuseMode(const GPU& gpu) noexcept
 {
     FuseWanted = gpu.ComputeFuse < 0 ? (FuseAuto ? 1 : 0) : std::min(gpu.ComputeFuse, 7);
-    if ((FuseWanted & 3) == 0 && (FuseBuilt || FuseFailed))
+    if ((FuseWanted & 3) == 0 && (ShaderFuseBin || FuseJob || FuseFailed))
     {
         DeleteFusePrograms();
         FuseFailed = false;
@@ -3971,14 +3978,12 @@ void ComputeRenderer::DeleteFusePrograms() noexcept
             glDeleteProgram(*program);
         *program = 0;
     }
-    FuseBuilt = false;
     FuseCheckFailed = false;
 }
 
-// FuseBin and the four FusedTile programs: cache hits load here, a worker builds the rest (Android), else this thread does.
-void ComputeRenderer::BuildFusePrograms()
+// The variant's programs not ready yet: cache hits load here, a worker builds the rest (Android), else this thread does.
+void ComputeRenderer::BuildFusePrograms(bool wbuffer, bool highlight)
 {
-    FuseBuilt = true;
     glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &FuseOffsetAlign);
     // a chunk's variant range starts at a multiple of 4096 bytes
     if (FuseUnits < 1 || FuseOffsetAlign <= 0 || (int)sizeof(FuseVariantData[0]) % FuseOffsetAlign != 0)
@@ -3990,11 +3995,16 @@ void ComputeRenderer::BuildFusePrograms()
     }
     auto job = std::make_shared<FuseBuildJob>();
     job->StartNs = SteadyNowNs();
+    static const char* const variantNames[2][2] = { { "Z_toon", "Z_highlight" }, { "W_toon", "W_highlight" } };
+    job->Variant = variantNames[wbuffer][highlight];
+    job->InJob[0] = !ShaderFuseBin;
+    job->InJob[1 + 2 * wbuffer + highlight] = !ShaderFused[wbuffer][highlight];
     const std::string units = "FuseUnits " + std::to_string(FuseUnits);
     int count = 0;
     auto add = [this, &job, &count](const std::string& source, std::initializer_list<const char*> defines, const char* name)
     {
-        job->Sources[count] = FullShaderSource(source, defines, job->ShaderNames[count]);
+        if (job->InJob[count])
+            job->Sources[count] = FullShaderSource(source, defines, job->ShaderNames[count]);
         job->Names[count] = name;
         count++;
     };
@@ -4010,6 +4020,8 @@ void ComputeRenderer::BuildFusePrograms()
     bool missing = false;
     for (int i = 0; i < FuseBuildJob::Programs; i++)
     {
+        if (!job->InJob[i])
+            continue;
         const s64 start = SteadyNowNs();
         job->Cached[i] = UseShaderCache
             && OpenGL::LoadCachedComputeProgram(*programs[i], job->Sources[i], job->ShaderNames[i], cache);
@@ -4047,8 +4059,8 @@ void ComputeRenderer::FinishFuseBuild(bool background)
     bool ok = true;
     for (int i = 0; i < FuseBuildJob::Programs; i++)
     {
-        // not tried after an earlier one failed
-        if (!job->Cached[i] && !job->Tried[i])
+        // not in this job, or not tried after an earlier one failed
+        if (!job->InJob[i] || (!job->Cached[i] && !job->Tried[i]))
             continue;
         if (!job->Cached[i])
         {
@@ -4078,12 +4090,11 @@ void ComputeRenderer::FinishFuseBuild(bool background)
         OpenGL::ReleaseShaderCache();
     }
     if (background)
-        Platform::Log(Platform::LogLevel::Info, "FUSEREADY ms=%.1f renders=%u bg=%d\n", (SteadyNowNs() - job->StartNs) / 1e6,
-            job->Renders, job->OnWorker ? 1 : 0);
+        Platform::Log(Platform::LogLevel::Info, "FUSEREADY variant=%s ms=%.1f renders=%u bg=%d\n", job->Variant,
+            (SteadyNowNs() - job->StartNs) / 1e6, job->Renders, job->OnWorker ? 1 : 0);
     if (!ok)
     {
         DeleteFusePrograms();
-        FuseBuilt = true;
         FuseFailed = true;
         return;
     }
@@ -4093,10 +4104,9 @@ void ComputeRenderer::FinishFuseBuild(bool background)
 }
 
 // Whether FusedTile can draw (or check) this render, else why Compute's passes draw it; counted for the FUSE line.
-int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPolygons, u32 numVariants, const Variant* variants)
+int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPolygons, int numYSpans, u32 numVariants,
+    const Variant* variants)
 {
-    if (!FuseBuilt && !FuseFailed)
-        BuildFusePrograms();
     // the worker's build, without waiting: acquire, so its programs and results are complete once it is done
     if (FuseJob && FuseJob->State.load(std::memory_order_acquire) == FuseBuildJob::Done)
         FinishFuseBuild(true);
@@ -4104,20 +4114,30 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
 #ifdef MELONADE_DEBUG_TOOLS
     debug = debug || DepthStatsOn;
 #endif
+    // the FusedTile variant this render needs, as DrawFused and DrawCompute choose it
+    const bool wbuffer = numYSpans > 0 && gpu.GPU3D.RenderPolygonRAM[0]->WBuffer;
+    const bool highlight = gpu.GPU3D.RenderDispCnt & (1<<1);
     int why = FuseWhy_Draw;
     if (FuseFailed)
         why = FuseWhy_Unavailable;
-    else if (FuseJob)
-    {
-        why = FuseWhy_Building;
-        FuseJob->Renders++;
-    }
     else if (gpu.GPU3D.RenderDispCnt & (1<<14))
         why = FuseWhy_ClearBitmap;
     else if (debug)
         why = FuseWhy_Debug;
-    else if (!PlanFuseChunks(numPolygons, numVariants, variants, gpu.GPU3D.RenderDispCnt & (1<<1)))
+    else if (!ShaderFuseBin || !ShaderFused[wbuffer][highlight])
+    {
+        // one job at a time: while another variant's is open, a render after it starts this one
+        if (!FuseJob)
+            BuildFusePrograms(wbuffer, highlight);
+        if (FuseFailed)
+            why = FuseWhy_Unavailable;
+        else if (FuseJob)
+            why = FuseWhy_Building;
+    }
+    if (why == FuseWhy_Draw && !PlanFuseChunks(numPolygons, numVariants, variants, highlight))
         why = FuseWhy_Chunks;
+    if (FuseJob && why != FuseWhy_Draw)
+        FuseJob->Renders++;
     FuseLog.Renders[why]++;
     // Past the bound Compute's binning may cut polygons at MaxWorkTiles (BinCombined); FuseBin doesn't, so all are drawn.
     if (why == FuseWhy_Draw && totalTileBound > (u32)MaxWorkTiles)

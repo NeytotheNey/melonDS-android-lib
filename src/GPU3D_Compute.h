@@ -739,11 +739,10 @@ private:
     // texture units FusedTile has, min(32, GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS), from New
     int FuseUnits = 0;
     GLint FuseOffsetAlign = 0;
-    // FuseBin and FusedTile [wbuffer][highlight], built through the program cache at first use after each ResizeTargets
+    // FuseBin and FusedTile [wbuffer][highlight], each built through the program cache at the first render that needs it
     GLuint ShaderFuseBin {};
     GLuint ShaderFused[2][2] {};
-    bool FuseBuilt = false;
-    // the build a worker runs (Android), until FuseFallback picks it up; while set, Compute draws
+    // the one build a worker runs (Android), until FuseFallback picks it up; while set, Compute draws
     std::shared_ptr<FuseBuildJob> FuseJob;
     // a program didn't build: Compute draws until GPU::ComputeFuse goes to 0
     bool FuseFailed = false;
@@ -785,12 +784,12 @@ private:
         s32 FirstX = -1, FirstY = -1;
     } FuseCheckLog;
     void UpdateFuseMode(const GPU& gpu) noexcept;
-    void BuildFusePrograms();
+    void BuildFusePrograms(bool wbuffer, bool highlight);
     void FinishFuseBuild(bool background);
     void DeleteFusePrograms() noexcept;
     // mode 1: 4 bytes in each tile memory buffer, so a fallback render never binds one without storage
     void StubTileMemory() noexcept;
-    int FuseFallback(const GPU& gpu, u32 totalTileBound, int numPolygons, u32 numVariants, const Variant* variants);
+    int FuseFallback(const GPU& gpu, u32 totalTileBound, int numPolygons, int numYSpans, u32 numVariants, const Variant* variants);
     bool PlanFuseChunks(int numPolygons, u32 numVariants, const Variant* variants, bool highlight);
     bool DrawFused(GPU& gpu, int numPolygons, int numSetupIndices, int numYSpans);
     void RunFuseChunks(bool wbuffer, bool highlight, GLuint result);
