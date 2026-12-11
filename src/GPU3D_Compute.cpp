@@ -23,9 +23,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <iterator>
+#include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -38,6 +41,11 @@
 #include "NDSCart.h"
 
 #include "GPU3D_Compute_shaders.h"
+#ifdef __ANDROID__
+// computefuse's build worker makes its context from the emulator thread's
+#include <EGL/egl.h>
+#include <pthread.h>
+#endif
 
 namespace melonDS
 {
@@ -250,11 +258,17 @@ std::string ComputeRenderer::ShaderPrelude(const std::string& source, const char
     return shaderSource;
 }
 
-bool ComputeRenderer::CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines,
-    OpenGL::ShaderCacheStats* ownCache)
+bool ComputeRenderer::CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines)
+{
+    std::string shaderName;
+    std::string shaderSource = FullShaderSource(source, defines, shaderName);
+    return OpenGL::CompileComputeProgram(shader, shaderSource.c_str(), shaderName.c_str(), UseShaderCache ? &ShaderBatch : nullptr);
+}
+
+std::string ComputeRenderer::FullShaderSource(const std::string& source, const std::initializer_list<const char*>& defines,
+    std::string& shaderName)
 {
     std::string shaderFileName = "shader_";
-    std::string shaderName;
     bool zSource = &source == &ComputeRendererShaders::InterpSpans || &source == &ComputeRendererShaders::Rasterise
         || &source == &ComputeRendererShaders::FusedTile;
     std::string shaderSource = ShaderPrelude(source, defines.begin(), defines.size(), false, zSource, shaderFileName, shaderName);
@@ -280,14 +294,6 @@ bool ComputeRenderer::CompileShader(GLuint& shader, const std::string& source, c
 #endif
     shaderSource += source;
 
-    std::string filePath = "/data/data/me.magnum.melonds.dev/files/" + shaderFileName + ".txt";
-    //FILE* f = fopen(filePath.c_str(), "w");
-    //if (f)
-    //{
-    //    fwrite(shaderSource.c_str(), shaderSource.size(), 1, f);
-    //    fclose(f);
-    //}
-
 #ifdef MELONADE_DEBUG_TOOLS
     DumpShaderSource(shaderFileName, shaderSource);
     // MELONADE_SHADER_BREAK fails the program named like its dump (shader_FinalPass), or only in configs starting so (shader_FinalPass_s8).
@@ -302,9 +308,7 @@ bool ComputeRenderer::CompileShader(GLuint& shader, const std::string& source, c
             shaderSource.insert(shaderSource.find('\n') + 1, "#error MELONADE_SHADER_BREAK\n");
     }
 #endif
-
-    OpenGL::ShaderCacheStats* cache = ownCache ? ownCache : &ShaderBatch;
-    return OpenGL::CompileComputeProgram(shader, shaderSource.c_str(), shaderName.c_str(), UseShaderCache ? cache : nullptr);
+    return shaderSource;
 }
 
 #ifdef MELONADE_DEBUG_TOOLS
@@ -3261,7 +3265,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     const int fuseMode = FuseMode();
     if (fuseMode != 0)
         LogFuse();
-    const int fuseWhy = fuseMode != 0 ? FuseFallback(gpu, totalTileBound, numPolygons, numVariants, variants) : FuseWhy_Count;
+    const int fuseWhy = fuseMode != 0 ? FuseFallback(gpu, totalTileBound, numPolygons, numYSpans, numVariants, variants)
+        : FuseWhy_Count;
     const bool fused = fuseMode == 1 && fuseWhy == FuseWhy_Draw;
     const bool fuseCheck = fuseMode == 2 && fuseWhy == FuseWhy_Draw;
 #ifdef MELONADE_DEBUG_TOOLS
@@ -3799,11 +3804,140 @@ void ComputeRenderer::Stop(const GPU &gpu)
 
 /* computefuse (docs/plan-compute-fused.md) */
 
+// FuseBin and one FusedTile variant while they build, shared by the renderer and the worker thread.
+struct FuseBuildJob
+{
+    // FuseBin, then FusedTile [wbuffer][highlight] at 1 + 2 * wbuffer + highlight
+    static constexpr int Programs = 5;
+    enum { Building, Done, Abandoned };
+    // Leaves Building once: Done by the worker (release), or Abandoned by the renderer, and then the worker deletes its programs.
+    std::atomic<int> State { Building };
+    // set by the renderer before the worker starts; InJob: the variant's programs that weren't ready
+    bool InJob[Programs] {};
+    std::string Sources[Programs], ShaderNames[Programs];
+    const char* Names[Programs] {};
+    const char* Variant = "";
+    bool Cached[Programs] {};
+    s64 StartNs = 0;
+    // the builder's results for the programs the cache didn't have; the renderer reads them once State is Done
+    GLuint Results[Programs] {};
+    bool Tried[Programs] {}, Ok[Programs] {};
+    double Ms[Programs] {};
+    std::string Errors[Programs];
+    // whether the worker built them in its own context (false: it couldn't make one current)
+    bool OnWorker = false;
+    // the worker's eglMakeCurrent error when OnWorker is false (Android)
+    int WorkerError = 0;
+    // emulator thread only: renders Compute's passes drew while it built
+    u32 Renders = 0;
+};
+
+// Builds the programs the cache didn't have in turn, stopping at a failure or a dropped job; touches nothing but the job.
+static void RunFuseJob(FuseBuildJob& job)
+{
+    for (int i = 0; i < FuseBuildJob::Programs; i++)
+    {
+        if (!job.InJob[i] || job.Cached[i])
+            continue;
+        if (job.State.load(std::memory_order_relaxed) == FuseBuildJob::Abandoned)
+            return;
+        const s64 start = SteadyNowNs();
+        job.Tried[i] = true;
+        job.Ok[i] = OpenGL::BuildRetrievableComputeProgram(job.Results[i], job.Sources[i], job.ShaderNames[i], job.Errors[i]);
+        job.Ms[i] = (SteadyNowNs() - start) / 1e6;
+        if (!job.Ok[i])
+            return;
+    }
+}
+
+#ifdef __ANDROID__
+// The worker thread: builds in its own context, then marks the job done or, if the renderer dropped it, deletes its programs.
+static void RunFuseWorker(FuseBuildJob& job, EGLDisplay display, EGLSurface surface, EGLContext context)
+{
+    // perf logs count its time apart from the emulator thread's
+    (void)pthread_setname_np(pthread_self(), "FuseBuild");
+    job.OnWorker = eglMakeCurrent(display, surface, surface, context) == EGL_TRUE;
+    if (!job.OnWorker)
+        job.WorkerError = eglGetError();
+    if (job.OnWorker)
+    {
+        RunFuseJob(job);
+        // the programs are complete before the renderer's context uses them
+        glFinish();
+    }
+    int expected = FuseBuildJob::Building;
+    if (!job.State.compare_exchange_strong(expected, FuseBuildJob::Done, std::memory_order_acq_rel) && job.OnWorker)
+    {
+        for (GLuint program : job.Results)
+        {
+            if (program)
+                glDeleteProgram(program);
+        }
+    }
+    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroyContext(display, context);
+    eglDestroySurface(display, surface);
+    // the thread ends here, so EGL and the driver can free what they keep for it
+    eglReleaseThread();
+}
+
+// Starts a worker with a context in the current one's share group (the app's pbuffer config); false if none could be made.
+static bool StartFuseWorker(const std::shared_ptr<FuseBuildJob>& job)
+{
+    // the error is read before any cleanup call, which would reset it
+    auto fail = [](const char* what, EGLint error = eglGetError())
+    {
+        Platform::Log(Platform::LogLevel::Warn, "FUSE no worker context (%s, EGL 0x%x), building on the emulator thread\n",
+            what, error);
+        return false;
+    };
+    EGLDisplay display = eglGetCurrentDisplay();
+    EGLContext shared = eglGetCurrentContext();
+    EGLint configId = 0;
+    if (display == EGL_NO_DISPLAY || shared == EGL_NO_CONTEXT || !eglQueryContext(display, shared, EGL_CONFIG_ID, &configId))
+        return fail("current context");
+    const EGLint configAttribs[] = { EGL_CONFIG_ID, configId, EGL_NONE };
+    EGLConfig config {};
+    EGLint numConfigs = 0;
+    if (!eglChooseConfig(display, configAttribs, &config, 1, &numConfigs) || numConfigs < 1)
+        return fail("config");
+    const EGLint surfaceAttribs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    EGLSurface surface = eglCreatePbufferSurface(display, config, surfaceAttribs);
+    if (surface == EGL_NO_SURFACE)
+        return fail("surface");
+    const EGLint contextAttribs[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+    EGLContext context = eglCreateContext(display, config, shared, contextAttribs);
+    if (context == EGL_NO_CONTEXT)
+    {
+        const EGLint error = eglGetError();
+        eglDestroySurface(display, surface);
+        return fail("context", error);
+    }
+    try
+    {
+        std::thread([job, display, surface, context] { RunFuseWorker(*job, display, surface, context); }).detach();
+    }
+    catch (const std::system_error&)
+    {
+        eglDestroyContext(display, context);
+        eglDestroySurface(display, surface);
+        return fail("thread");
+    }
+    return true;
+}
+#else
+// the desktop builds on the emulator thread, as before
+static bool StartFuseWorker(const std::shared_ptr<FuseBuildJob>&)
+{
+    return false;
+}
+#endif
+
 // GPU::ComputeFuse 0 (or 4, off with forced cuts) drops the programs and the session fallback, as GPU::SporkGL 0 does SporkGL's; -1 is 1 or 0 by FuseAuto.
 void ComputeRenderer::UpdateFuseMode(const GPU& gpu) noexcept
 {
     FuseWanted = gpu.ComputeFuse < 0 ? (FuseAuto ? 1 : 0) : std::min(gpu.ComputeFuse, 7);
-    if ((FuseWanted & 3) == 0 && (FuseBuilt || FuseFailed))
+    if ((FuseWanted & 3) == 0 && (ShaderFuseBin || FuseJob || FuseFailed))
     {
         DeleteFusePrograms();
         FuseFailed = false;
@@ -3823,6 +3957,20 @@ void ComputeRenderer::StubTileMemory() noexcept
 
 void ComputeRenderer::DeleteFusePrograms() noexcept
 {
+    // An open build is dropped without waiting: the worker deletes its programs, or they are here if it was already done.
+    if (FuseJob)
+    {
+        int expected = FuseBuildJob::Building;
+        if (!FuseJob->State.compare_exchange_strong(expected, FuseBuildJob::Abandoned, std::memory_order_acq_rel))
+        {
+            for (GLuint program : FuseJob->Results)
+            {
+                if (program)
+                    glDeleteProgram(program);
+            }
+        }
+        FuseJob.reset();
+    }
     for (GLuint* program : { &ShaderFuseBin, &ShaderFused[0][0], &ShaderFused[0][1], &ShaderFused[1][0], &ShaderFused[1][1],
         &ShaderFuseCheck })
     {
@@ -3830,15 +3978,12 @@ void ComputeRenderer::DeleteFusePrograms() noexcept
             glDeleteProgram(*program);
         *program = 0;
     }
-    FuseBuilt = false;
     FuseCheckFailed = false;
 }
 
-// FuseBin and the four FusedTile programs, through the program cache as a batch of their own; one that doesn't build turns
-// fused mode off.
-bool ComputeRenderer::BuildFusePrograms()
+// The variant's programs not ready yet: cache hits load here, a worker builds the rest (Android), else this thread does.
+void ComputeRenderer::BuildFusePrograms(bool wbuffer, bool highlight)
 {
-    FuseBuilt = true;
     glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &FuseOffsetAlign);
     // a chunk's variant range starts at a multiple of 4096 bytes
     if (FuseUnits < 1 || FuseOffsetAlign <= 0 || (int)sizeof(FuseVariantData[0]) % FuseOffsetAlign != 0)
@@ -3846,58 +3991,132 @@ bool ComputeRenderer::BuildFusePrograms()
         Platform::Log(Platform::LogLevel::Warn, "FUSE unavailable: units=%d ssbo alignment=%d. Drawing with Compute\n",
             FuseUnits, FuseOffsetAlign);
         FuseFailed = true;
-        return false;
+        return;
     }
+    auto job = std::make_shared<FuseBuildJob>();
+    job->StartNs = SteadyNowNs();
+    static const char* const variantNames[2][2] = { { "Z_toon", "Z_highlight" }, { "W_toon", "W_highlight" } };
+    job->Variant = variantNames[wbuffer][highlight];
+    job->InJob[0] = !ShaderFuseBin;
+    job->InJob[1 + 2 * wbuffer + highlight] = !ShaderFused[wbuffer][highlight];
     const std::string units = "FuseUnits " + std::to_string(FuseUnits);
-    OpenGL::ShaderCacheStats cache;
-    auto build = [this, &cache](GLuint& program, const std::string& source, std::initializer_list<const char*> defines, const char* name)
+    int count = 0;
+    auto add = [this, &job, &count](const std::string& source, std::initializer_list<const char*> defines, const char* name)
     {
-        s64 start = SteadyNowNs();
-        const u32 hits = cache.Hits;
-        bool ok = CompileShader(program, source, defines, &cache);
-        Platform::Log(ok ? Platform::LogLevel::Info : Platform::LogLevel::Warn,
-            "FUSEPROG %s ok=%d ms=%.1f cached=%d scale=%d tile=%d units=%d\n", name, ok ? 1 : 0, (SteadyNowNs() - start) / 1e6,
-            cache.Hits != hits ? 1 : 0, ScaleFactor, TileSize, FuseUnits);
-        if (!ok)
+        if (job->InJob[count])
+            job->Sources[count] = FullShaderSource(source, defines, job->ShaderNames[count]);
+        job->Names[count] = name;
+        count++;
+    };
+    using ComputeRendererShaders::FusedTile;
+    add(ComputeRendererShaders::BinCombined, {"BinCombined", "FuseBin"}, "FuseBin");
+    add(FusedTile, {"FusedTile", "Rasterise", "ZBuffer", units.c_str()}, "FusedTile_Z_toon");
+    add(FusedTile, {"FusedTile", "Rasterise", "ZBuffer", units.c_str(), "FuseHighlight"}, "FusedTile_Z_highlight");
+    add(FusedTile, {"FusedTile", "Rasterise", "WBuffer", units.c_str()}, "FusedTile_W_toon");
+    add(FusedTile, {"FusedTile", "Rasterise", "WBuffer", units.c_str(), "FuseHighlight"}, "FusedTile_W_highlight");
+
+    GLuint* programs[] = { &ShaderFuseBin, &ShaderFused[0][0], &ShaderFused[0][1], &ShaderFused[1][0], &ShaderFused[1][1] };
+    OpenGL::ShaderCacheStats cache;
+    bool missing = false;
+    for (int i = 0; i < FuseBuildJob::Programs; i++)
+    {
+        if (!job->InJob[i])
+            continue;
+        const s64 start = SteadyNowNs();
+        job->Cached[i] = UseShaderCache
+            && OpenGL::LoadCachedComputeProgram(*programs[i], job->Sources[i], job->ShaderNames[i], cache);
+        job->Ms[i] = (SteadyNowNs() - start) / 1e6;
+        missing |= !job->Cached[i];
+    }
+    FuseJob = job;
+    if (missing && StartFuseWorker(job))
+    {
+        // the binaries don't stay in memory through the build: pickup reads the file again to store the new ones
+        if (UseShaderCache)
         {
-            std::string error = OpenGL::LastShaderError();
+            OpenGL::SaveShaderCache(cache);
+            OpenGL::ReleaseShaderCache();
+        }
+        return;
+    }
+    RunFuseJob(*job);
+    FinishFuseBuild(false);
+}
+
+// Puts the built programs in place, or turns fused mode off if one didn't build; then caches the new binaries and logs.
+void ComputeRenderer::FinishFuseBuild(bool background)
+{
+    std::shared_ptr<FuseBuildJob> job = std::move(FuseJob);
+    // a worker that couldn't make its context current built nothing, so build here as without one
+    if (background && !job->OnWorker)
+    {
+        Platform::Log(Platform::LogLevel::Warn, "FUSE no worker context (make current, EGL 0x%x), building on the emulator thread\n",
+            job->WorkerError);
+        RunFuseJob(*job);
+    }
+    GLuint* programs[] = { &ShaderFuseBin, &ShaderFused[0][0], &ShaderFused[0][1], &ShaderFused[1][0], &ShaderFused[1][1] };
+    OpenGL::ShaderCacheStats cache;
+    bool ok = true;
+    for (int i = 0; i < FuseBuildJob::Programs; i++)
+    {
+        // not in this job, or not tried after an earlier one failed
+        if (!job->InJob[i] || (!job->Cached[i] && !job->Tried[i]))
+            continue;
+        if (!job->Cached[i])
+        {
+            *programs[i] = job->Results[i];
+            if (job->Ok[i] && UseShaderCache)
+                OpenGL::StoreComputeProgram(job->Results[i], job->Sources[i], job->ShaderNames[i], cache);
+        }
+        const bool built = job->Cached[i] || job->Ok[i];
+        Platform::Log(built ? Platform::LogLevel::Info : Platform::LogLevel::Warn,
+            "FUSEPROG %s ok=%d ms=%.1f cached=%d bg=%d scale=%d tile=%d units=%d\n", job->Names[i], built ? 1 : 0, job->Ms[i],
+            job->Cached[i] ? 1 : 0, !job->Cached[i] && job->OnWorker ? 1 : 0, ScaleFactor, TileSize, FuseUnits);
+        if (!built)
+        {
+            std::string error = job->Errors[i];
             for (char& ch : error)
                 if (ch == '\n' || ch == '\r')
                     ch = ' ';
-            Platform::Log(Platform::LogLevel::Warn, "FUSE unavailable: %s didn't build: %s. Drawing with Compute\n", name, error.c_str());
+            Platform::Log(Platform::LogLevel::Warn, "FUSE unavailable: %s didn't build: %s. Drawing with Compute\n",
+                job->Names[i], error.c_str());
+            ok = false;
         }
-        return ok;
-    };
-    using ComputeRendererShaders::FusedTile;
-    bool ok = build(ShaderFuseBin, ComputeRendererShaders::BinCombined, {"BinCombined", "FuseBin"}, "FuseBin")
-        && build(ShaderFused[0][0], FusedTile, {"FusedTile", "Rasterise", "ZBuffer", units.c_str()}, "FusedTile_Z_toon")
-        && build(ShaderFused[0][1], FusedTile, {"FusedTile", "Rasterise", "ZBuffer", units.c_str(), "FuseHighlight"}, "FusedTile_Z_highlight")
-        && build(ShaderFused[1][0], FusedTile, {"FusedTile", "Rasterise", "WBuffer", units.c_str()}, "FusedTile_W_toon")
-        && build(ShaderFused[1][1], FusedTile, {"FusedTile", "Rasterise", "WBuffer", units.c_str(), "FuseHighlight"}, "FusedTile_W_highlight");
+    }
     // one cache write for the programs that were compiled, then the binaries leave memory, as after Compute's batch
     if (UseShaderCache)
     {
         OpenGL::SaveShaderCache(cache);
         OpenGL::ReleaseShaderCache();
     }
+    if (background)
+        Platform::Log(Platform::LogLevel::Info, "FUSEREADY variant=%s ms=%.1f renders=%u bg=%d\n", job->Variant,
+            (SteadyNowNs() - job->StartNs) / 1e6, job->Renders, job->OnWorker ? 1 : 0);
     if (!ok)
     {
         DeleteFusePrograms();
-        FuseBuilt = true;
         FuseFailed = true;
+        return;
     }
-    return ok;
+    // mode 1: the tile memory Compute's passes grew (while waiting, or for an earlier fallback) goes back to the placeholder
+    if (FuseSkipsTileMemory() && WorkTileRoom > 0)
+        StubTileMemory();
 }
 
 // Whether FusedTile can draw (or check) this render, else why Compute's passes draw it; counted for the FUSE line.
-int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPolygons, u32 numVariants, const Variant* variants)
+int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPolygons, int numYSpans, u32 numVariants,
+    const Variant* variants)
 {
-    if (!FuseBuilt && !FuseFailed)
-        BuildFusePrograms();
+    // the worker's build, without waiting: acquire, so its programs and results are complete once it is done
+    if (FuseJob && FuseJob->State.load(std::memory_order_acquire) == FuseBuildJob::Done)
+        FinishFuseBuild(true);
     bool debug = gpu.ComputeCheck > 0 || gpu.ComputeDepthStats;
 #ifdef MELONADE_DEBUG_TOOLS
     debug = debug || DepthStatsOn;
 #endif
+    // the FusedTile variant this render needs, as DrawFused and DrawCompute choose it
+    const bool wbuffer = numYSpans > 0 && gpu.GPU3D.RenderPolygonRAM[0]->WBuffer;
+    const bool highlight = gpu.GPU3D.RenderDispCnt & (1<<1);
     int why = FuseWhy_Draw;
     if (FuseFailed)
         why = FuseWhy_Unavailable;
@@ -3905,8 +4124,28 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
         why = FuseWhy_ClearBitmap;
     else if (debug)
         why = FuseWhy_Debug;
-    else if (!PlanFuseChunks(numPolygons, numVariants, variants, gpu.GPU3D.RenderDispCnt & (1<<1)))
+    // Chunks are planned before a build, so a render that can't draw fused never starts one; only drawn renders count.
+    const bool ready = ShaderFuseBin && ShaderFused[wbuffer][highlight];
+    if (why == FuseWhy_Draw && !PlanFuseChunks(numPolygons, numVariants, variants, highlight, ready))
         why = FuseWhy_Chunks;
+    else if (why == FuseWhy_Draw && !ready)
+    {
+        // One job at a time: while another variant's is open, a render after it starts this one. A render without
+        // polygons starts none (it would always ask for the Z variant); Compute draws it.
+        if (!FuseJob && numYSpans > 0)
+            BuildFusePrograms(wbuffer, highlight);
+        else if (!FuseJob)
+            why = FuseWhy_Building;
+        if (FuseFailed)
+            why = FuseWhy_Unavailable;
+        else if (FuseJob)
+            why = FuseWhy_Building;
+        // built at once (cache hits, or no worker): this render draws, so its plan counts
+        else if (why == FuseWhy_Draw)
+            PlanFuseChunks(numPolygons, numVariants, variants, highlight, true);
+    }
+    if (FuseJob && why != FuseWhy_Draw)
+        FuseJob->Renders++;
     FuseLog.Renders[why]++;
     // Past the bound Compute's binning may cut polygons at MaxWorkTiles (BinCombined); FuseBin doesn't, so all are drawn.
     if (why == FuseWhy_Draw && totalTileBound > (u32)MaxWorkTiles)
@@ -3916,7 +4155,7 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
 
 // Chunks of polygons in order: each texture and sampler pair gets a unit, a new chunk starts when they run out
 // (or every 128 polygons with +4). Each chunk has its variants' kind, unit and InvTextureSize; false past 8 unit chunks.
-bool ComputeRenderer::PlanFuseChunks(int numPolygons, u32 numVariants, const Variant* variants, bool highlight)
+bool ComputeRenderer::PlanFuseChunks(int numPolygons, u32 numVariants, const Variant* variants, bool highlight, bool count)
 {
     const bool forcedCuts = (FuseWanted & 4) != 0;
     // InvTextureSize as DrawCompute sets it
@@ -3983,6 +4222,8 @@ bool ComputeRenderer::PlanFuseChunks(int numPolygons, u32 numVariants, const Var
     }
     FuseChunkFirst[chunks] = (u16)numPolygons;
     FuseChunks = chunks;
+    if (!count)
+        return true;
 
     FuseLog.Chunks += chunks;
     FuseLog.MaxChunks = std::max(FuseLog.MaxChunks, chunks);
@@ -4232,10 +4473,10 @@ void ComputeRenderer::LogFuse(bool now) noexcept
         return;
     const s64 tileBytes = WorkTileRoom > 0 ? TileLayerBytes(WorkTileRoom) * TileLayersAlloc : 0;
     Platform::Log(Platform::LogLevel::Info, "FUSE mode=%d renders=%u overbound=%u fallback=%u clearbitmap=%u chunks=%u debug=%u "
-        "unavailable=%u rchunks=%.2f maxchunks=%d pairs=%d units=%d kinds=0x%02x tilemem=%lld\n", FuseWanted, n[FuseWhy_Draw],
-        FuseLog.Overbound, fallback, n[FuseWhy_ClearBitmap], n[FuseWhy_Chunks], n[FuseWhy_Debug], n[FuseWhy_Unavailable],
-        n[FuseWhy_Draw] ? (double)FuseLog.Chunks / n[FuseWhy_Draw] : 0.0, FuseLog.MaxChunks, FuseLog.MaxPairs, FuseUnits,
-        FuseLog.Kinds, (long long)tileBytes);
+        "unavailable=%u building=%u rchunks=%.2f maxchunks=%d pairs=%d units=%d kinds=0x%02x tilemem=%lld\n", FuseWanted,
+        n[FuseWhy_Draw], FuseLog.Overbound, fallback, n[FuseWhy_ClearBitmap], n[FuseWhy_Chunks], n[FuseWhy_Debug],
+        n[FuseWhy_Unavailable], n[FuseWhy_Building], n[FuseWhy_Draw] ? (double)FuseLog.Chunks / n[FuseWhy_Draw] : 0.0,
+        FuseLog.MaxChunks, FuseLog.MaxPairs, FuseUnits, FuseLog.Kinds, (long long)tileBytes);
     if (FuseMode() == 2)
     {
         const auto& c = FuseCheckLog;
