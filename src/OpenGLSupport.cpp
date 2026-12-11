@@ -368,7 +368,7 @@ const std::string& LastShaderError()
     return LastShaderErrorText;
 }
 
-bool CompilerShader(GLuint& id, const std::string& source, const std::string& name, const std::string& type)
+bool CompilerShader(GLuint& id, const std::string& source, const std::string& name, const std::string& type, std::string& error)
 {
     int res;
 
@@ -392,7 +392,7 @@ bool CompilerShader(GLuint& id, const std::string& source, const std::string& na
         char* log = new char[res+1];
         glGetShaderInfoLog(id, res+1, NULL, log);
         Log(LogLevel::Error, "OpenGL: failed to compile %s shader %s: %s\n", type.c_str(), name.c_str(), log);
-        LastShaderErrorText = log;
+        error = log;
         Log(LogLevel::Debug, "shader source:\n--\n%s\n--\n", source.c_str());
         delete[] log;
 
@@ -404,7 +404,7 @@ bool CompilerShader(GLuint& id, const std::string& source, const std::string& na
     return true;
 }
 
-bool LinkProgram(GLuint& result, GLuint* ids, int numIds)
+bool LinkProgram(GLuint& result, GLuint* ids, int numIds, std::string& error)
 {
     int res;
 
@@ -432,7 +432,7 @@ bool LinkProgram(GLuint& result, GLuint* ids, int numIds)
         char* log = new char[res+1];
         glGetProgramInfoLog(result, res+1, NULL, log);
         Log(LogLevel::Error, "OpenGL: failed to link shader program: %s\n", log);
-        LastShaderErrorText = log;
+        error = log;
         delete[] log;
 
         return false;
@@ -441,10 +441,12 @@ bool LinkProgram(GLuint& result, GLuint* ids, int numIds)
     return true;
 }
 
-static bool BuildComputeProgram(GLuint& result, const std::string& source, const std::string& name, bool retrievable)
+// The driver's message goes to error and no global is touched, so it runs on any thread with a current context.
+static bool BuildComputeProgram(GLuint& result, const std::string& source, const std::string& name, bool retrievable,
+    std::string& error)
 {
     // an older failure's message isn't this one's
-    LastShaderErrorText.clear();
+    error.clear();
     result = glCreateProgram();
     // without it glGetProgramBinary may have nothing to give back
     if (retrievable)
@@ -458,14 +460,14 @@ static bool BuildComputeProgram(GLuint& result, const std::string& source, const
 
     shader = glCreateShader(GL_COMPUTE_SHADER);
 
-    if (!CompilerShader(shader, source, name, "compute"))
+    if (!CompilerShader(shader, source, name, "compute", error))
     {
         // CompilerShader already deleted it
         shader = 0;
         goto error;
     }
 
-    linkingSucess = LinkProgram(result, &shader, 1);
+    linkingSucess = LinkProgram(result, &shader, 1, error);
 
 error:
     // 0 if glCreateShader isn't loaded, and glDeleteShader might not be either
@@ -482,6 +484,52 @@ error:
     return linkingSucess;
 }
 
+enum class CacheLookup { Hit, Miss, Uncached };
+
+// With the mutex held: counts the program and loads a hit's binary into result; key is set unless uncached.
+static CacheLookup LookUpProgram(GLuint& result, const std::string& keySource, const std::string& name, ShaderCacheStats& cache,
+    ShaderCacheKey& key)
+{
+    cache.Programs++;
+    if (!ShaderCacheReady(cache))
+    {
+        cache.Uncached++;
+        return CacheLookup::Uncached;
+    }
+
+    key = ShaderCacheKeyFor(keySource);
+    auto it = ShaderCache.find(key);
+    if (it == ShaderCache.end())
+    {
+        cache.Misses++;
+        return CacheLookup::Miss;
+    }
+
+    result = glCreateProgram();
+    glProgramBinary(result, it->second.BinaryFormat, it->second.Data.data(), (GLsizei)it->second.Data.size());
+    GLint linkStatus = GL_FALSE;
+    glGetProgramiv(result, GL_LINK_STATUS, &linkStatus);
+    ClearGLErrors();
+    if (linkStatus == GL_TRUE)
+    {
+        // A program over two batches behind the clock gets a new stamp, so the configuration played every day isn't evicted first.
+        if (ShaderCacheClock - it->second.LastUsed > ShaderCacheStaleStamps)
+            ShaderCacheDirty = true;
+        it->second.LastUsed = ++ShaderCacheClock;
+        cache.Hits++;
+        return CacheLookup::Hit;
+    }
+
+    // The driver changed under the same strings or rejects the binary: compile as if absent and replace it.
+    glDeleteProgram(result);
+    result = 0;
+    ShaderCache.erase(it);
+    ShaderCacheDirty = true;
+    cache.Rejected++;
+    LogShaderCacheProblem("OpenGL: the driver turned the cached program %s down, compiling it", name.c_str());
+    return CacheLookup::Miss;
+}
+
 // The cache's lookup and store around build(retrievable), which compiles and links the program with full source keySource.
 template <typename Build>
 static bool CompileCachedProgram(GLuint& result, const std::string& keySource, const std::string& name, ShaderCacheStats* cache,
@@ -492,42 +540,12 @@ static bool CompileCachedProgram(GLuint& result, const std::string& keySource, c
 
     // Held through the GL calls: only one renderer compiles at a time, and the entry can't go away under glProgramBinary.
     std::lock_guard lock(ShaderCacheMutex);
-    cache->Programs++;
-    if (!ShaderCacheReady(*cache))
-    {
-        cache->Uncached++;
+    ShaderCacheKey key {};
+    CacheLookup found = LookUpProgram(result, keySource, name, *cache, key);
+    if (found == CacheLookup::Hit)
+        return true;
+    if (found == CacheLookup::Uncached)
         return build(false);
-    }
-
-    ShaderCacheKey key = ShaderCacheKeyFor(keySource);
-    auto it = ShaderCache.find(key);
-    if (it == ShaderCache.end())
-        cache->Misses++;
-    else
-    {
-        result = glCreateProgram();
-        glProgramBinary(result, it->second.BinaryFormat, it->second.Data.data(), (GLsizei)it->second.Data.size());
-        GLint linkStatus = GL_FALSE;
-        glGetProgramiv(result, GL_LINK_STATUS, &linkStatus);
-        ClearGLErrors();
-        if (linkStatus == GL_TRUE)
-        {
-            // A program over two batches behind the clock gets a new stamp, so the configuration played every day isn't evicted first.
-            if (ShaderCacheClock - it->second.LastUsed > ShaderCacheStaleStamps)
-                ShaderCacheDirty = true;
-            it->second.LastUsed = ++ShaderCacheClock;
-            cache->Hits++;
-            return true;
-        }
-
-        // The driver changed under the same strings or rejects the binary: compile as if absent and replace it.
-        glDeleteProgram(result);
-        result = 0;
-        ShaderCache.erase(it);
-        ShaderCacheDirty = true;
-        cache->Rejected++;
-        LogShaderCacheProblem("OpenGL: the driver turned the cached program %s down, compiling it", name.c_str());
-    }
 
     if (!build(true))
         return false;
@@ -538,7 +556,26 @@ static bool CompileCachedProgram(GLuint& result, const std::string& keySource, c
 bool CompileComputeProgram(GLuint& result, const std::string& source, const std::string& name, ShaderCacheStats* cache)
 {
     return CompileCachedProgram(result, source, name, cache,
-        [&](bool retrievable) { return BuildComputeProgram(result, source, name, retrievable); });
+        [&](bool retrievable) { return BuildComputeProgram(result, source, name, retrievable, LastShaderErrorText); });
+}
+
+bool LoadCachedComputeProgram(GLuint& result, const std::string& source, const std::string& name, ShaderCacheStats& cache)
+{
+    std::lock_guard lock(ShaderCacheMutex);
+    ShaderCacheKey key {};
+    return LookUpProgram(result, source, name, cache, key) == CacheLookup::Hit;
+}
+
+void StoreComputeProgram(GLuint program, const std::string& source, const std::string& name, ShaderCacheStats& cache)
+{
+    std::lock_guard lock(ShaderCacheMutex);
+    if (ShaderCacheReady(cache))
+        StoreProgram(program, ShaderCacheKeyFor(source), name);
+}
+
+bool BuildRetrievableComputeProgram(GLuint& result, const std::string& source, const std::string& name, std::string& error)
+{
+    return BuildComputeProgram(result, source, name, true, error);
 }
 
 static bool BuildVertexFragmentProgram(GLuint& result, const std::string& vs, const std::string& fs, const std::string& name,
@@ -556,13 +593,13 @@ static bool BuildVertexFragmentProgram(GLuint& result, const std::string& vs, co
     bool linkingSucess = false;
 
     // CompilerShader deletes a shader that failed, deleting 0 below does nothing
-    if (!CompilerShader(shaders[0], vs, name, "vertex"))
+    if (!CompilerShader(shaders[0], vs, name, "vertex", LastShaderErrorText))
     {
         shaders[0] = 0;
         goto error;
     }
 
-    if (!CompilerShader(shaders[1], fs, name, "fragment"))
+    if (!CompilerShader(shaders[1], fs, name, "fragment", LastShaderErrorText))
     {
         shaders[1] = 0;
         goto error;
@@ -579,7 +616,7 @@ static bool BuildVertexFragmentProgram(GLuint& result, const std::string& vs, co
     //     glBindFragDataLocation(result, target.Location, target.Name);
     // }
 
-    linkingSucess = LinkProgram(result, shaders, 2);
+    linkingSucess = LinkProgram(result, shaders, 2, LastShaderErrorText);
 
 error:
     glDeleteShader(shaders[1]);

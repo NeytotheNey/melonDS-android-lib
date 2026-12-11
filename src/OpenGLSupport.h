@@ -61,6 +61,12 @@ bool CompileVertexFragmentProgram(GLuint& result,
 
 // With a cache, loads a program compiled before from the same source on the same driver, and keeps a new one for next time.
 bool CompileComputeProgram(GLuint& result, const std::string& source, const std::string& name, ShaderCacheStats* cache = nullptr);
+// The cache's two halves for a program built elsewhere: a hit loads the binary into a new program, a miss builds nothing.
+bool LoadCachedComputeProgram(GLuint& result, const std::string& source, const std::string& name, ShaderCacheStats& cache);
+// Puts the binary of a program linked with GL_PROGRAM_BINARY_RETRIEVABLE_HINT from this full source into the cache.
+void StoreComputeProgram(GLuint program, const std::string& source, const std::string& name, ShaderCacheStats& cache);
+// Compiles and links with the binary retrievable and the driver's message in error; no global, so any thread with a context.
+bool BuildRetrievableComputeProgram(GLuint& result, const std::string& source, const std::string& name, std::string& error);
 // The driver's message for the last failed compile or link (compile thread only), empty if the last compute build had none.
 const std::string& LastShaderError();
 
