@@ -4098,7 +4098,7 @@ void ComputeRenderer::FinishFuseBuild(bool background)
         FuseFailed = true;
         return;
     }
-    // mode 1: the tile memory Compute's passes grew while waiting goes back to the placeholder
+    // mode 1: the tile memory Compute's passes grew (while waiting, or for an earlier fallback) goes back to the placeholder
     if (FuseSkipsTileMemory() && WorkTileRoom > 0)
         StubTileMemory();
 }
@@ -4124,7 +4124,11 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
         why = FuseWhy_ClearBitmap;
     else if (debug)
         why = FuseWhy_Debug;
-    else if (!ShaderFuseBin || !ShaderFused[wbuffer][highlight])
+    // Chunks are planned before a build, so a render that can't draw fused never starts one; only drawn renders count.
+    const bool ready = ShaderFuseBin && ShaderFused[wbuffer][highlight];
+    if (why == FuseWhy_Draw && !PlanFuseChunks(numPolygons, numVariants, variants, highlight, ready))
+        why = FuseWhy_Chunks;
+    else if (why == FuseWhy_Draw && !ready)
     {
         // One job at a time: while another variant's is open, a render after it starts this one. A render without
         // polygons starts none (it would always ask for the Z variant); Compute draws it.
@@ -4136,9 +4140,10 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
             why = FuseWhy_Unavailable;
         else if (FuseJob)
             why = FuseWhy_Building;
+        // built at once (cache hits, or no worker): this render draws, so its plan counts
+        else if (why == FuseWhy_Draw)
+            PlanFuseChunks(numPolygons, numVariants, variants, highlight, true);
     }
-    if (why == FuseWhy_Draw && !PlanFuseChunks(numPolygons, numVariants, variants, highlight))
-        why = FuseWhy_Chunks;
     if (FuseJob && why != FuseWhy_Draw)
         FuseJob->Renders++;
     FuseLog.Renders[why]++;
@@ -4150,7 +4155,7 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
 
 // Chunks of polygons in order: each texture and sampler pair gets a unit, a new chunk starts when they run out
 // (or every 128 polygons with +4). Each chunk has its variants' kind, unit and InvTextureSize; false past 8 unit chunks.
-bool ComputeRenderer::PlanFuseChunks(int numPolygons, u32 numVariants, const Variant* variants, bool highlight)
+bool ComputeRenderer::PlanFuseChunks(int numPolygons, u32 numVariants, const Variant* variants, bool highlight, bool count)
 {
     const bool forcedCuts = (FuseWanted & 4) != 0;
     // InvTextureSize as DrawCompute sets it
@@ -4217,6 +4222,8 @@ bool ComputeRenderer::PlanFuseChunks(int numPolygons, u32 numVariants, const Var
     }
     FuseChunkFirst[chunks] = (u16)numPolygons;
     FuseChunks = chunks;
+    if (!count)
+        return true;
 
     FuseLog.Chunks += chunks;
     FuseLog.MaxChunks = std::max(FuseLog.MaxChunks, chunks);
