@@ -3375,7 +3375,16 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         glBufferSubData(GL_TEXTURE_BUFFER, 0, numSetupIndices*4*2, YSpanIndices.data());
 
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, RenderPolygonMemory);
+        // new storage, else Adreno lets this overwrite what the last render's SporkGL draws still read (code-notes.md)
+        if (SporkReady)
+            glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(RenderPolygon)*RenderPolygonCapacity, nullptr, GL_DYNAMIC_DRAW);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, numPolygons*sizeof(RenderPolygon), RenderPolygons);
+        if (SporkReady)
+        {
+            glBindTexture(GL_TEXTURE_BUFFER, SporkPolygonTex);
+            glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, RenderPolygonMemory);
+            glBindTexture(GL_TEXTURE_BUFFER, 0);
+        }
         // we haven't accessed image data yet, so we don't need to invalidate anything
     }
 
