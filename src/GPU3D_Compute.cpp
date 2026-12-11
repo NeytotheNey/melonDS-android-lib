@@ -4126,9 +4126,12 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
         why = FuseWhy_Debug;
     else if (!ShaderFuseBin || !ShaderFused[wbuffer][highlight])
     {
-        // one job at a time: while another variant's is open, a render after it starts this one
-        if (!FuseJob)
+        // One job at a time: while another variant's is open, a render after it starts this one. A render without
+        // polygons starts none (it would always ask for the Z variant); Compute draws it.
+        if (!FuseJob && numYSpans > 0)
             BuildFusePrograms(wbuffer, highlight);
+        else if (!FuseJob)
+            why = FuseWhy_Building;
         if (FuseFailed)
             why = FuseWhy_Unavailable;
         else if (FuseJob)
