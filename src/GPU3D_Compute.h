@@ -44,6 +44,9 @@
 namespace melonDS
 {
 
+// computefuse's programs while a worker thread builds them (GPU3D_Compute.cpp)
+struct FuseBuildJob;
+
 class ComputeRenderer : public Renderer3D
 {
 public:
@@ -577,9 +580,9 @@ private:
     void SetupYSpan(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int from, int to, int side, s32 positions[10][2]);
     void SetupYSpanDummy(RenderPolygon* rp, SpanSetupY* span, Polygon* poly, int vertex, int side, s32 positions[10][2]);
 
-    // ownCache: through the program cache with these stats in place of the batch's (computefuse's programs)
-    bool CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines,
-        OpenGL::ShaderCacheStats* ownCache = nullptr);
+    bool CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines);
+    // the full source CompileShader hands the driver, with the debug dump and MELONADE_SHADER_BREAK; name for its logs
+    std::string FullShaderSource(const std::string& source, const std::initializer_list<const char*>& defines, std::string& name);
 #ifdef MELONADE_DEBUG_TOOLS
     // MELONADE_SHADER_DUMP: writes each program's source as it goes to the driver, for diffing builds (tools/shadercheck).
     void DumpShaderSource(const std::string& name, const std::string& source);
@@ -740,6 +743,8 @@ private:
     GLuint ShaderFuseBin {};
     GLuint ShaderFused[2][2] {};
     bool FuseBuilt = false;
+    // the build a worker runs (Android), until FuseFallback picks it up; while set, Compute draws
+    std::shared_ptr<FuseBuildJob> FuseJob;
     // a program didn't build: Compute draws until GPU::ComputeFuse goes to 0
     bool FuseFailed = false;
     // chunk state (4 B/px), check mode's ResultValue copy (24 B/px), each variant's uvec4 per chunk
@@ -759,7 +764,7 @@ private:
     GLuint FuseCheckOut {};
     enum
     {
-        FuseWhy_Draw, FuseWhy_ClearBitmap, FuseWhy_Chunks, FuseWhy_Debug, FuseWhy_Unavailable, FuseWhy_Count
+        FuseWhy_Draw, FuseWhy_ClearBitmap, FuseWhy_Chunks, FuseWhy_Debug, FuseWhy_Unavailable, FuseWhy_Building, FuseWhy_Count
     };
     struct
     {
@@ -780,7 +785,8 @@ private:
         s32 FirstX = -1, FirstY = -1;
     } FuseCheckLog;
     void UpdateFuseMode(const GPU& gpu) noexcept;
-    bool BuildFusePrograms();
+    void BuildFusePrograms();
+    void FinishFuseBuild(bool background);
     void DeleteFusePrograms() noexcept;
     // mode 1: 4 bytes in each tile memory buffer, so a fallback render never binds one without storage
     void StubTileMemory() noexcept;
