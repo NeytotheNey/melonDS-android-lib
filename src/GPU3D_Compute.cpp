@@ -3821,6 +3821,8 @@ struct FuseBuildJob
     std::string Errors[Programs];
     // whether the worker built them in its own context (false: it couldn't make one current)
     bool OnWorker = false;
+    // the worker's eglMakeCurrent error when OnWorker is false (Android)
+    int WorkerError = 0;
     // emulator thread only: renders Compute's passes drew while waiting
     u32 Renders = 0;
 };
@@ -3848,6 +3850,8 @@ static void RunFuseJob(FuseBuildJob& job)
 static void RunFuseWorker(FuseBuildJob& job, EGLDisplay display, EGLSurface surface, EGLContext context)
 {
     job.OnWorker = eglMakeCurrent(display, surface, surface, context) == EGL_TRUE;
+    if (!job.OnWorker)
+        job.WorkerError = eglGetError();
     if (job.OnWorker)
     {
         RunFuseJob(job);
@@ -3866,15 +3870,18 @@ static void RunFuseWorker(FuseBuildJob& job, EGLDisplay display, EGLSurface surf
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, context);
     eglDestroySurface(display, surface);
+    // the thread ends here, so EGL and the driver can free what they keep for it
+    eglReleaseThread();
 }
 
 // Starts a worker with a context in the current one's share group (the app's pbuffer config); false if none could be made.
 static bool StartFuseWorker(const std::shared_ptr<FuseBuildJob>& job)
 {
-    auto fail = [](const char* what)
+    // the error is read before any cleanup call, which would reset it
+    auto fail = [](const char* what, EGLint error = eglGetError())
     {
         Platform::Log(Platform::LogLevel::Warn, "FUSE no worker context (%s, EGL 0x%x), building on the emulator thread\n",
-            what, eglGetError());
+            what, error);
         return false;
     };
     EGLDisplay display = eglGetCurrentDisplay();
@@ -3895,8 +3902,9 @@ static bool StartFuseWorker(const std::shared_ptr<FuseBuildJob>& job)
     EGLContext context = eglCreateContext(display, config, shared, contextAttribs);
     if (context == EGL_NO_CONTEXT)
     {
+        const EGLint error = eglGetError();
         eglDestroySurface(display, surface);
-        return fail("context");
+        return fail("context", error);
     }
     try
     {
@@ -4010,7 +4018,15 @@ void ComputeRenderer::BuildFusePrograms()
     }
     FuseJob = job;
     if (missing && StartFuseWorker(job))
+    {
+        // the binaries don't stay in memory through the build: pickup reads the file again to store the new ones
+        if (UseShaderCache)
+        {
+            OpenGL::SaveShaderCache(cache);
+            OpenGL::ReleaseShaderCache();
+        }
         return;
+    }
     RunFuseJob(*job);
     FinishFuseBuild(false);
 }
@@ -4021,7 +4037,11 @@ void ComputeRenderer::FinishFuseBuild(bool background)
     std::shared_ptr<FuseBuildJob> job = std::move(FuseJob);
     // a worker that couldn't make its context current built nothing, so build here as without one
     if (background && !job->OnWorker)
+    {
+        Platform::Log(Platform::LogLevel::Warn, "FUSE no worker context (make current, EGL 0x%x), building on the emulator thread\n",
+            job->WorkerError);
         RunFuseJob(*job);
+    }
     GLuint* programs[] = { &ShaderFuseBin, &ShaderFused[0][0], &ShaderFused[0][1], &ShaderFused[1][0], &ShaderFused[1][1] };
     OpenGL::ShaderCacheStats cache;
     bool ok = true;
