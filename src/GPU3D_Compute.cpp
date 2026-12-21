@@ -528,11 +528,6 @@ bool ComputeRenderer::CompileShaderStep(int current)
     }
 }
 
-void blah(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar *message, const void *userParam)
-{
-    printf("%s\n", message);
-}
-
 std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
 {
     std::optional<GLCompositor> compositor =  GLCompositor::New();
@@ -590,8 +585,6 @@ std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
         result->CaptureSpinUs = result->ResolveCaptureSpinUs(-1);
     }
 
-    //glDebugMessageCallback(blah, NULL);
-    //glEnable(GL_DEBUG_OUTPUT);
     glGenBuffers(1, &result->YSpanSetupMemory);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, result->YSpanSetupMemory);
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(SpanSetupY)*result->YSpanSetupCapacity, nullptr, GL_DYNAMIC_DRAW);
@@ -1099,9 +1092,6 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
         Platform::Log(Platform::LogLevel::Warn, "Compute: %d px tiles can't work at %dx%d (%d threads a group at most), using %d px\n",
             ForcedTileSize, TargetWidth, ScaleFactor, MaxGroupThreads, TileSize);
     }
-
-    std::printf("Scale: %d\n", ScaleFactor);
-    std::printf("TileSize: %d\n", TileSize);
 
     CoarseTileCountY = TileSize < 32 ? 4 : 6;
     ClearCoarseBinMaskLocalSize = TileSize < 32 ? 64 : 48;
@@ -3239,15 +3229,6 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         //printf("polygon min max %d %d | %d %d\n", RenderPolygons[i].XMin, RenderPolygons[i].XMinY, RenderPolygons[i].XMax, RenderPolygons[i].XMaxY);
     }
 
-    /*for (u32 i = 0; i < RenderNumPolygons; i++)
-    {
-        if (RenderPolygons[i].Variant >= numVariants)
-        {
-            printf("blarb2 %d %d %d\n", RenderPolygons[i].Variant, i, RenderNumPolygons);
-        }
-        //assert(RenderPolygons[i].Variant < numVariants);
-    }*/
-
 #ifdef MELONADE_DEBUG_TOOLS
     // before this render is counted, so each line has whole renders
     if (SporkWanted != 0)
@@ -3547,57 +3528,6 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         if (CheckRenders++ % (u32)gpu.ComputeCheck == 0)
             RunCheck(numPolygons, numVariants, numSetupIndices, totalTileBound);
     }
-
-    /*u64 starttime = armGetSystemTick();
-    EmuQueue.waitIdle();
-    printf("total time %f\n", armTicksToNs(armGetSystemTick()-starttime)*0.000001f);*/
-
-    /*for (u32 i = 0; i < RenderNumPolygons; i++)
-    {
-        if (RenderPolygons[i].Variant >= numVariants)
-        {
-            printf("blarb %d %d %d\n", RenderPolygons[i].Variant, i, RenderNumPolygons);
-        }
-        //assert(RenderPolygons[i].Variant < numVariants);
-    }*/
-
-    /*for (int i = 0; i < binresult->SortWorkWorkCount[0]*32; i++)
-    {
-        printf("sorted %x %x\n", binresult->SortedWork[i*2+0], binresult->SortedWork[i*2+1]);
-    }*/
-/*    if (polygonvisible != -1)
-    {
-        SpanSetupX* xspans = Gfx::DataHeap->CpuAddr<SpanSetupX>(XSpanSetupMemory);
-        printf("span result\n");
-        Polygon* poly = RenderPolygonRAM[polygonvisible];
-        u32 xspanoffset = RenderPolygons[polygonvisible].FirstXSpan;
-        for (u32 i = 0; i < (poly->YBottom - poly->YTop); i++)
-        {
-            printf("%d: %d - %d | %d %d | %d %d\n", i + poly->YTop, xspans[xspanoffset + i].X0, xspans[xspanoffset + i].X1, xspans[xspanoffset + i].__pad0, xspans[xspanoffset + i].__pad1, RenderPolygons[polygonvisible].YTop, RenderPolygons[polygonvisible].YBot);
-        }
-    }*/
-/*
-    printf("xspans: %d\n", numSetupIndices);
-    SpanSetupX* xspans = Gfx::DataHeap->CpuAddr<SpanSetupX>(XSpanSetupMemory[curSlice]);
-    for (int i = 0; i < numSetupIndices; i++)
-    {
-        printf("poly %d %d %d | line %d | %d to %d\n", YSpanIndices[i].PolyIdx, YSpanIndices[i].SpanIdxL, YSpanIndices[i].SpanIdxR, YSpanIndices[i].Y, xspans[i].X0, xspans[i].X1);
-    }
-    printf("bin result\n");
-    BinResult* binresult = Gfx::DataHeap->CpuAddr<BinResult>(BinResultMemory);
-    for (u32 y = 0; y < 192/8; y++)
-    {
-        for (u32 x = 0; x < 256/8; x++)
-        {
-            printf("%08x ", binresult->BinnedMaskCoarse[(x + y * (256/8)) * 2]);
-        }
-        printf("\n");
-    }*/
-}
-
-void ComputeRenderer::RestartFrame(GPU& gpu)
-{
-
 }
 
 u32* ComputeRenderer::GetLine(int line)

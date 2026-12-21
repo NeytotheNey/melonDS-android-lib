@@ -80,7 +80,6 @@ public:
     void VCount144(GPU& gpu) override;
 
     void RenderFrame(GPU& gpu) override;
-    void RestartFrame(GPU& gpu) override;
     u32* GetLine(int line) override;
 
     void SetupAccelFrame() override;
