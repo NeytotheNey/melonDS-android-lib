@@ -19,6 +19,7 @@ add_library(core STATIC
     DMA_Timings.cpp
     DSi.cpp
     DSi_AES.cpp
+    DSi_Bus.cpp
     DSi_Camera.cpp
     DSi_DSP.cpp
     DSi_I2C.cpp
