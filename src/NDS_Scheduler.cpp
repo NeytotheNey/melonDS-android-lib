@@ -99,7 +99,7 @@ void NDS::SkipHaltedSlices()
 
     // NextTarget gives a full slice while the next event is at least this far away
     const u64 fullSlice = kMaxIterationCycles + kIterationCycleMargin;
-    if (NextEventTimestamp < SysTimestamp + fullSlice)
+    if (NextEventTimestamp < SysTimestamp + fullSlice || NextEventTimestamp == UINT64_MAX)
         return;
     s64 slices = (NextEventTimestamp - SysTimestamp - fullSlice) / kMaxIterationCycles + 1;
 
