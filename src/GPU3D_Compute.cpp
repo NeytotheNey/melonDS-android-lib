@@ -66,8 +66,7 @@ ComputeRenderer::ComputeRenderer(GLCompositor&& compositor)
     : Renderer3D(true), Texcache(TexcacheOpenGLLoader()), CurGLCompositor(std::move(compositor))
 {}
 
-// GPU::ComputeFuse -1: fused mode where it measured faster than Compute's passes (docs/plan-compute-fused.md,
-// "Adreno summary"): any Mali, Tegra, and Adreno 800 and up. Adreno 7xx and older, other GPUs and unknown ones stay off.
+// GPU::ComputeFuse -1 turns fused mode on only on the GPUs where it measured faster than Compute's passes.
 static bool FuseAutoFor(const char* renderer, bool tegra)
 {
     if (!renderer)
@@ -2762,7 +2761,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         {
             MissingLogged = true;
             ClearImages();
-            Platform::Log(Platform::LogLevel::Error, "COMPFAIL %d of the 33 programs didn't build, the 3D isn't drawn\n", MissingPrograms);
+            Platform::Log(Platform::LogLevel::Error, "COMPFAIL %d of Compute's programs didn't build, the 3D isn't drawn\n", MissingPrograms);
         }
         // The blank image has nothing stale to redraw, and the first render after the programs return must draw.
         PaceStale = false;
@@ -3742,7 +3741,7 @@ void ComputeRenderer::Stop(const GPU &gpu)
         LogFuse(true);
 }
 
-/* computefuse (docs/plan-compute-fused.md) */
+/* computefuse */
 
 // FuseBin and one FusedTile variant while they build, shared by the renderer and the worker thread.
 struct FuseBuildJob

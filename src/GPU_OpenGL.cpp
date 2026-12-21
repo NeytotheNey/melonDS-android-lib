@@ -1560,7 +1560,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 
     glBindBuffer(GL_ARRAY_BUFFER, CompVertexBufferID);
     glBindVertexArray(CompVertexArrayID);
-    // the draw that reads hi-res copies apart, as K1 (docs/plan-gpu-discovery.md) looks at that one
+    // the draw that reads hi-res copies has its own timer, so it can be measured alone
     BeginGPUTimer(hiresDisplay ? ComputePass::CompHires : ComputePass::Comp);
     // in the draw's timer, so an A/B of Comp includes what the clear costs
     if (gpu.CompClear != 0)
