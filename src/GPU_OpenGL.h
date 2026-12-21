@@ -42,7 +42,7 @@ public:
     GLCompositor(const GLCompositor&) = delete;
     GLCompositor& operator=(const GLCompositor&) = delete;
     GLCompositor(GLCompositor&&) noexcept;
-    GLCompositor& operator=(GLCompositor&&) noexcept;
+    GLCompositor& operator=(GLCompositor&&) = delete;
     ~GLCompositor();
 
     void SetScaleFactor(int scale) noexcept;

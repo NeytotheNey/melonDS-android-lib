@@ -377,135 +377,6 @@ GLCompositor::GLCompositor(GLCompositor&& other) noexcept :
     other.Down3DSampler = {};
 }
 
-GLCompositor& GLCompositor::operator=(GLCompositor&& other) noexcept
-{
-    if (this != &other)
-    {
-        Scale = other.Scale;
-        Scale3D = other.Scale3D;
-        ViewWidth = other.ViewWidth;
-        Margin = other.Margin;
-        ShiftX = other.ShiftX;
-        ShiftY = other.ShiftY;
-        ScreenH = other.ScreenH;
-        ScreenW = other.ScreenW;
-        CompScaleLoc = other.CompScaleLoc;
-        CompHiresCapLoc = other.CompHiresCapLoc;
-        CompShaderForHighScale = other.CompShaderForHighScale;
-        IsTegra = other.IsTegra;
-        Down3DMode = other.Down3DMode;
-        Down3DHiresCapture = other.Down3DHiresCapture;
-        Down3DFilter2D = other.Down3DFilter2D;
-        AskedScale = other.AskedScale;
-        OutputCapLogged = other.OutputCapLogged;
-        CompShaderWideFailed = other.CompShaderWideFailed;
-        CompWideScaleLoc = other.CompWideScaleLoc;
-        CompWideRatioLoc = other.CompWideRatioLoc;
-        CompWideOffsetLoc = other.CompWideOffsetLoc;
-        CompWideHiresCapLoc = other.CompWideHiresCapLoc;
-        CompWideMarginLoc = other.CompWideMarginLoc;
-        CompWideShiftLoc = other.CompWideShiftLoc;
-        CompWideTopLoc = other.CompWideTopLoc;
-        CompWideWeatherLoc = other.CompWideWeatherLoc;
-        WingHold = other.WingHold;
-        WingCopy = other.WingCopy;
-        WingHoldLines = other.WingHoldLines;
-        HeldWingsW = other.HeldWingsW;
-        HeldWingsH = other.HeldWingsH;
-        CompVertices = other.CompVertices;
-
-        // Clean up these resources before overwriting them
-        glDeleteProgram(CompShader);
-        CompShader = other.CompShader;
-
-        glDeleteProgram(CompShaderWide);
-        CompShaderWide = other.CompShaderWide;
-
-        for (std::array<Down3DProgram, 4>& view : Down3D)
-        {
-            for (Down3DProgram& program : view)
-                glDeleteProgram(program.Program);
-        }
-        Down3D = other.Down3D;
-
-        glDeleteSamplers(1, &Down3DSampler);
-        Down3DSampler = other.Down3DSampler;
-
-        glDeleteBuffers(1, &CompVertexBufferID);
-        CompVertexBufferID = other.CompVertexBufferID;
-
-        glDeleteVertexArrays(1, &CompVertexArrayID);
-        CompVertexArrayID = other.CompVertexArrayID;
-
-        glDeleteTextures(1, &CompScreenInputTex);
-        CompScreenInputTex = other.CompScreenInputTex;
-
-        glDeleteTextures(CompScreenOutputTex.size(), &CompScreenOutputTex[0]);
-        CompScreenOutputTex = other.CompScreenOutputTex;
-        OutputTexW = other.OutputTexW;
-        OutputTexH = other.OutputTexH;
-        OutputExternal = other.OutputExternal;
-
-        glDeleteFramebuffers(CompScreenOutputFB.size(), &CompScreenOutputFB[0]);
-        CompScreenOutputFB = other.CompScreenOutputFB;
-
-        glDeleteTextures(1, &HeldWingsTex);
-        HeldWingsTex = other.HeldWingsTex;
-
-        glDeleteFramebuffers(1, &HeldWingsFB);
-        HeldWingsFB = other.HeldWingsFB;
-
-        glDeleteTextures(1, &WingPlanesTex);
-        WingPlanesTex = other.WingPlanesTex;
-
-        glDeleteTextures(1, &WideWeatherTex);
-        WideWeatherTex = other.WideWeatherTex;
-
-        FreeHiresCapture();
-        HiresCap = other.HiresCap;
-
-        FreeFilter2D();
-        Filter2D = std::move(other.Filter2D);
-
-        FreeShadow2D();
-        Shadow = std::move(other.Shadow);
-
-        FreeComp1xCheck();
-        OneX = other.OneX;
-
-        WideField = std::move(other.WideField);
-
-        FreeDepthOut();
-        DepthOut = other.DepthOut;
-
-        other.DepthOut = {};
-        other.HeldWingsTex = {};
-        other.HeldWingsFB = {};
-        other.WingPlanesTex = {};
-        other.WideWeatherTex = {};
-        other.HiresCap = {};
-        other.Filter2D = {};
-        other.Shadow = {};
-        other.OneX = {};
-        other.WideField = {};
-        other.CompScreenOutputFB = {};
-        other.CompScreenInputTex = {};
-        other.CompScreenOutputTex = {};
-        other.CompVertexArrayID = {};
-        other.CompVertexBufferID = {};
-        other.CompShader = {};
-        other.CompShaderWide = {};
-        for (std::array<Down3DProgram, 4>& view : other.Down3D)
-        {
-            for (Down3DProgram& program : view)
-                program.Program = {};
-        }
-        other.Down3DSampler = {};
-    }
-
-    return *this;
-}
-
 bool GLCompositor::PrepareWide() noexcept
 {
     if (CompShaderWide || CompShaderWideFailed)
@@ -1689,7 +1560,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 
     glBindBuffer(GL_ARRAY_BUFFER, CompVertexBufferID);
     glBindVertexArray(CompVertexArrayID);
-    // the draw that reads hi-res copies apart, as K1 (docs/plan-gpu-discovery.md) looks at that one
+    // the draw that reads hi-res copies has its own timer, so it can be measured alone
     BeginGPUTimer(hiresDisplay ? ComputePass::CompHires : ComputePass::Comp);
     // in the draw's timer, so an A/B of Comp includes what the clear costs
     if (gpu.CompClear != 0)

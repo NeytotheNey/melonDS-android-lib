@@ -66,8 +66,7 @@ ComputeRenderer::ComputeRenderer(GLCompositor&& compositor)
     : Renderer3D(true), Texcache(TexcacheOpenGLLoader()), CurGLCompositor(std::move(compositor))
 {}
 
-// GPU::ComputeFuse -1: fused mode where it measured faster than Compute's passes (docs/plan-compute-fused.md,
-// "Adreno summary"): any Mali, Tegra, and Adreno 800 and up. Adreno 7xx and older, other GPUs and unknown ones stay off.
+// GPU::ComputeFuse -1 turns fused mode on only on the GPUs where it measured faster than Compute's passes.
 static bool FuseAutoFor(const char* renderer, bool tegra)
 {
     if (!renderer)
@@ -528,11 +527,6 @@ bool ComputeRenderer::CompileShaderStep(int current)
     }
 }
 
-void blah(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar *message, const void *userParam)
-{
-    printf("%s\n", message);
-}
-
 std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
 {
     std::optional<GLCompositor> compositor =  GLCompositor::New();
@@ -590,8 +584,6 @@ std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
         result->CaptureSpinUs = result->ResolveCaptureSpinUs(-1);
     }
 
-    //glDebugMessageCallback(blah, NULL);
-    //glEnable(GL_DEBUG_OUTPUT);
     glGenBuffers(1, &result->YSpanSetupMemory);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, result->YSpanSetupMemory);
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(SpanSetupY)*result->YSpanSetupCapacity, nullptr, GL_DYNAMIC_DRAW);
@@ -1099,9 +1091,6 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
         Platform::Log(Platform::LogLevel::Warn, "Compute: %d px tiles can't work at %dx%d (%d threads a group at most), using %d px\n",
             ForcedTileSize, TargetWidth, ScaleFactor, MaxGroupThreads, TileSize);
     }
-
-    std::printf("Scale: %d\n", ScaleFactor);
-    std::printf("TileSize: %d\n", TileSize);
 
     CoarseTileCountY = TileSize < 32 ? 4 : 6;
     ClearCoarseBinMaskLocalSize = TileSize < 32 ? 64 : 48;
@@ -2772,7 +2761,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         {
             MissingLogged = true;
             ClearImages();
-            Platform::Log(Platform::LogLevel::Error, "COMPFAIL %d of the 33 programs didn't build, the 3D isn't drawn\n", MissingPrograms);
+            Platform::Log(Platform::LogLevel::Error, "COMPFAIL %d of Compute's programs didn't build, the 3D isn't drawn\n", MissingPrograms);
         }
         // The blank image has nothing stale to redraw, and the first render after the programs return must draw.
         PaceStale = false;
@@ -3239,15 +3228,6 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         //printf("polygon min max %d %d | %d %d\n", RenderPolygons[i].XMin, RenderPolygons[i].XMinY, RenderPolygons[i].XMax, RenderPolygons[i].XMaxY);
     }
 
-    /*for (u32 i = 0; i < RenderNumPolygons; i++)
-    {
-        if (RenderPolygons[i].Variant >= numVariants)
-        {
-            printf("blarb2 %d %d %d\n", RenderPolygons[i].Variant, i, RenderNumPolygons);
-        }
-        //assert(RenderPolygons[i].Variant < numVariants);
-    }*/
-
 #ifdef MELONADE_DEBUG_TOOLS
     // before this render is counted, so each line has whole renders
     if (SporkWanted != 0)
@@ -3547,57 +3527,6 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         if (CheckRenders++ % (u32)gpu.ComputeCheck == 0)
             RunCheck(numPolygons, numVariants, numSetupIndices, totalTileBound);
     }
-
-    /*u64 starttime = armGetSystemTick();
-    EmuQueue.waitIdle();
-    printf("total time %f\n", armTicksToNs(armGetSystemTick()-starttime)*0.000001f);*/
-
-    /*for (u32 i = 0; i < RenderNumPolygons; i++)
-    {
-        if (RenderPolygons[i].Variant >= numVariants)
-        {
-            printf("blarb %d %d %d\n", RenderPolygons[i].Variant, i, RenderNumPolygons);
-        }
-        //assert(RenderPolygons[i].Variant < numVariants);
-    }*/
-
-    /*for (int i = 0; i < binresult->SortWorkWorkCount[0]*32; i++)
-    {
-        printf("sorted %x %x\n", binresult->SortedWork[i*2+0], binresult->SortedWork[i*2+1]);
-    }*/
-/*    if (polygonvisible != -1)
-    {
-        SpanSetupX* xspans = Gfx::DataHeap->CpuAddr<SpanSetupX>(XSpanSetupMemory);
-        printf("span result\n");
-        Polygon* poly = RenderPolygonRAM[polygonvisible];
-        u32 xspanoffset = RenderPolygons[polygonvisible].FirstXSpan;
-        for (u32 i = 0; i < (poly->YBottom - poly->YTop); i++)
-        {
-            printf("%d: %d - %d | %d %d | %d %d\n", i + poly->YTop, xspans[xspanoffset + i].X0, xspans[xspanoffset + i].X1, xspans[xspanoffset + i].__pad0, xspans[xspanoffset + i].__pad1, RenderPolygons[polygonvisible].YTop, RenderPolygons[polygonvisible].YBot);
-        }
-    }*/
-/*
-    printf("xspans: %d\n", numSetupIndices);
-    SpanSetupX* xspans = Gfx::DataHeap->CpuAddr<SpanSetupX>(XSpanSetupMemory[curSlice]);
-    for (int i = 0; i < numSetupIndices; i++)
-    {
-        printf("poly %d %d %d | line %d | %d to %d\n", YSpanIndices[i].PolyIdx, YSpanIndices[i].SpanIdxL, YSpanIndices[i].SpanIdxR, YSpanIndices[i].Y, xspans[i].X0, xspans[i].X1);
-    }
-    printf("bin result\n");
-    BinResult* binresult = Gfx::DataHeap->CpuAddr<BinResult>(BinResultMemory);
-    for (u32 y = 0; y < 192/8; y++)
-    {
-        for (u32 x = 0; x < 256/8; x++)
-        {
-            printf("%08x ", binresult->BinnedMaskCoarse[(x + y * (256/8)) * 2]);
-        }
-        printf("\n");
-    }*/
-}
-
-void ComputeRenderer::RestartFrame(GPU& gpu)
-{
-
 }
 
 u32* ComputeRenderer::GetLine(int line)
@@ -3812,7 +3741,7 @@ void ComputeRenderer::Stop(const GPU &gpu)
         LogFuse(true);
 }
 
-/* computefuse (docs/plan-compute-fused.md) */
+/* computefuse */
 
 // FuseBin and one FusedTile variant while they build, shared by the renderer and the worker thread.
 struct FuseBuildJob
@@ -4142,9 +4071,7 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
         why = FuseWhy_Chunks;
     else if (why == FuseWhy_Draw && !ready)
     {
-        // One job at a time: while another variant's is open, a render after it starts this one. A render without
-        // polygons starts none (it would always ask for the Z variant); Compute draws it. A worker of a dropped job
-        // (a resize during its build) ends first, so resizes don't stack workers.
+        // a render without polygons would always ask for the Z variant, and waiting for a dropped job's worker keeps resizes from stacking workers
         if (!FuseJob && numYSpans > 0 && AbandonedFuseJob.expired())
             BuildFusePrograms(wbuffer, highlight);
         else if (!FuseJob)
@@ -4166,8 +4093,7 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
     return why;
 }
 
-// Chunks of polygons in order: each texture and sampler pair gets a unit, a new chunk starts when they run out
-// (or every 128 polygons with +4). Each chunk has its variants' kind, unit and InvTextureSize; false past 8 unit chunks.
+// Polygons must stay in order, so a new chunk starts where the texture and sampler pairs run out of units.
 bool ComputeRenderer::PlanFuseChunks(int numPolygons, u32 numVariants, const Variant* variants, bool highlight, bool count)
 {
     const bool forcedCuts = (FuseWanted & 4) != 0;
@@ -4410,8 +4336,7 @@ void ComputeRenderer::CheckFused(const GPU& gpu, int numPolygons, int numYSpans,
         memcpy(result, mapped, sizeof(result));
         glUnmapBuffer(GL_COPY_READ_BUFFER);
     }
-    // the work tiles Compute's binning wanted (VariantWorkCount[0].w); past MaxWorkTiles it dropped polygons.
-    // Without polygons nothing was binned and the count is the last render's.
+    // past MaxWorkTiles Compute's binning dropped polygons, and without polygons VariantWorkCount[0].w is the last render's count
     u32 wanted = 0;
     if (mapped && numYSpans > 0)
     {

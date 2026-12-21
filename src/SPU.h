@@ -249,12 +249,9 @@ public:
     void Mix(u32 spucycles);
     void BufferAudio();
 
-    void TrimOutput();
     int TrimOutputIfAbove(int threshold, int keep);
-    void DrainOutput();
     void InitOutput();
     int GetOutputSize() const;
-    void Sync(bool wait);
     int ReadOutput(s16* data, int samples);
     void SetOutputSampleRate(double rate);
     void SetOutputSkew(double skew);
