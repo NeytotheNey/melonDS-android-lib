@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <optional>
 #include <memory>
+#include <vector>
 #include "types.h"
 #include "MemConstants.h"
 #include "Args.h"
@@ -84,6 +85,7 @@ public:
     TinyVector<u32> InvalidLiterals {};
     friend class ARMJIT_Memory;
     void RetireJitBlock(JitBlock* block) noexcept;
+    void SetLookupEntry(u32 localAddr, u64 value) noexcept;
 
     int GetMaxBlockSize() const noexcept { return MaxBlockSize; }
     bool LiteralOptimizationsEnabled() const noexcept { return LiteralOptimizations; }
@@ -113,6 +115,8 @@ public:
     std::unordered_map<u32, JitBlock*> JitBlocks7 {};
 
     std::unordered_map<u32, JitBlock*> RestoreCandidates {};
+    // the local addresses of the lookup entries written since the last reset, each one once
+    std::vector<u32> UsedLookupEntries {};
 
 
     AddressRange CodeIndexITCM[ITCMPhysicalSize / 512] {};
