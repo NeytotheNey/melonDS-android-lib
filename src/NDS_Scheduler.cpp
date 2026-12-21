@@ -99,9 +99,13 @@ void NDS::SkipHaltedSlices()
 
     // NextTarget gives a full slice while the next event is at least this far away
     const u64 fullSlice = kMaxIterationCycles + kIterationCycleMargin;
-    if (NextEventTimestamp < SysTimestamp + fullSlice || NextEventTimestamp == UINT64_MAX)
+    if (NextEventTimestamp <= SysTimestamp)
         return;
-    s64 slices = (NextEventTimestamp - SysTimestamp - fullSlice) / kMaxIterationCycles + 1;
+    u64 gap = NextEventTimestamp - SysTimestamp;
+    // a run always has the next event within a frame (560190 cycles); a gap above 2^32 comes from a damaged state
+    if (gap < fullSlice || gap > (1ull << 32))
+        return;
+    s64 slices = (gap - fullSlice) / kMaxIterationCycles + 1;
 
     // a timer overflow raises its IRQ in the slice where RunTimers sees it, so none may fall in the skipped slices
     for (u32 cpu = 0; cpu < 2; cpu++)
