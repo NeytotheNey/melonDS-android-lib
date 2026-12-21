@@ -770,7 +770,7 @@ bool NDS::DoSavestate(Savestate* file)
 
     file->Finish();
 
-    return true;
+    return !file->Error;
 }
 
 void NDS::SetNDSCart(std::unique_ptr<NDSCart::CartCommon>&& cart)
