@@ -102,8 +102,9 @@ void NDS::SkipHaltedSlices()
     if (NextEventTimestamp <= SysTimestamp)
         return;
     u64 gap = NextEventTimestamp - SysTimestamp;
-    // a run always has the next event within a frame (560190 cycles); a gap above 2^32 comes from a damaged state
-    if (gap < fullSlice || gap > (1ull << 32))
+    // a run always has the next event within a frame (560190 cycles); a gap above 2^30 comes from a damaged state,
+    // and RunTimers counts the skipped cycles in an s32
+    if (gap < fullSlice || gap > (1ull << 30))
         return;
     s64 slices = (gap - fullSlice) / kMaxIterationCycles + 1;
 

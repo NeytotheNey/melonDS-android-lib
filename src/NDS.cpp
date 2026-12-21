@@ -771,7 +771,10 @@ bool NDS::DoSavestate(Savestate* file)
         {
             const SchedEvent& evt = SchedList[i];
             if ((SchedListMask & (1<<i)) && (evt.FuncID >= MaxEventFunctions || !evt.Funcs[evt.FuncID]))
+            {
                 file->Error = true;
+                SchedListMask &= ~(1u << i);
+            }
         }
         UpdateNextEventTimestamp();
 
