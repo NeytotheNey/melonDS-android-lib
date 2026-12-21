@@ -234,7 +234,7 @@ Compiler::Compiler(melonDS::NDS& nds) : XEmitter(), NDS(nds)
 
     ResetStart = CodeMemBase;
 
-    Reset();
+    SetCodePtr(ResetStart);
 
     {
         // RSCRATCH mode
@@ -444,6 +444,7 @@ Compiler::Compiler(melonDS::NDS& nds) : XEmitter(), NDS(nds)
 
     NearSize = FarStart - ResetStart;
     FarSize = (ResetStart + CodeMemSize) - FarStart;
+    FarCode = FarStart; // Reset reads it
 }
 
 Compiler::~Compiler()
@@ -636,7 +637,10 @@ bool Compiler::CanCompile(bool thumb, u16 kind) const
 
 void Compiler::Reset()
 {
-    memset(ResetStart, 0xcc, CodeMemSize);
+    // Only the code written since the last reset is filled. The memory past it is zero, or int3
+    // from an earlier reset: ~ARMJIT resets too, before a slice is reused.
+    memset(NearStart, 0xcc, GetWritableCodePtr() - NearStart);
+    memset(FarStart, 0xcc, FarCode - FarStart);
     SetCodePtr(ResetStart);
 
     NearCode = NearStart;
