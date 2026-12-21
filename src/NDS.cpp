@@ -529,6 +529,7 @@ void NDS::Reset()
         evt.Param = 0;
     }
     SchedListMask = 0;
+    NextEventTimestamp = UINT64_MAX;
 
     KeyInput = 0x007F03FF;
     KeyCnt[0] = 0;
@@ -766,6 +767,7 @@ bool NDS::DoSavestate(Savestate* file)
             if ((SchedListMask & (1<<i)) && (evt.FuncID >= MaxEventFunctions || !evt.Funcs[evt.FuncID]))
                 file->Error = true;
         }
+        UpdateNextEventTimestamp();
 
         GPU.SetPowerCnt(PowerControl9);
 

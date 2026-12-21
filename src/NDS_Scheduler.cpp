@@ -53,22 +53,26 @@ using namespace Platform;
 const s32 kMaxIterationCycles = 64;
 const s32 kIterationCycleMargin = 8;
 
-u64 NDS::NextTarget()
+void NDS::UpdateNextEventTimestamp()
 {
     u64 minEvent = UINT64_MAX;
 
     u32 mask = SchedListMask;
-    for (int i = 0; i < Event_MAX; i++)
+    while (mask)
     {
-        if (!mask) break;
-        if (mask & 0x1)
-        {
-            if (SchedList[i].Timestamp < minEvent)
-                minEvent = SchedList[i].Timestamp;
-        }
+        int i = __builtin_ctz(mask);
+        if (SchedList[i].Timestamp < minEvent)
+            minEvent = SchedList[i].Timestamp;
 
-        mask >>= 1;
+        mask &= mask - 1;
     }
+
+    NextEventTimestamp = minEvent;
+}
+
+u64 NDS::NextTarget()
+{
+    u64 minEvent = NextEventTimestamp;
 
     u64 max = SysTimestamp + kMaxIterationCycles;
 
@@ -82,25 +86,28 @@ void NDS::RunSystem(u64 timestamp)
 {
     SysTimestamp = timestamp;
 
+    if (timestamp < NextEventTimestamp)
+        return;
+
+    // the mask is read once: an event that a callback schedules waits for the next call
     u32 mask = SchedListMask;
-    for (int i = 0; i < Event_MAX; i++)
+    while (mask)
     {
-        if (!mask) break;
-        if (mask & 0x1)
+        int i = __builtin_ctz(mask);
+        SchedEvent& evt = SchedList[i];
+
+        if (evt.Timestamp <= SysTimestamp)
         {
-            SchedEvent& evt = SchedList[i];
+            SchedListMask &= ~(1<<i);
 
-            if (evt.Timestamp <= SysTimestamp)
-            {
-                SchedListMask &= ~(1<<i);
-
-                EventFunc func = evt.Funcs[evt.FuncID];
-                func(evt.That, evt.Param);
-            }
+            EventFunc func = evt.Funcs[evt.FuncID];
+            func(evt.That, evt.Param);
         }
 
-        mask >>= 1;
+        mask &= mask - 1;
     }
+
+    UpdateNextEventTimestamp();
 }
 
 u64 NDS::NextTargetSleep()
@@ -160,6 +167,8 @@ void NDS::RunSystemSleep(u64 timestamp)
 
         mask >>= 1;
     }
+
+    UpdateNextEventTimestamp();
 }
 
 template <CPUExecuteMode cpuMode>
@@ -401,13 +410,20 @@ void NDS::ScheduleEvent(u32 id, bool periodic, s32 delay, u32 funcid, u32 param)
     evt.Param = param;
 
     SchedListMask |= (1<<id);
+    if (evt.Timestamp < NextEventTimestamp)
+        NextEventTimestamp = evt.Timestamp;
 
     Reschedule(evt.Timestamp);
 }
 
 void NDS::CancelEvent(u32 id)
 {
+    if (!(SchedListMask & (1<<id)))
+        return;
+
     SchedListMask &= ~(1<<id);
+    if (SchedList[id].Timestamp == NextEventTimestamp)
+        UpdateNextEventTimestamp();
 }
 
 
