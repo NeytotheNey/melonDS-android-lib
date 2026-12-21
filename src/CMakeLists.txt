@@ -49,6 +49,7 @@ add_library(core STATIC
     melonDLDI.h
     Mic.cpp
     NDS.cpp
+    NDS_IO.cpp
     NDSCart.cpp
     NDSCartR4.cpp
     Platform.h
