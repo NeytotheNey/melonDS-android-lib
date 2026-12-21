@@ -82,6 +82,50 @@ u64 NDS::NextTarget()
     return max;
 }
 
+// While both CPUs are halted, each slice only moves the timestamps. This skips the full slices
+// before the next event and the next timer overflow in one step; the slice edges stay the same.
+void NDS::SkipHaltedSlices()
+{
+    if (ARM9.Halted != 1 || ARM7.Halted != 1 || CPUStop)
+        return;
+    if (HaltInterrupted(0) || HaltInterrupted(1))
+        return;
+    // the condition under which GPU3D::Run only sets its timestamp
+    const GPU3D& gx = GPU.GPU3D;
+    if (gx.GeometryEnabled && !gx.FlushRequest && (!gx.CmdPIPE.IsEmpty() || (gx.GXStat & (1<<27))))
+        return;
+    if (ARM9Timestamp != (SysTimestamp << ARM9ClockShift) || ARM7Timestamp != SysTimestamp)
+        return;
+
+    // NextTarget gives a full slice while the next event is at least this far away
+    const u64 fullSlice = kMaxIterationCycles + kIterationCycleMargin;
+    if (NextEventTimestamp < SysTimestamp + fullSlice)
+        return;
+    s64 slices = (NextEventTimestamp - SysTimestamp - fullSlice) / kMaxIterationCycles + 1;
+
+    // a timer overflow raises its IRQ in the slice where RunTimers sees it, so none may fall in the skipped slices
+    for (u32 cpu = 0; cpu < 2; cpu++)
+    {
+        u32 mask = TimerCheckMask[cpu];
+        while (mask)
+        {
+            const Timer& timer = Timers[(cpu << 2) + __builtin_ctz(mask)];
+            s64 toOverflow = (((1 << 26) - timer.Counter) + (1 << timer.CycleShift) - 1) >> timer.CycleShift;
+            s64 cycles = (s64)TimerTimestamp[cpu] + toOverflow - (s64)SysTimestamp;
+            if (cycles <= kMaxIterationCycles)
+                return;
+            slices = std::min(slices, (cycles - 1) / kMaxIterationCycles);
+
+            mask &= mask - 1;
+        }
+    }
+
+    SysTimestamp += slices * kMaxIterationCycles;
+    ARM9Timestamp = SysTimestamp << ARM9ClockShift;
+    ARM7Timestamp = SysTimestamp;
+    GPU.GPU3D.Timestamp = SysTimestamp;
+}
+
 void NDS::RunSystem(u64 timestamp)
 {
     SysTimestamp = timestamp;
@@ -228,6 +272,9 @@ u32 NDS::RunFrame()
 
             while (Running && GPU.TotalScanlines==0)
             {
+                if constexpr (cpuMode != CPUExecuteMode::InterpreterGDB)
+                    SkipHaltedSlices();
+
                 u64 target = NextTarget();
                 ARM9Target = target << ARM9ClockShift;
                 CurCPU = 0;
