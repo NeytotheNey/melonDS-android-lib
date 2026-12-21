@@ -19,10 +19,12 @@ add_library(core STATIC
     DMA_Timings.cpp
     DSi.cpp
     DSi_AES.cpp
+    DSi_Bus.cpp
     DSi_Camera.cpp
     DSi_DSP.cpp
     DSi_I2C.cpp
     DSi_I2S.cpp
+    DSi_IO.cpp
     DSi_NAND.cpp
     DSi_NDMA.cpp
     DSi_NWifi.cpp
@@ -49,6 +51,9 @@ add_library(core STATIC
     melonDLDI.h
     Mic.cpp
     NDS.cpp
+    NDS_Bus.cpp
+    NDS_IO.cpp
+    NDS_Scheduler.cpp
     NDSCart.cpp
     NDSCartR4.cpp
     Platform.h
