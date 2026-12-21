@@ -466,6 +466,13 @@ void CartRetail::DoSavestate(Savestate* file)
     u32 oldlen = SRAMLength;
 
     file->Var32(&SRAMLength);
+    // a damaged length larger than the rest of the state can't be loaded, and its allocation could throw
+    if (!file->Saving && (file->Error || SRAMLength > file->BufferLength() - file->Length()))
+    {
+        SRAMLength = oldlen;
+        file->Error = true;
+        return;
+    }
     if (SRAMLength != oldlen)
     {
         Log(LogLevel::Warn, "savestate: VERY BAD!!!! SRAM LENGTH DIFFERENT. %d -> %d\n", oldlen, SRAMLength);
@@ -1482,6 +1489,9 @@ void NDSCartSlot::DoSavestate(Savestate* file) noexcept
     file->VarArray(TransferData.data(), sizeof(TransferData));
     file->Var32(&TransferPos);
     file->Var32(&TransferLen);
+    // ROMPrepareData and WriteROMData access TransferData in 4-byte steps below TransferLen
+    if (!file->Saving && (TransferLen > sizeof(TransferData) || (TransferPos & 3)))
+        file->Error = true;
     file->Var32(&TransferDir);
     file->VarArray(TransferCmd.data(), sizeof(TransferCmd));
 
@@ -1623,7 +1633,22 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         return nullptr;
     }
 
+    // a DS-mode header is 0x200 bytes; the DSi part of NDSHeader may be missing
+    if (romlen < 0x200)
+    {
+        Log(LogLevel::Error, "NDSCart: ROM is %u bytes, shorter than its header\n", romlen);
+        return nullptr;
+    }
+
     auto [cartrom, cartromsize] = PadToPowerOf2(std::move(romdata), romlen);
+    // the header copies here and in CartCommon read all of NDSHeader, so a shorter ROM is padded with zeros to its size
+    if (cartromsize < sizeof(NDSHeader))
+    {
+        auto padded = std::make_unique<u8[]>(sizeof(NDSHeader));
+        memcpy(padded.get(), cartrom.get(), cartromsize);
+        cartrom = std::move(padded);
+        cartromsize = sizeof(NDSHeader);
+    }
 
     NDSHeader header {};
     memcpy(&header, cartrom.get(), sizeof(header));
@@ -1692,6 +1717,31 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
             irversion = 2; // Pokémon HG/SS, B/W, B2/W2
     }
 
+    bool r4cart = gametitle[0] == 0 && !strncmp("SD/TF-NDS", gametitle + 1, 9) && gamecode == 0x414D5341;
+
+    // direct boot and Checksum() read these regions in 4-byte steps, so they must lie in the buffer
+    auto regionfits = [cartromsize = cartromsize](u32 offset, u32 size)
+    {
+        return (u64)offset + (((u64)size + 3) & ~(u64)3) <= cartromsize;
+    };
+    // the secure area code reads and writes 0x800 bytes there, whatever ARM9Size says
+    bool securearea = header.ARM9ROMOffset >= 0x4000 && header.ARM9ROMOffset < 0x8000;
+    bool regionsfit = regionfits(header.ARM9ROMOffset, securearea ? std::max(header.ARM9Size, 0x800u) : header.ARM9Size)
+        && regionfits(header.ARM7ROMOffset, header.ARM7Size);
+    // Checksum() reads the DSi regions when the cart's IsDSi is set, the DSi direct boot when the header is DSi with
+    // the crypto flag. Only CartRetail and CartRetailIR get badDSiDump; the other carts' IsDSi is the header's.
+    bool cartdsi = header.IsDSi() && !(badDSiDump && !homebrew && !r4cart && !(cartid & 0x08000000)
+        && (gamecode & 0xFFFFFF) != 0x505A55);
+    if (cartdsi || (header.IsDSi() && (header.DSiCryptoFlags & (1<<0))))
+        regionsfit = regionsfit
+            && regionfits(header.DSiARM9iROMOffset, header.DSiARM9iSize)
+            && regionfits(header.DSiARM7iROMOffset, header.DSiARM7iSize);
+    if (!regionsfit)
+    {
+        Log(LogLevel::Error, "NDSCart: the header's code regions lie past the end of the ROM (%u bytes)\n", romlen);
+        return nullptr;
+    }
+
     std::unique_ptr<CartCommon> cart;
     std::unique_ptr<u8[]> sram = args ? std::move(args->SRAM) : nullptr;
     u32 sramlen = args ? args->SRAMLength : 0;
@@ -1700,7 +1750,7 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         std::optional<FATStorage> sdcard = args && args->SDCard ? std::make_optional<FATStorage>(std::move(*args->SDCard)) : std::nullopt;
         cart = std::make_unique<CartHomebrew>(std::move(cartrom), cartromsize, cartid, romparams, userdata, std::move(sdcard));
     }
-    else if (gametitle[0] == 0 && !strncmp("SD/TF-NDS", gametitle + 1, 9) && gamecode == 0x414D5341)
+    else if (r4cart)
     {
         std::optional<FATStorage> sdcard = args && args->SDCard ? std::make_optional<FATStorage>(std::move(*args->SDCard)) : std::nullopt;
         cart = std::make_unique<CartR4>(std::move(cartrom), cartromsize, cartid, romparams, CartR4TypeR4, CartR4LanguageEnglish, userdata, std::move(sdcard));

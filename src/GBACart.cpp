@@ -843,8 +843,20 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
     return ParseROM(std::move(romdata), romlen, nullptr, 0, userdata);
 }
 
+// the game code at 0xAC and Checksum() read the header's first 0xC0 bytes; checked on the length before any padding
+static bool ROMHasHeader(u32 romlen)
+{
+    if (romlen >= 0xC0)
+        return true;
+    Log(LogLevel::Error, "GBACart: ROM is %u bytes, shorter than its header\n", romlen);
+    return false;
+}
+
 std::unique_ptr<CartCommon> ParseROM(const u8* romdata, u32 romlen, const u8* sramdata, u32 sramlen, void* userdata)
 {
+    if (romdata && romlen && !ROMHasHeader(romlen))
+        return nullptr;
+
     auto [romcopy, romcopylen] = PadToPowerOf2(romdata, romlen);
 
     return ParseROM(std::move(romcopy), romcopylen, CopyToUnique(sramdata, sramlen), sramlen, userdata);
@@ -868,6 +880,9 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         Log(LogLevel::Error, "GBACart: romlen is zero\n");
         return nullptr;
     }
+
+    if (!ROMHasHeader(romlen))
+        return nullptr;
 
     auto [cartrom, cartromsize] = PadToPowerOf2(std::move(romdata), romlen);
 

@@ -3979,6 +3979,8 @@ void ComputeRenderer::DeleteFusePrograms() noexcept
                     glDeleteProgram(program);
             }
         }
+        else
+            AbandonedFuseJob = FuseJob;
         FuseJob.reset();
     }
     for (GLuint* program : { &ShaderFuseBin, &ShaderFused[0][0], &ShaderFused[0][1], &ShaderFused[1][0], &ShaderFused[1][1],
@@ -4141,8 +4143,9 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
     else if (why == FuseWhy_Draw && !ready)
     {
         // One job at a time: while another variant's is open, a render after it starts this one. A render without
-        // polygons starts none (it would always ask for the Z variant); Compute draws it.
-        if (!FuseJob && numYSpans > 0)
+        // polygons starts none (it would always ask for the Z variant); Compute draws it. A worker of a dropped job
+        // (a resize during its build) ends first, so resizes don't stack workers.
+        if (!FuseJob && numYSpans > 0 && AbandonedFuseJob.expired())
             BuildFusePrograms(wbuffer, highlight);
         else if (!FuseJob)
             why = FuseWhy_Building;

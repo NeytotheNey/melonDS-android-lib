@@ -470,7 +470,8 @@ void NDS::Reset()
     memset(SharedWRAM, 0, 0x8000);
     memset(ARM7WRAM, 0, 0x10000);
 
-    MapSharedWRAM(0);
+    WRAMCnt = 0;
+    ApplySharedWRAMMapping();
 
     ExMemCnt[0] = 0x4000;
     ExMemCnt[1] = 0x4000;
@@ -729,7 +730,7 @@ bool NDS::DoSavestate(Savestate* file)
     {
         // 'dept of redundancy dept'
         // but we do need to update the mappings
-        MapSharedWRAM(WRAMCnt);
+        ApplySharedWRAMMapping();
 
         InitTimings();
         SetGBASlotTimings();
@@ -757,6 +758,14 @@ bool NDS::DoSavestate(Savestate* file)
 
     if (!file->Saving)
     {
+        // a scheduled event calls Funcs[FuncID]; the DSi part registers some of them during its load
+        for (int i = 0; i < Event_MAX; i++)
+        {
+            const SchedEvent& evt = SchedList[i];
+            if ((SchedListMask & (1<<i)) && (evt.FuncID >= MaxEventFunctions || !evt.Funcs[evt.FuncID]))
+                file->Error = true;
+        }
+
         GPU.SetPowerCnt(PowerControl9);
 
         SPU.SetPowerCnt(PowerControl7 & 0x0001);
@@ -769,7 +778,7 @@ bool NDS::DoSavestate(Savestate* file)
 
     file->Finish();
 
-    return true;
+    return !file->Error;
 }
 
 void NDS::SetNDSCart(std::unique_ptr<NDSCart::CartCommon>&& cart)
@@ -1264,7 +1273,13 @@ void NDS::MapSharedWRAM(u8 val)
     JIT.Memory.RemapSWRAM();
 
     WRAMCnt = val;
+    ApplySharedWRAMMapping();
+}
 
+// sets the shared WRAM pointers from WRAMCnt; Reset and a state load call it, since
+// MapSharedWRAM does nothing when the value is unchanged
+void NDS::ApplySharedWRAMMapping()
+{
     switch (WRAMCnt & 0x3)
     {
     case 0:

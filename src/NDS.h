@@ -431,6 +431,7 @@ public: // TODO: Encapsulate the rest of these members
     void Halt();
 
     void MapSharedWRAM(u8 val);
+    void ApplySharedWRAMMapping();
 
     void UpdateIRQ(u32 cpu);
     void SetIRQ(u32 cpu, u32 irq);
@@ -506,7 +507,7 @@ protected:
     void InitTimings();
     u32 SchedListMask;
     u64 SysTimestamp;
-    u8 WRAMCnt;
+    u8 WRAMCnt = 0;
     u8 PostFlag9;
     u8 PostFlag7;
     u16 PowerControl7;

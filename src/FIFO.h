@@ -43,6 +43,8 @@ public:
         file->Var32(&NumOccupied);
         file->Var32(&ReadPos);
         file->Var32(&WritePos);
+        if (!file->Saving && (NumOccupied > NumEntries || ReadPos >= NumEntries || WritePos >= NumEntries))
+            file->Error = true;
 
         file->VarArray(Entries, sizeof(T)*NumEntries);
     }
@@ -144,6 +146,8 @@ public:
         file->Var32(&NumOccupied);
         file->Var32(&ReadPos);
         file->Var32(&WritePos);
+        if (!file->Saving && (NumOccupied > NumEntries || ReadPos >= NumEntries || WritePos >= NumEntries))
+            file->Error = true;
 
         file->VarArray(Entries, sizeof(T)*NumEntries);
     }
@@ -221,6 +225,8 @@ public:
         file->Var32(&NumOccupied);
         file->Var32(&ReadPos);
         file->Var32(&WritePos);
+        if (!file->Saving && (NumOccupied > Size || ReadPos >= Size || WritePos >= Size))
+            file->Error = true;
 
         file->VarArray(Buffer, Size);
     }
