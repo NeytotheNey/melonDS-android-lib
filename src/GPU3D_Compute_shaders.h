@@ -1880,13 +1880,7 @@ void main()
 
 )";
 
-/*
-    computefuse: one work group per tile walks the bin masks as DepthBlend
-    does and runs Rasterise's per-pixel body inline, tile memory as a register (as SporkGL does).
-    Program defines: FusedTile, Rasterise, ZBuffer or WBuffer, FuseUnits (16 or 32), FuseHighlight for highlight
-    shading (else toon), FuseSwitch for the constant-index texture switch (else a dynamic sampler index).
-    FuseBin is BinCombined with the FuseBin define: the masks only, no work count, cut or WorkDescs.
-*/
+/* computefuse: one work group per tile runs Rasterise's per-pixel body inside DepthBlend's walk, so tile memory stays in registers. */
 
 // the switch form's texture read: a case with a constant index for each unit
 inline const std::string FuseTexelFunction = [] {

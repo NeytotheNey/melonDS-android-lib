@@ -4071,9 +4071,7 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
         why = FuseWhy_Chunks;
     else if (why == FuseWhy_Draw && !ready)
     {
-        // One job at a time: while another variant's is open, a render after it starts this one. A render without
-        // polygons starts none (it would always ask for the Z variant); Compute draws it. A worker of a dropped job
-        // (a resize during its build) ends first, so resizes don't stack workers.
+        // a render without polygons would always ask for the Z variant, and waiting for a dropped job's worker keeps resizes from stacking workers
         if (!FuseJob && numYSpans > 0 && AbandonedFuseJob.expired())
             BuildFusePrograms(wbuffer, highlight);
         else if (!FuseJob)
@@ -4095,8 +4093,7 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
     return why;
 }
 
-// Chunks of polygons in order: each texture and sampler pair gets a unit, a new chunk starts when they run out
-// (or every 128 polygons with +4). Each chunk has its variants' kind, unit and InvTextureSize; false past 8 unit chunks.
+// Polygons must stay in order, so a new chunk starts where the texture and sampler pairs run out of units.
 bool ComputeRenderer::PlanFuseChunks(int numPolygons, u32 numVariants, const Variant* variants, bool highlight, bool count)
 {
     const bool forcedCuts = (FuseWanted & 4) != 0;
@@ -4339,8 +4336,7 @@ void ComputeRenderer::CheckFused(const GPU& gpu, int numPolygons, int numYSpans,
         memcpy(result, mapped, sizeof(result));
         glUnmapBuffer(GL_COPY_READ_BUFFER);
     }
-    // the work tiles Compute's binning wanted (VariantWorkCount[0].w); past MaxWorkTiles it dropped polygons.
-    // Without polygons nothing was binned and the count is the last render's.
+    // past MaxWorkTiles Compute's binning dropped polygons, and without polygons VariantWorkCount[0].w is the last render's count
     u32 wanted = 0;
     if (mapped && numYSpans > 0)
     {
