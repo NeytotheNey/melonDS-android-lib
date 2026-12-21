@@ -51,6 +51,7 @@ add_library(core STATIC
     NDS.cpp
     NDS_Bus.cpp
     NDS_IO.cpp
+    NDS_Scheduler.cpp
     NDSCart.cpp
     NDSCartR4.cpp
     Platform.h
