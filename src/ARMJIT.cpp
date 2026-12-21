@@ -885,10 +885,33 @@ ARMJIT::ARMJIT(melonDS::NDS& nds, std::optional<JITArgs> jit) noexcept :
         BranchOptimizations(jit.has_value() ? jit->BranchOptimizations : false),
         FastMemory((jit.has_value() ? jit->FastMemory : false) && ARMJIT_Memory::IsFastMemSupported())
 {
+    // In DS mode main RAM is 4 MB (NDS::Reset's MainRAMMask), and the DSi BIOS and NWRAM regions never come up.
+    u32 regionSizes[ARMJIT_Memory::memregions_Count];
+    std::copy_n(CodeRegionSizes, ARMJIT_Memory::memregions_Count, regionSizes);
+    if (nds.ConsoleType == 0)
+    {
+        regionSizes[ARMJIT_Memory::memregion_MainRAM] = 0x400000;
+        regionSizes[ARMJIT_Memory::memregion_BIOS9DSi] = 0;
+        regionSizes[ARMJIT_Memory::memregion_BIOS7DSi] = 0;
+        regionSizes[ARMJIT_Memory::memregion_NewSharedWRAM_A] = 0;
+        regionSizes[ARMJIT_Memory::memregion_NewSharedWRAM_B] = 0;
+        regionSizes[ARMJIT_Memory::memregion_NewSharedWRAM_C] = 0;
+    }
+
+    size_t entries = 0;
+    for (u32 size : regionSizes)
+        entries += size / 2;
+    FastBlockLookupMemory.reset(new u64[entries]);
+    std::fill_n(FastBlockLookupMemory.get(), entries, UINT64_MAX);
+
+    u64* table = FastBlockLookupMemory.get();
     for (int i = 0; i < ARMJIT_Memory::memregions_Count; i++)
     {
-        if (FastBlockLookupRegions[i])
-            memset(FastBlockLookupRegions[i], 0xFF, CodeRegionSizes[i] * sizeof(u64) / 2);
+        if (regionSizes[i])
+        {
+            FastBlockLookupRegions[i] = table;
+            table += regionSizes[i] / 2;
+        }
     }
 }
 
