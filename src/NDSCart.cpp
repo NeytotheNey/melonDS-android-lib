@@ -1654,26 +1654,6 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         dsi = false;
     }
 
-    // direct boot and Checksum() read these regions in 4-byte steps, so they must lie in the buffer
-    auto regionfits = [cartromsize = cartromsize](u32 offset, u32 size)
-    {
-        return (u64)offset + (((u64)size + 3) & ~(u64)3) <= cartromsize;
-    };
-    // the secure area code reads and writes 0x800 bytes there, whatever ARM9Size says
-    bool securearea = header.ARM9ROMOffset >= 0x4000 && header.ARM9ROMOffset < 0x8000;
-    bool regionsfit = regionfits(header.ARM9ROMOffset, securearea ? std::max(header.ARM9Size, 0x800u) : header.ARM9Size)
-        && regionfits(header.ARM7ROMOffset, header.ARM7Size);
-    // Checksum() reads the DSi regions for a DSi cart, the DSi direct boot when the crypto flag is set
-    if (header.IsDSi() && (dsi || (header.DSiCryptoFlags & (1<<0))))
-        regionsfit = regionsfit
-            && regionfits(header.DSiARM9iROMOffset, header.DSiARM9iSize)
-            && regionfits(header.DSiARM7iROMOffset, header.DSiARM7iSize);
-    if (!regionsfit)
-    {
-        Log(LogLevel::Error, "NDSCart: the header's code regions lie past the end of the ROM (%u bytes)\n", romlen);
-        return nullptr;
-    }
-
     const char *gametitle = header.GameTitle;
     u32 gamecode = header.GameCodeAsU32();
 
@@ -1728,6 +1708,31 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
             irversion = 2; // Pokémon HG/SS, B/W, B2/W2
     }
 
+    bool r4cart = gametitle[0] == 0 && !strncmp("SD/TF-NDS", gametitle + 1, 9) && gamecode == 0x414D5341;
+
+    // direct boot and Checksum() read these regions in 4-byte steps, so they must lie in the buffer
+    auto regionfits = [cartromsize = cartromsize](u32 offset, u32 size)
+    {
+        return (u64)offset + (((u64)size + 3) & ~(u64)3) <= cartromsize;
+    };
+    // the secure area code reads and writes 0x800 bytes there, whatever ARM9Size says
+    bool securearea = header.ARM9ROMOffset >= 0x4000 && header.ARM9ROMOffset < 0x8000;
+    bool regionsfit = regionfits(header.ARM9ROMOffset, securearea ? std::max(header.ARM9Size, 0x800u) : header.ARM9Size)
+        && regionfits(header.ARM7ROMOffset, header.ARM7Size);
+    // Checksum() reads the DSi regions when the cart's IsDSi is set, the DSi direct boot when the header is DSi with
+    // the crypto flag. Only CartRetail and CartRetailIR get badDSiDump; the other carts' IsDSi is the header's.
+    bool cartdsi = header.IsDSi() && !(badDSiDump && !homebrew && !r4cart && !(cartid & 0x08000000)
+        && (gamecode & 0xFFFFFF) != 0x505A55);
+    if (cartdsi || (header.IsDSi() && (header.DSiCryptoFlags & (1<<0))))
+        regionsfit = regionsfit
+            && regionfits(header.DSiARM9iROMOffset, header.DSiARM9iSize)
+            && regionfits(header.DSiARM7iROMOffset, header.DSiARM7iSize);
+    if (!regionsfit)
+    {
+        Log(LogLevel::Error, "NDSCart: the header's code regions lie past the end of the ROM (%u bytes)\n", romlen);
+        return nullptr;
+    }
+
     std::unique_ptr<CartCommon> cart;
     std::unique_ptr<u8[]> sram = args ? std::move(args->SRAM) : nullptr;
     u32 sramlen = args ? args->SRAMLength : 0;
@@ -1736,7 +1741,7 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         std::optional<FATStorage> sdcard = args && args->SDCard ? std::make_optional<FATStorage>(std::move(*args->SDCard)) : std::nullopt;
         cart = std::make_unique<CartHomebrew>(std::move(cartrom), cartromsize, cartid, romparams, userdata, std::move(sdcard));
     }
-    else if (gametitle[0] == 0 && !strncmp("SD/TF-NDS", gametitle + 1, 9) && gamecode == 0x414D5341)
+    else if (r4cart)
     {
         std::optional<FATStorage> sdcard = args && args->SDCard ? std::make_optional<FATStorage>(std::move(*args->SDCard)) : std::nullopt;
         cart = std::make_unique<CartR4>(std::move(cartrom), cartromsize, cartid, romparams, CartR4TypeR4, CartR4LanguageEnglish, userdata, std::move(sdcard));
