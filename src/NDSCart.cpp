@@ -1623,6 +1623,12 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         return nullptr;
     }
 
+    if (romlen < sizeof(NDSHeader))
+    {
+        Log(LogLevel::Error, "NDSCart: ROM is %u bytes, shorter than its header\n", romlen);
+        return nullptr;
+    }
+
     auto [cartrom, cartromsize] = PadToPowerOf2(std::move(romdata), romlen);
 
     NDSHeader header {};
@@ -1636,6 +1642,26 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         Log(LogLevel::Info, "DS header indicates DSi, but region is zero. Going in bad dump mode.\n");
         badDSiDump = true;
         dsi = false;
+    }
+
+    // direct boot and Checksum() read these regions in 4-byte steps, so they must lie in the buffer
+    auto regionfits = [cartromsize = cartromsize](u32 offset, u32 size)
+    {
+        return (u64)offset + (((u64)size + 3) & ~(u64)3) <= cartromsize;
+    };
+    // the secure area code reads and writes 0x800 bytes there, whatever ARM9Size says
+    bool securearea = header.ARM9ROMOffset >= 0x4000 && header.ARM9ROMOffset < 0x8000;
+    bool regionsfit = regionfits(header.ARM9ROMOffset, securearea ? std::max(header.ARM9Size, 0x800u) : header.ARM9Size)
+        && regionfits(header.ARM7ROMOffset, header.ARM7Size);
+    // Checksum() reads the DSi regions for a DSi cart, the DSi direct boot when the crypto flag is set
+    if (header.IsDSi() && (dsi || (header.DSiCryptoFlags & (1<<0))))
+        regionsfit = regionsfit
+            && regionfits(header.DSiARM9iROMOffset, header.DSiARM9iSize)
+            && regionfits(header.DSiARM7iROMOffset, header.DSiARM7iSize);
+    if (!regionsfit)
+    {
+        Log(LogLevel::Error, "NDSCart: the header's code regions lie past the end of the ROM (%u bytes)\n", romlen);
+        return nullptr;
     }
 
     const char *gametitle = header.GameTitle;

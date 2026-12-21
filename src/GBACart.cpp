@@ -869,6 +869,13 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         return nullptr;
     }
 
+    // the game code at 0xAC and Checksum() read the header's first 0xC0 bytes
+    if (romlen < 0xC0)
+    {
+        Log(LogLevel::Error, "GBACart: ROM is %u bytes, shorter than its header\n", romlen);
+        return nullptr;
+    }
+
     auto [cartrom, cartromsize] = PadToPowerOf2(std::move(romdata), romlen);
 
     char gamecode[5] = { '\0' };
