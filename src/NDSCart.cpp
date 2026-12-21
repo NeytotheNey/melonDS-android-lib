@@ -1633,13 +1633,22 @@ std::unique_ptr<CartCommon> ParseROM(std::unique_ptr<u8[]>&& romdata, u32 romlen
         return nullptr;
     }
 
-    if (romlen < sizeof(NDSHeader))
+    // a DS-mode header is 0x200 bytes; the DSi part of NDSHeader may be missing
+    if (romlen < 0x200)
     {
         Log(LogLevel::Error, "NDSCart: ROM is %u bytes, shorter than its header\n", romlen);
         return nullptr;
     }
 
     auto [cartrom, cartromsize] = PadToPowerOf2(std::move(romdata), romlen);
+    // the header copies here and in CartCommon read all of NDSHeader, so a shorter ROM is padded with zeros to its size
+    if (cartromsize < sizeof(NDSHeader))
+    {
+        auto padded = std::make_unique<u8[]>(sizeof(NDSHeader));
+        memcpy(padded.get(), cartrom.get(), cartromsize);
+        cartrom = std::move(padded);
+        cartromsize = sizeof(NDSHeader);
+    }
 
     NDSHeader header {};
     memcpy(&header, cartrom.get(), sizeof(header));
