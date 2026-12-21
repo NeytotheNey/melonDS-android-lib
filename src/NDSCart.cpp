@@ -466,6 +466,13 @@ void CartRetail::DoSavestate(Savestate* file)
     u32 oldlen = SRAMLength;
 
     file->Var32(&SRAMLength);
+    // a damaged length larger than the rest of the state can't be loaded, and its allocation could throw
+    if (!file->Saving && (file->Error || SRAMLength > file->BufferLength() - file->Length()))
+    {
+        SRAMLength = oldlen;
+        file->Error = true;
+        return;
+    }
     if (SRAMLength != oldlen)
     {
         Log(LogLevel::Warn, "savestate: VERY BAD!!!! SRAM LENGTH DIFFERENT. %d -> %d\n", oldlen, SRAMLength);
@@ -1482,6 +1489,9 @@ void NDSCartSlot::DoSavestate(Savestate* file) noexcept
     file->VarArray(TransferData.data(), sizeof(TransferData));
     file->Var32(&TransferPos);
     file->Var32(&TransferLen);
+    // ROMPrepareData and WriteROMData access TransferData in 4-byte steps below TransferLen
+    if (!file->Saving && (TransferLen > sizeof(TransferData) || (TransferPos & 3)))
+        file->Error = true;
     file->Var32(&TransferDir);
     file->VarArray(TransferCmd.data(), sizeof(TransferCmd));
 
