@@ -529,6 +529,7 @@ void NDS::Reset()
         evt.Param = 0;
     }
     SchedListMask = 0;
+    NextEventTimestamp = UINT64_MAX;
 
     KeyInput = 0x007F03FF;
     KeyCnt[0] = 0;
@@ -643,7 +644,11 @@ bool NDS::DoSavestate(Savestate* file)
         }
     }
 
-    file->VarArray(MainRAM, MainRAMMaxSize);
+    // From 14.1 a DS-mode state holds only the 4 MB in use; the 12 MB above the mask stay zero in DS mode
+    u32 mainRAMSize = MainRAMMaxSize;
+    if (ConsoleType == 0 && !file->Error && file->IsAtLeastVersion(14, 1))
+        mainRAMSize = 0x400000;
+    file->VarArray(MainRAM, mainRAMSize);
     file->VarArray(SharedWRAM, SharedWRAMSize);
     file->VarArray(ARM7WRAM, ARM7WRAMSize);
 
@@ -704,6 +709,12 @@ bool NDS::DoSavestate(Savestate* file)
         file->Var32(&evt.Param);
     }
     file->Var32(&SchedListMask);
+    if (!file->Saving && (SchedListMask >> Event_MAX))
+    {
+        // the scheduler walks every set bit, so a bad bit must not stay even in a refused load
+        SchedListMask &= (1u << Event_MAX) - 1;
+        file->Error = true;
+    }
     file->Var64(&ARM9Timestamp);
     file->Var64(&ARM9Target);
     file->Var64(&ARM7Timestamp);
@@ -760,8 +771,12 @@ bool NDS::DoSavestate(Savestate* file)
         {
             const SchedEvent& evt = SchedList[i];
             if ((SchedListMask & (1<<i)) && (evt.FuncID >= MaxEventFunctions || !evt.Funcs[evt.FuncID]))
+            {
                 file->Error = true;
+                SchedListMask &= ~(1u << i);
+            }
         }
+        UpdateNextEventTimestamp();
 
         GPU.SetPowerCnt(PowerControl9);
 

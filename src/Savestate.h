@@ -25,7 +25,7 @@
 #include "types.h"
 
 #define SAVESTATE_MAJOR 14
-#define SAVESTATE_MINOR 0
+#define SAVESTATE_MINOR 1
 
 // bitmask for the savestate config word
 enum
@@ -60,25 +60,39 @@ public:
 
     void Var8(u8* var)
     {
-        VarArray(var, sizeof(*var));
+        VarSmall<sizeof(*var)>(var);
     }
 
     void Var16(u16* var)
     {
-        VarArray(var, sizeof(*var));
+        VarSmall<sizeof(*var)>(var);
     }
 
     void Var32(u32* var)
     {
-        VarArray(var, sizeof(*var));
+        VarSmall<sizeof(*var)>(var);
     }
 
     void Var64(u64* var)
     {
-        VarArray(var, sizeof(*var));
+        VarSmall<sizeof(*var)>(var);
     }
 
-    void Bool32(bool* var);
+    void Bool32(bool* var)
+    {
+        // for compatibility
+        if (Saving)
+        {
+            u32 val = *var;
+            Var32(&val);
+        }
+        else
+        {
+            u32 val;
+            Var32(&val);
+            *var = val != 0;
+        }
+    }
 
     void VarArray(void* data, u32 len);
 
@@ -125,6 +139,26 @@ private:
     void WriteSavestateHeader();
     void WriteStateLength();
     u32 FindSection(const char* magic) const;
+
+    // A state makes about 200000 of these small copies; the inline copy has a constant size.
+    // VarArray handles everything else: an error, a finished state, a full buffer.
+    template <u32 N>
+    void VarSmall(void* var)
+    {
+        if (!Error && !finished && buffer_offset + N <= buffer_length)
+        {
+            if (Saving)
+                memcpy(buffer + buffer_offset, var, N);
+            else
+                memcpy(var, buffer + buffer_offset, N);
+            buffer_offset += N;
+        }
+        else
+        {
+            VarArray(var, N);
+        }
+    }
+
     u8* buffer;
     u32 buffer_offset;
     u32 buffer_length;

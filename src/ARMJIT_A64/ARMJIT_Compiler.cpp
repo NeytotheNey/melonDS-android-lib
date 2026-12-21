@@ -448,6 +448,7 @@ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
     JitMemMainSize -= JitMemSecondarySize;
 
     SetCodeBase((u8*)GetRWPtr(), (u8*)GetRXPtr());
+    OtherCodeRegion = JitMemMainSize; // Reset reads it
 
     // after the base moved, since a lookup entry is an offset from it
     Gen_DispatchStubs();
@@ -935,13 +936,19 @@ void Compiler::Reset()
 {
     LoadStorePatches.clear();
 
+    // Only the code written since the last reset is filled. The memory past it is zero (UDF #0,
+    // undefined), or brk from an earlier reset: ~ARMJIT resets too, before a slice is reused.
+    ptrdiff_t mainEnd = GetCodeOffset();
+    ptrdiff_t secondaryEnd = OtherCodeRegion;
+
     SetCodePtr(0);
     OtherCodeRegion = JitMemMainSize;
 
     const u32 brk_0 = 0xD4200000;
 
-    for (int i = 0; i < (JitMemMainSize + JitMemSecondarySize) / 4; i++)
-        *(((u32*)GetRWPtr()) + i) = brk_0;
+    u32* code = (u32*)GetRWPtr();
+    std::fill(code, code + mainEnd / 4, brk_0);
+    std::fill(code + JitMemMainSize / 4, code + secondaryEnd / 4, brk_0);
 
     Gen_DispatchStubs();
 }

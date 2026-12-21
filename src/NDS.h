@@ -502,6 +502,7 @@ public: // TODO: Encapsulate the rest of these members
 protected:
     void InitTimings();
     u32 SchedListMask;
+    u64 NextEventTimestamp = UINT64_MAX; // lowest Timestamp in SchedListMask; not in the savestate
     u64 SysTimestamp;
     u8 WRAMCnt = 0;
     u8 PostFlag9;
@@ -529,7 +530,9 @@ protected:
     bool RunningGame;
     u64 LastSysClockCycles;
     u64 FrameStartTimestamp;
+    void UpdateNextEventTimestamp();
     u64 NextTarget();
+    void SkipHaltedSlices();
     u64 NextTargetSleep();
     void CheckKeyIRQ(u32 cpu, u32 oldkey, u32 newkey);
     void Reschedule(u64 target);
