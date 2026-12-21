@@ -349,7 +349,8 @@ u32 Savestate::FindSection(const char* magic) const
     // Start looking at the savestate's beginning, right after its global header
     // (we can't start from the current offset because then we'd lose the ability to rearrange sections)
 
-    for (u32 offset = 0x10; offset < buffer_length;)
+    // a section header is 16 bytes, so stop when fewer are left
+    for (u32 offset = 0x10; offset <= buffer_length && buffer_length - offset >= 16;)
     { // Until we've found the desired section...
 
         // Get this section's magic number
@@ -372,6 +373,10 @@ u32 Savestate::FindSection(const char* magic) const
         // First we need to find out how big this section is...
         u32 section_length = 0;
         memcpy(&section_length, buffer + section_length_offset, sizeof(section_length));
+
+        // a damaged length: shorter than the header (0 would loop forever) or past the end
+        if (section_length < 16 || section_length > buffer_length - offset)
+            break;
 
         // ...then skip it. (The section length includes the 16-byte header.)
         offset += section_length;
