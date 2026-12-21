@@ -644,6 +644,12 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
     {
         u32 index = UINT32_MAX;
         file->Var32(&index);
+        // checked like GP3W's: a damaged index would point outside PolygonRAM
+        if (index != UINT32_MAX && index >= NativePolygonRAMSize * 2)
+        {
+            file->Error = true;
+            index = UINT32_MAX;
+        }
         LastStripPolygon = (index == UINT32_MAX) ? nullptr : &PolygonRAM[PhysicalIndex(index, PolygonRAMSize, NativePolygonRAMSize)];
     }
 
@@ -672,6 +678,13 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
         file->Var32(&NumVertices);
         file->Var32(&NumPolygons);
         file->Var32(&NumOpaquePolygons);
+        // NumOpaquePolygons is counted again below, once the polygons are in
+        if (NumVertices > NativeVertexRAMSize || NumPolygons > NativePolygonRAMSize)
+        {
+            file->Error = true;
+            NumVertices = 0;
+            NumPolygons = 0;
+        }
     }
 
     if (!file->Saving)
@@ -721,6 +734,11 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
             {
                 u32 index = UINT32_MAX;
                 file->Var32(&index);
+                if (index != UINT32_MAX && index >= NativeVertexRAMSize * 2)
+                {
+                    file->Error = true;
+                    index = UINT32_MAX;
+                }
                 poly->Vertices[j] = index == UINT32_MAX ? nullptr : &VertexRAM[PhysicalIndex(index, VertexRAMSize, NativeVertexRAMSize)];
             }
         }
@@ -728,7 +746,19 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
         PolygonFieldsSavestate(poly, file);
 
         if (!file->Saving)
-            LoadedPolygonDegenerate(poly);
+        {
+            // LoadedPolygonDegenerate and the renderers read Vertices[j] for every j below NumVertices
+            bool valid = poly->NumVertices <= 10;
+            for (u32 j = 0; valid && j < poly->NumVertices; j++)
+                valid = poly->Vertices[j] != nullptr;
+            if (valid)
+                LoadedPolygonDegenerate(poly);
+            else
+            {
+                file->Error = true;
+                poly->NumVertices = 0;
+            }
+        }
     }
 
     if (!file->Saving)
@@ -759,6 +789,11 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
 
         CurVertexRAM = &VertexRAM[CurRAMBank ? VertexRAMSize : 0];
         CurPolygonRAM = &PolygonRAM[CurRAMBank ? PolygonRAMSize : 0];
+
+        // VBlank puts the translucent polygons from NumOpaquePolygons on, so it must be their real count (as GP3W does)
+        NumOpaquePolygons = 0;
+        for (u32 i = 0; i < NumPolygons; i++)
+            NumOpaquePolygons += !CurPolygonRAM[i].Translucent;
     }
 
     // The state holds the scene itself, never the in-between one; first on a load.
@@ -774,6 +809,11 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
     file->Var32(&savedNumPolygons);
     if (!file->Saving)
     {
+        if (savedNumPolygons > NativePolygonRAMSize)
+        {
+            file->Error = true;
+            savedNumPolygons = 0;
+        }
         RenderNumPolygons = savedNumPolygons;
         // not in the state. after HalfCam's Invalidate above, which puts the real scene's back
         RenderCamera = {};
@@ -795,10 +835,25 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
         {
             u32 index = UINT32_MAX;
             file->Var32(&index);
+            if (index != UINT32_MAX && index >= NativePolygonRAMSize * 2)
+            {
+                file->Error = true;
+                index = UINT32_MAX;
+            }
 
             RenderPolygonRAM[i] = index == UINT32_MAX ? nullptr : &PolygonRAM[PhysicalIndex(index, PolygonRAMSize, NativePolygonRAMSize)];
         }
         std::fill(RenderPolygonRAM.begin() + NativePolygonRAMSize, RenderPolygonRAM.end(), nullptr);
+        // the renderers read every entry below the count, so a render list has no holes there
+        for (u32 i = 0; i < RenderNumPolygons; i++)
+        {
+            if (!RenderPolygonRAM[i])
+            {
+                file->Error = true;
+                RenderNumPolygons = 0;
+                break;
+            }
+        }
     }
 
     file->VarArray(CurVertex, sizeof(s16)*3);
