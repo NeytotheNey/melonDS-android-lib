@@ -979,6 +979,12 @@ int LAN::RecvPacketGeneric(u8* packet, bool block, u64* timestamp)
     MPPacketHeader* header = (MPPacketHeader*)&enetpacket->data[0];
 
     u32 len = header->Length;
+    // the length comes from the peer: a packet with less data than it says is dropped
+    if (len > enetpacket->dataLength - sizeof(MPPacketHeader))
+    {
+        enet_packet_destroy(enetpacket);
+        return 0;
+    }
     if (len)
     {
         if (len > 2048) len = 2048;
@@ -1063,6 +1069,11 @@ u16 LAN::RecvReplies(int inst, u8* packets, u64 timestamp, u16 aidmask)
         if ((header->Type & 0xFFFF) != 2)
             good = false;
         else if (header->Timestamp < (timestamp - 32))
+            good = false;
+        // the length and the client id come from the peer: the data must be there, and aid 1-15 picks a slot of packets
+        else if (header->Length > enetpacket->dataLength - sizeof(MPPacketHeader))
+            good = false;
+        else if (header->Length && ((header->Type >> 16) < 1 || (header->Type >> 16) > 15))
             good = false;
 
         if (good)
