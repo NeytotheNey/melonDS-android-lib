@@ -106,7 +106,7 @@ void NDS::SkipHaltedSlices()
     // a timer overflow raises its IRQ in the slice where RunTimers sees it, so none may fall in the skipped slices
     for (u32 cpu = 0; cpu < 2; cpu++)
     {
-        u32 mask = TimerCheckMask[cpu];
+        u32 mask = TimerCheckMask[cpu] & 0xF; // as RunTimers reads it
         while (mask)
         {
             const Timer& timer = Timers[(cpu << 2) + __builtin_ctz(mask)];
