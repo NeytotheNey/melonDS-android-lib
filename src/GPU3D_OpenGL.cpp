@@ -1245,6 +1245,12 @@ bool GLRenderer::ResizeTargets(bool betterpolygons, int scale, const TargetView&
     if (betterpolygons == BetterPolygons && scale == ScaleFactor && target == CurrentTarget())
         return false;
 
+    // only SetRenderSettings changes these, between frames, so the next Blit comes before the next
+    // render (see FillNewColorBuffer). a resize at the render is drawn over right after
+    const bool betweenFrames = betterpolygons != BetterPolygons || scale != ScaleFactor;
+    const bool lastFrameFits = ScaleFactor > 0 && target == CurrentTarget();
+    const int lastW = ScreenW, lastH = ScreenH;
+
     CurGLCompositor.SetRenderSettings(GLCompositor::CappedScale(scale, OutputNeed, OutputAnyRatio), scale, target.Width, target.Margin,
                                       target.ShiftX, target.ShiftY);
     ScaleFactor = scale;
@@ -1267,7 +1273,10 @@ bool GLRenderer::ResizeTargets(bool betterpolygons, int scale, const TargetView&
     // the same for the frontend's depth, which the next render resolves again at the new size
     FreeDepthOut();
 
-    glBindTexture(GL_TEXTURE_2D, ColorBufferTex);
+    // a new color buffer, not the old one at the new size, so the last render can be copied over
+    const GLuint lastColorTex = ColorBufferTex;
+    glGenTextures(1, &ColorBufferTex);
+    SetupDefaultTexParams(ColorBufferTex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ScreenW, ScreenH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 
     glBindTexture(GL_TEXTURE_2D, DepthBufferTex);
@@ -1276,16 +1285,20 @@ bool GLRenderer::ResizeTargets(bool betterpolygons, int scale, const TargetView&
     glBindTexture(GL_TEXTURE_2D, AttrBufferTex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ScreenW, ScreenH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, DownscaleFramebuffer);
-    glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, DownScaleBufferTex, 0);
-
     GLenum fbassign[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
 
     glBindFramebuffer(GL_FRAMEBUFFER, MainFramebuffer);
     glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, ColorBufferTex, 0);
     glFramebufferTexture(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, DepthBufferTex, 0);
     glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, AttrBufferTex, 0);
+    if (betweenFrames)
+        FillNewColorBuffer(lastColorTex, lastFrameFits ? lastW : 0, lastH);
     glDrawBuffers(2, fbassign);
+
+    // after the fill, which reads the last color buffer through it
+    glBindFramebuffer(GL_FRAMEBUFFER, DownscaleFramebuffer);
+    glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, DownScaleBufferTex, 0);
+    glDeleteTextures(1, &lastColorTex);
 
     glBindBuffer(GL_PIXEL_PACK_BUFFER, PixelbufferID);
     glBufferData(GL_PIXEL_PACK_BUFFER, 256*192*4, NULL, GL_DYNAMIC_READ);
@@ -1297,6 +1310,40 @@ bool GLRenderer::ResizeTargets(bool betterpolygons, int scale, const TargetView&
     //glLineWidth(scale);
     //glLineWidth(1.5);
     return true;
+}
+
+// a resize between frames: the next frame's Blit (at line 192, or after the line-215 render from
+// the color buffer KeepColorBuffer keeps) and its line-0 capture readback read the new color
+// buffer before any render draws it. so it gets the last render, scaled (the frame the Blit would
+// have shown, at the old scale for one frame), or, with no last render of the same view
+// ([lastW] 0), no 3D: transparent, so the compositor shows the 2D beneath. MainFramebuffer is
+// bound with the new buffers attached
+void GLRenderer::FillNewColorBuffer(GLuint lastColorTex, int lastW, int lastH) noexcept
+{
+    GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    if (scissor)
+        glDisable(GL_SCISSOR_TEST);
+    // the copy and the clear go to the color buffer only, not the attr buffer
+    GLenum colorOnly = GL_COLOR_ATTACHMENT0;
+    glDrawBuffers(1, &colorOnly);
+
+    if (lastW > 0)
+    {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, DownscaleFramebuffer);
+        glFramebufferTexture(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, lastColorTex, 0);
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+        // nearest, so the alpha the compositor reads stays one of the render's
+        glBlitFramebuffer(0, 0, lastW, lastH, 0, 0, ScreenW, ScreenH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    else
+    {
+        const GLfloat transparent[4] = {0, 0, 0, 0};
+        glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearBufferfv(GL_COLOR, 0, transparent);
+    }
+
+    if (scissor)
+        glEnable(GL_SCISSOR_TEST);
 }
 
 // The view RenderFrame sizes for: the native 256 x 192 plus whatever the view or polygons extend; shrinks only after new geometry.
