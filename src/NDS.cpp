@@ -709,6 +709,12 @@ bool NDS::DoSavestate(Savestate* file)
         file->Var32(&evt.Param);
     }
     file->Var32(&SchedListMask);
+    if (!file->Saving && (SchedListMask >> Event_MAX))
+    {
+        // the scheduler walks every set bit, so a bad bit must not stay even in a refused load
+        SchedListMask &= (1u << Event_MAX) - 1;
+        file->Error = true;
+    }
     file->Var64(&ARM9Timestamp);
     file->Var64(&ARM9Target);
     file->Var64(&ARM7Timestamp);
@@ -761,16 +767,13 @@ bool NDS::DoSavestate(Savestate* file)
     if (!file->Saving)
     {
         // a scheduled event calls Funcs[FuncID]; the DSi part registers some of them during its load
-        if (SchedListMask >> Event_MAX)
-            file->Error = true;
         for (int i = 0; i < Event_MAX; i++)
         {
             const SchedEvent& evt = SchedList[i];
             if ((SchedListMask & (1<<i)) && (evt.FuncID >= MaxEventFunctions || !evt.Funcs[evt.FuncID]))
                 file->Error = true;
         }
-        if (!file->Error)
-            UpdateNextEventTimestamp();
+        UpdateNextEventTimestamp();
 
         GPU.SetPowerCnt(PowerControl9);
 
