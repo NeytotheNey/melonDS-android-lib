@@ -647,7 +647,7 @@ bool NDS::DoSavestate(Savestate* file)
     // From 14.1 a DS-mode state holds only the 4 MB in use; the 12 MB above the mask stay zero in DS mode
     u32 mainRAMSize = MainRAMMaxSize;
     if (ConsoleType == 0 && !file->Error && file->IsAtLeastVersion(14, 1))
-        mainRAMSize = MainRAMMask + 1;
+        mainRAMSize = 0x400000;
     file->VarArray(MainRAM, mainRAMSize);
     file->VarArray(SharedWRAM, SharedWRAMSize);
     file->VarArray(ARM7WRAM, ARM7WRAMSize);
