@@ -761,13 +761,16 @@ bool NDS::DoSavestate(Savestate* file)
     if (!file->Saving)
     {
         // a scheduled event calls Funcs[FuncID]; the DSi part registers some of them during its load
+        if (SchedListMask >> Event_MAX)
+            file->Error = true;
         for (int i = 0; i < Event_MAX; i++)
         {
             const SchedEvent& evt = SchedList[i];
             if ((SchedListMask & (1<<i)) && (evt.FuncID >= MaxEventFunctions || !evt.Funcs[evt.FuncID]))
                 file->Error = true;
         }
-        UpdateNextEventTimestamp();
+        if (!file->Error)
+            UpdateNextEventTimestamp();
 
         GPU.SetPowerCnt(PowerControl9);
 
