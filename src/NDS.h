@@ -345,8 +345,6 @@ public: // TODO: Encapsulate the rest of these members
     void SetARM9RegionTimings(u32 addrstart, u32 addrend, u32 region, int buswidth, int nonseq, int seq);
     void SetARM7RegionTimings(u32 addrstart, u32 addrend, u32 region, int buswidth, int nonseq, int seq);
 
-    void LoadBIOS();
-
     /// @return \c true if the loaded ARM9 BIOS image is a known dump
     /// of a native DS-compatible ARM9 BIOS.
     [[nodiscard]] bool IsLoadedARM9BIOSKnownNative() const noexcept { return ARM9BIOSNative; }
@@ -425,8 +423,6 @@ public: // TODO: Encapsulate the rest of these members
     void UnregisterEventFuncs(u32 id);
     void ScheduleEvent(u32 id, bool periodic, s32 delay, u32 funcid, u32 param);
     void CancelEvent(u32 id);
-
-    void debug(u32 p);
 
     void Halt();
 

@@ -804,11 +804,6 @@ void NDS::SetGBASave(const u8* savedata, u32 savelen)
 
 }
 
-void NDS::LoadBIOS()
-{
-    Reset();
-}
-
 void NDS::SetARM7BIOS(const std::array<u8, ARM7BIOSSize>& bios) noexcept
 {
     ARM7BIOS = bios;
@@ -1899,56 +1894,6 @@ void NDS::StartSqrt()
     CancelEvent(Event_Sqrt);
     SqrtCnt |= 0x8000;
     ScheduleEvent(Event_Sqrt, false, 13, 0, 0);
-}
-
-
-
-void NDS::debug(u32 param)
-{
-    Log(LogLevel::Debug, "ARM9 PC=%08X LR=%08X %08X\n", ARM9.R[15], ARM9.R[14], ARM9.R_IRQ[1]);
-    Log(LogLevel::Debug, "ARM7 PC=%08X LR=%08X %08X\n", ARM7.R[15], ARM7.R[14], ARM7.R_IRQ[1]);
-
-    Log(LogLevel::Debug, "ARM9 IME=%08X IE=%08X IF=%08X\n", IME[0], IE[0], IF[0]);
-    Log(LogLevel::Debug, "ARM7 IME=%08X IE=%08X IF=%08X IE2=%04X IF2=%04X\n", IME[1], IE[1], IF[1], IE2, IF2);
-
-    //for (int i = 0; i < 9; i++)
-    //    printf("VRAM %c: %02X\n", 'A'+i, GPU->VRAMCNT[i]);
-
-    /*Platform::FileHandle* shit = Platform::OpenFile("debug/pokeplat.bin", FileMode::Write);
-    Platform::FileWrite(ARM9.ITCM, 0x8000, 1, shit);
-    for (u32 i = 0x02000000; i < 0x02400000; i+=4)
-    {
-        u32 val = NDS::ARM7Read32(i);
-        Platform::FileWrite(&val, 4, 1, shit);
-    }
-    for (u32 i = 0x037F0000; i < 0x03810000; i+=4)
-    {
-        u32 val = NDS::ARM7Read32(i);
-        Platform::FileWrite(&val, 4, 1, shit);
-    }
-    for (u32 i = 0x06000000; i < 0x06040000; i+=4)
-    {
-        u32 val = NDS::ARM7Read32(i);
-        Platform::FileWrite(&val, 4, 1, shit);
-    }
-    Platform::CloseFile(shit);*/
-
-    FILE*
-    shit = fopen("debug/castle9.bin", "wb");
-    fwrite(ARM9.ITCM, 0x8000, 1, shit);
-    for (u32 i = 0x02000000; i < 0x04000000; i+=4)
-    {
-        u32 val = ARM9Read32(i);
-        fwrite(&val, 4, 1, shit);
-    }
-    fclose(shit);
-    shit = fopen("debug/castle7.bin", "wb");
-    for (u32 i = 0x02000000; i < 0x04000000; i+=4)
-    {
-        u32 val = ARM7Read32(i);
-        fwrite(&val, 4, 1, shit);
-    }
-    fclose(shit);
 }
 
 

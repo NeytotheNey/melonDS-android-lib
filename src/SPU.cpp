@@ -1054,21 +1054,9 @@ void SPU::BufferAudio()
     Platform::Mutex_Unlock(AudioLock);
 }
 
-void SPU::TrimOutput()
-{
-    Platform::Mutex_Lock(AudioLock);
-    const int halflimit = (OutputBufferSize / 2);
-
-    int readpos = OutputBufferWritePos - (halflimit*2);
-    if (readpos < 0) readpos += (OutputBufferSize*2);
-
-    OutputBufferReadPos = readpos;
-    Platform::Mutex_Unlock(AudioLock);
-}
-
 int SPU::TrimOutputIfAbove(int threshold, int keep)
 {
-    // Like TrimOutput(), but only if more than threshold frames are buffered; one lock hold, constant time, safe on the audio thread.
+    // one lock hold and constant time, so the audio thread can call it
     int dropped = 0;
     Platform::Mutex_Lock(AudioLock);
 
@@ -1091,14 +1079,6 @@ int SPU::TrimOutputIfAbove(int threshold, int keep)
 
     Platform::Mutex_Unlock(AudioLock);
     return dropped;
-}
-
-void SPU::DrainOutput()
-{
-    Platform::Mutex_Lock(AudioLock);
-    OutputBufferReadPos = 0;
-    OutputBufferWritePos = 0;
-    Platform::Mutex_Unlock(AudioLock);
 }
 
 void SPU::InitOutput()
@@ -1143,36 +1123,6 @@ int SPU::GetOutputSize() const
 
     Platform::Mutex_Unlock(AudioLock);
     return ret;
-}
-
-void SPU::Sync(bool wait)
-{
-    // this function is currently not used anywhere
-    // depending on the usage context the thread safety measures could be made
-    // a lot faster
-
-    // sync to audio output in case the core is running too fast
-    // * wait=true: wait until enough audio data has been played
-    // * wait=false: merely skip some audio data to avoid a FIFO overflow
-
-    const int halflimit = (OutputBufferSize / 2);
-
-    if (wait)
-    {
-        // TODO: less CPU-intensive wait?
-        while (GetOutputSize() > halflimit);
-    }
-    else if (GetOutputSize() > halflimit)
-    {
-        Platform::Mutex_Lock(AudioLock);
-
-        int readpos = OutputBufferWritePos - (halflimit*2);
-        if (readpos < 0) readpos += (OutputBufferSize*2);
-
-        OutputBufferReadPos = readpos;
-
-        Platform::Mutex_Unlock(AudioLock);
-    }
 }
 
 int SPU::ReadOutput(s16* data, int samples)
