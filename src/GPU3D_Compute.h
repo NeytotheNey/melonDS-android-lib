@@ -304,6 +304,19 @@ private:
         }
     };
 
+    // What SetupPolygons leaves for the rest of a render: the polygons, spans and variants it set up and their tile bounds.
+    struct PolygonSetup
+    {
+        int NumPolygons = 0;
+        int NumYSpans = 0;
+        int NumSetupIndices = 0;
+        u32 NumVariants = 0;
+        u32 TotalTileBound = 0;
+        Variant Variants[MaxVariants];
+        // Upper bound of tiles each variant's polygons could bin to, from bounding boxes; sizes the work groups.
+        u32 VariantTileBound[MaxVariants];
+    };
+
     struct MetaUniform
     {
         u32 NumPolygons;
@@ -591,6 +604,7 @@ private:
     void ReadSwitchesAndResize(GPU& gpu, bool& keep);
     [[nodiscard]] bool DecideRender(GPU& gpu, bool keep, bool captured, u8& clrBitmapDirty);
     void UploadClearBitmap(GPU& gpu, u8 clrBitmapDirty);
+    void SetupPolygons(GPU& gpu, PolygonSetup& setup);
     // The passes from the clears to DepthBlend plus the final pass; DrawCompute returns whether W-buffered.
     bool DrawCompute(GPU& gpu, int numPolygons, u32 numVariants, int numSetupIndices, int numYSpans,
         const Variant* variants, const u32* variantTileBound, u32 totalTileBound);

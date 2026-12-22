@@ -1452,118 +1452,21 @@ void ComputeRenderer::UploadClearBitmap(GPU& gpu, u8 clrBitmapDirty)
     SLOW_LAP(ClearBitmap);
 }
 
-void ComputeRenderer::RenderFrame(GPU& gpu)
+// The variants and the y-span setup of the polygons that fit, with their tile bounds, for the GPU's passes and SporkGL's hulls.
+void ComputeRenderer::SetupPolygons(GPU& gpu, PolygonSetup& setup)
 {
-#ifdef MELONADE_DEBUG_TOOLS
-    RenderFrameStartNs = SteadyNowNs();
-    Slow = {};
-    SlowLast = RenderFrameStartNs;
-    SlowFirsts = 0;
-    // the SPORK line's pace wait, for a render SporkGL draws
-    s64 paceWaitNs = 0;
-    // a render that returns early draws nothing, so GetLine's capture wait isn't SporkGL's
-    SporkLastDrawn = false;
-    if (gpu.ComputeTimers || gpu.ComputePeaks || gpu.ComputeSync || Stats)
-        UpdateStats(gpu);
-    Hash3DFullOn = gpu.Hash3DFullLogging;
-#endif
-    CaptureSpinUs = ResolveCaptureSpinUs(gpu.CaptureSpinUs);
-    // the COMPWHY log tells a swap with the same scene from one with a new scene
-    gpu.GPU3D.SceneHashLogging = gpu.ComputeWhy;
-
-    // GPU::ComputePace: leaves a fence for each earlier render the GPU hasn't finished
-    if (gpu.ComputePace != 0 || PaceFences.Count != 0)
-        UpdatePace(gpu);
-    // An earlier unfinished render means the GPU is behind; counted once per frame, not for redraws.
-    if (gpu.VCount == 215 && !PaceRedraw)
-        gpu.Adaptive3DCount.Late += PaceFences.Count >= 1;
-    SLOW_LAP(Pace);
-    // whether line 0 of this frame read the 3D back, for CanSkipForPace
-    bool captured = CapturedSinceRender;
-    if (gpu.VCount == 215)
-        CapturedSinceRender = false;
-
-    bool keep = KeepRequested;
-    KeepRequested = false;
-    // an earlier readback is of the frame this replaces (a skipped one too, to keep it simple)
-    DropEarlyCapture();
-
-    ReadSwitchesAndResize(gpu, keep);
-#ifdef MELONADE_DEBUG_TOOLS
-    // after the compile above, which builds DepthBlend with the counters too while they're on
-    if (gpu.ComputeDepthStats || DepthStatsOn || DepthCounter)
-        UpdateDepthStats(gpu);
-#endif
-    // Runs after setup and compile, before anything else this frame, which is the game's first frame.
-    if (WarmPending)
-    {
-        WarmPending = false;
-        if (WarmEnabled)
-            Warm();
-    }
-    SLOW_LAP(Warm);
-
-    // A missing program (COMPFAIL) draws nothing, and both images are cleared once since neither has this config's frame.
-    if (MissingPrograms != 0)
-    {
-        if (!MissingLogged)
-        {
-            MissingLogged = true;
-            ClearImages();
-            Platform::Log(Platform::LogLevel::Error, "COMPFAIL %d of Compute's programs didn't build, the 3D isn't drawn\n", MissingPrograms);
-        }
-        // The blank image has nothing stale to redraw, and the first render after the programs return must draw.
-        PaceStale = false;
-        ForceRender = true;
-        return;
-    }
-
-    WideFrame = TargetWidth != WideMelon::NativeWidth || gpu.GPU3D.RenderViewWidth != WideMelon::NativeWidth;
-    WideXAdjust = (TargetWidth - gpu.GPU3D.RenderViewWidth) << 3;
-    WideFrameY = TargetMargin != 0 || gpu.GPU3D.RenderViewMargin != 0;
-    WideYAdjust = (TargetMargin - gpu.GPU3D.RenderViewMargin) << 4;
-
-    assert(!NeedsShaderCompile());
-    u8 clrBitmapDirty = 0;
-#ifdef MELONADE_DEBUG_TOOLS
-    const s64 waitedBefore = PaceLog.WaitNs;
-#endif
-    if (!DecideRender(gpu, keep, captured, clrBitmapDirty))
-        return;
-#ifdef MELONADE_DEBUG_TOOLS
-    // the pace wait in DecideRender, the only change to WaitNs since UpdatePace
-    paceWaitNs = PaceLog.WaitNs - waitedBefore;
-#endif
-
-    // the final pass writes every texel of the image, so the spare one needs nothing else
-    if (keep)
-        KeepFramebuffer();
-
-    UploadClearBitmap(gpu, clrBitmapDirty);
-
-    int numYSpans = 0;
-    int numSetupIndices = 0;
+    int& numYSpans = setup.NumYSpans;
+    int& numSetupIndices = setup.NumSetupIndices;
     // Only polygons that fit the span buffers are kept; WideMelon's wide list can exceed MaxPolygons.
-    int numPolygons = std::min((int)gpu.GPU3D.RenderNumPolygons, MaxPolygons);
+    int& numPolygons = setup.NumPolygons;
+    numPolygons = std::min((int)gpu.GPU3D.RenderNumPolygons, MaxPolygons);
     const int maxSetupIndices = (int)YSpanIndices.size();
 
-    /*
-        Some games really like to spam small textures, often
-        to store the data like PPU tiles. E.g. Shantae
-        or some Mega Man game. Fortunately they are usually kind
-        enough to not vary the texture size all too often (usually
-        they just use 8x8 or 16x for everything).
-
-        This is the reason we have this whole mess where textures of
-        the same size are put into array textures. This allows
-        to increase the batch size.
-        Less variance between each Variant hah!
-    */
-    u32 numVariants = 0, prevVariant, prevTexLayer;
-    Variant variants[MaxVariants];
-    // Upper bound of tiles each variant's polygons could bin to, from bounding boxes; sizes the work groups.
-    u32 variantTileBound[MaxVariants];
-    u32 totalTileBound = 0;
+    u32& numVariants = setup.NumVariants;
+    u32 prevVariant, prevTexLayer;
+    Variant* variants = setup.Variants;
+    u32* variantTileBound = setup.VariantTileBound;
+    u32& totalTileBound = setup.TotalTileBound;
 
     bool enableTextureMaps = gpu.GPU3D.RenderDispCnt & (1<<0);
     // the positions SporkGL's hulls are made from, after the loop, while it could draw this render
@@ -1582,6 +1485,18 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         RenderPolygons[i].FirstXSpan = numSetupIndices;
         RenderPolygons[i].Attr = polygon->Attr;
 
+        /*
+            Some games really like to spam small textures, often
+            to store the data like PPU tiles. E.g. Shantae
+            or some Mega Man game. Fortunately they are usually kind
+            enough to not vary the texture size all too often (usually
+            they just use 8x8 or 16x for everything).
+
+            This is the reason we have this whole mess where textures of
+            the same size are put into array textures. This allows
+            to increase the batch size.
+            Less variance between each Variant hah!
+        */
         bool foundVariant = false;
         if (i > 0)
         {
@@ -1633,23 +1548,25 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
                     {
                         foundVariant = true;
                         prevVariant = j;
-                        goto foundVariant;
+                        break;
                     }
                 }
 
-                if (numVariants == MaxVariants)
+                if (!foundVariant)
                 {
-                    // out of variants, drop this polygon and the rest of the frame
-                    numPolygons = i;
-                    break;
+                    if (numVariants == MaxVariants)
+                    {
+                        // out of variants, drop this polygon and the rest of the frame
+                        numPolygons = i;
+                        break;
+                    }
+                    prevVariant = numVariants;
+                    variantTileBound[numVariants] = 0;
+                    variants[numVariants] = variant;
+                    variants[numVariants].Width = TextureWidth(polygon->TexParam);
+                    variants[numVariants].Height = TextureHeight(polygon->TexParam);
+                    numVariants++;
                 }
-                prevVariant = numVariants;
-                variantTileBound[numVariants] = 0;
-                variants[numVariants] = variant;
-                variants[numVariants].Width = TextureWidth(polygon->TexParam);
-                variants[numVariants].Height = TextureHeight(polygon->TexParam);
-                numVariants++;
-            foundVariant:;
 
                 if (textureLastVariant)
                     *textureLastVariant = prevVariant;
@@ -1821,6 +1738,107 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
 
         //printf("polygon min max %d %d | %d %d\n", RenderPolygons[i].XMin, RenderPolygons[i].XMinY, RenderPolygons[i].XMax, RenderPolygons[i].XMaxY);
     }
+}
+
+void ComputeRenderer::RenderFrame(GPU& gpu)
+{
+#ifdef MELONADE_DEBUG_TOOLS
+    RenderFrameStartNs = SteadyNowNs();
+    Slow = {};
+    SlowLast = RenderFrameStartNs;
+    SlowFirsts = 0;
+    // the SPORK line's pace wait, for a render SporkGL draws
+    s64 paceWaitNs = 0;
+    // a render that returns early draws nothing, so GetLine's capture wait isn't SporkGL's
+    SporkLastDrawn = false;
+    if (gpu.ComputeTimers || gpu.ComputePeaks || gpu.ComputeSync || Stats)
+        UpdateStats(gpu);
+    Hash3DFullOn = gpu.Hash3DFullLogging;
+#endif
+    CaptureSpinUs = ResolveCaptureSpinUs(gpu.CaptureSpinUs);
+    // the COMPWHY log tells a swap with the same scene from one with a new scene
+    gpu.GPU3D.SceneHashLogging = gpu.ComputeWhy;
+
+    // GPU::ComputePace: leaves a fence for each earlier render the GPU hasn't finished
+    if (gpu.ComputePace != 0 || PaceFences.Count != 0)
+        UpdatePace(gpu);
+    // An earlier unfinished render means the GPU is behind; counted once per frame, not for redraws.
+    if (gpu.VCount == 215 && !PaceRedraw)
+        gpu.Adaptive3DCount.Late += PaceFences.Count >= 1;
+    SLOW_LAP(Pace);
+    // whether line 0 of this frame read the 3D back, for CanSkipForPace
+    bool captured = CapturedSinceRender;
+    if (gpu.VCount == 215)
+        CapturedSinceRender = false;
+
+    bool keep = KeepRequested;
+    KeepRequested = false;
+    // an earlier readback is of the frame this replaces (a skipped one too, to keep it simple)
+    DropEarlyCapture();
+
+    ReadSwitchesAndResize(gpu, keep);
+#ifdef MELONADE_DEBUG_TOOLS
+    // after the compile above, which builds DepthBlend with the counters too while they're on
+    if (gpu.ComputeDepthStats || DepthStatsOn || DepthCounter)
+        UpdateDepthStats(gpu);
+#endif
+    // Runs after setup and compile, before anything else this frame, which is the game's first frame.
+    if (WarmPending)
+    {
+        WarmPending = false;
+        if (WarmEnabled)
+            Warm();
+    }
+    SLOW_LAP(Warm);
+
+    // A missing program (COMPFAIL) draws nothing, and both images are cleared once since neither has this config's frame.
+    if (MissingPrograms != 0)
+    {
+        if (!MissingLogged)
+        {
+            MissingLogged = true;
+            ClearImages();
+            Platform::Log(Platform::LogLevel::Error, "COMPFAIL %d of Compute's programs didn't build, the 3D isn't drawn\n", MissingPrograms);
+        }
+        // The blank image has nothing stale to redraw, and the first render after the programs return must draw.
+        PaceStale = false;
+        ForceRender = true;
+        return;
+    }
+
+    WideFrame = TargetWidth != WideMelon::NativeWidth || gpu.GPU3D.RenderViewWidth != WideMelon::NativeWidth;
+    WideXAdjust = (TargetWidth - gpu.GPU3D.RenderViewWidth) << 3;
+    WideFrameY = TargetMargin != 0 || gpu.GPU3D.RenderViewMargin != 0;
+    WideYAdjust = (TargetMargin - gpu.GPU3D.RenderViewMargin) << 4;
+
+    assert(!NeedsShaderCompile());
+    u8 clrBitmapDirty = 0;
+#ifdef MELONADE_DEBUG_TOOLS
+    const s64 waitedBefore = PaceLog.WaitNs;
+#endif
+    if (!DecideRender(gpu, keep, captured, clrBitmapDirty))
+        return;
+#ifdef MELONADE_DEBUG_TOOLS
+    // the pace wait in DecideRender, the only change to WaitNs since UpdatePace
+    paceWaitNs = PaceLog.WaitNs - waitedBefore;
+#endif
+
+    // the final pass writes every texel of the image, so the spare one needs nothing else
+    if (keep)
+        KeepFramebuffer();
+
+    UploadClearBitmap(gpu, clrBitmapDirty);
+
+    PolygonSetup setup;
+    SetupPolygons(gpu, setup);
+    const int numPolygons = setup.NumPolygons;
+    const int numYSpans = setup.NumYSpans;
+    const int numSetupIndices = setup.NumSetupIndices;
+    const int maxSetupIndices = (int)YSpanIndices.size();
+    const u32 numVariants = setup.NumVariants;
+    const Variant* variants = setup.Variants;
+    const u32* variantTileBound = setup.VariantTileBound;
+    const u32 totalTileBound = setup.TotalTileBound;
 
 #ifdef MELONADE_DEBUG_TOOLS
     // before this render is counted, so each line has whole renders
