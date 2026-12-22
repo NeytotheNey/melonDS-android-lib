@@ -774,7 +774,7 @@ void GLRenderer::ResolveDepth(const GPU3D& gpu3d) noexcept
         DepthResolveComplete = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
         if (!DepthResolveComplete)
         {
-            // given up on, so RenderFrame doesn't draw every skipped frame again for depth it never gets
+            // given up on, so DecideDraw doesn't draw every skipped frame again for depth it never gets
             DepthResolveFailed = true;
             Platform::Log(Platform::LogLevel::Error, "the depth resolve target is incomplete (%dx%d), so the frontend gets no depth\n", ScreenW, ScreenH);
         }

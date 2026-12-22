@@ -511,7 +511,7 @@ private:
     // The frontend's sun shadows and the last drawn state, so a change redraws an otherwise identical frame.
     SunShadows Sun {};
     SunShadows SunDrawn {};
-    // The frontend's hidden textures; RenderFrame leaves their polygons out of PolygonList entirely.
+    // The frontend's hidden textures; CollectPolygons leaves their polygons out of PolygonList entirely.
     std::array<u32, MaxHiddenTextures> HiddenTextures {};
     u32 NumHiddenTextures = 0;
     bool HiddenTexturesChanged = false;
@@ -525,7 +525,7 @@ private:
     u32 NumUiTextures = 0;
     bool UiTexturesChanged = false;
     static constexpr u32 VtxAttr_Ui = 1u << 10;
-    // Focus textures: RenderFrame keeps the scene's biggest such polygon in SceneFocus.
+    // Focus textures: CollectPolygons keeps the scene's biggest such polygon in SceneFocus.
     std::array<u32, MaxFocusTextures> FocusTextures {};
     u32 NumFocusTextures = 0;
     bool FocusTexturesChanged = false;
