@@ -547,6 +547,50 @@ bool GLCompositor::TakeOutputLayout(int buf, OutputLayout& layout) noexcept
     return true;
 }
 
+void GLCompositor::PickComp1x(const GPU& gpu, int backbuf, bool hasFramebuffers, bool wingHold, bool hiresDisplay,
+                              bool ctrlCopied, int filterPasses, bool capped, int shadowLines, int drawHalves,
+                              const SmallHalfDraw& smallDraw, int& halvesAt1x, int& checkHalves) noexcept
+{
+    if (gpu.Comp1x != 0)
+    {
+        bool check = gpu.Comp1x == 3;
+        int off = Comp1xOn;
+        if (!check && !gpu.Comp1xFrontend)
+            off = Comp1xOffFront;
+        else if (Scale < 2)
+            off = Comp1xOffScale;
+        else if (gpu.Comp1x == 1 && ViewWidth == 256 && filterPasses == 0)
+            off = Comp1xOffView;
+        else if (!hasFramebuffers)
+            off = Comp1xOffLines;
+        else if (filterPasses > 0 && (Scale % smallDraw.DrawScale != 0 || Scale <= smallDraw.DrawScale
+                                      || (gpu.Filter2D == 3 && ViewWidth == 256) || (capped && Scale3D % Scale != 0)))
+            off = Comp1xOffFilter;
+        else if (shadowLines > 0)
+            off = Comp1xOffShadow;
+        else if (Margin > 0)
+            off = Comp1xOffMargin;
+        OneX.LogOff[off]++;
+
+        if (off == Comp1xOn)
+        {
+            int plain = PlainHalves(gpu, backbuf, wingHold, hiresDisplay, ctrlCopied) & drawHalves;
+            if (check)
+                checkHalves = plain;
+            else
+                halvesAt1x = plain;
+            if (plain)
+            {
+                OneX.LogHalves[plain - 1]++;
+                if (filterPasses > 0)
+                    OneX.LogFiltered++;
+            }
+        }
+    }
+    if (gpu.Comp1x != 3)
+        FreeComp1xCheck();
+}
+
 void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 {
     int backbuf = gpu.FrontBuffer ^ 1;
@@ -611,44 +655,8 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
                      capped ? capProgram.RowOffsetLoc : filterComp.RowOffsetLoc};
     else
         smallDraw = {1, capped ? capProgram.ScaleLoc : ViewWidth != 256 ? CompWideScaleLoc : CompScaleLoc, -1};
-    if (gpu.Comp1x != 0)
-    {
-        bool check = gpu.Comp1x == 3;
-        int off = Comp1xOn;
-        if (!check && !gpu.Comp1xFrontend)
-            off = Comp1xOffFront;
-        else if (Scale < 2)
-            off = Comp1xOffScale;
-        else if (gpu.Comp1x == 1 && ViewWidth == 256 && filterPasses == 0)
-            off = Comp1xOffView;
-        else if (!hasFramebuffers)
-            off = Comp1xOffLines;
-        else if (filterPasses > 0 && (Scale % smallDraw.DrawScale != 0 || Scale <= smallDraw.DrawScale
-                                      || (gpu.Filter2D == 3 && ViewWidth == 256) || (capped && Scale3D % Scale != 0)))
-            off = Comp1xOffFilter;
-        else if (shadowLines > 0)
-            off = Comp1xOffShadow;
-        else if (Margin > 0)
-            off = Comp1xOffMargin;
-        OneX.LogOff[off]++;
-
-        if (off == Comp1xOn)
-        {
-            int plain = PlainHalves(gpu, backbuf, wingHold, hiresDisplay, ctrlCopied) & drawHalves;
-            if (check)
-                checkHalves = plain;
-            else
-                halvesAt1x = plain;
-            if (plain)
-            {
-                OneX.LogHalves[plain - 1]++;
-                if (filterPasses > 0)
-                    OneX.LogFiltered++;
-            }
-        }
-    }
-    if (gpu.Comp1x != 3)
-        FreeComp1xCheck();
+    PickComp1x(gpu, backbuf, hasFramebuffers, wingHold, hiresDisplay, ctrlCopied, filterPasses, capped, shadowLines,
+               drawHalves, smallDraw, halvesAt1x, checkHalves);
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, CompScreenOutputFB[backbuf]);

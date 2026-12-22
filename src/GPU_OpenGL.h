@@ -112,7 +112,7 @@ private:
     // GPU::CompClear: right before the main draw, drops the output's old contents (see RenderFrame)
     void ClearOutput(int mode) noexcept;
 
-    // GPU::Comp1x (experiment K2c, see RenderFrame). why a frame has no half at 1x, for the COMP1X log
+    // GPU::Comp1x (experiment K2c, see RenderFrame and PickComp1x). why a frame has no half at 1x, for the COMP1X log
     enum Comp1xOff
     {
         Comp1xOn,           // it could have: the halves that were plain are
@@ -574,6 +574,12 @@ private:
     std::array<GLuint, 2> CompScreenOutputFB {};
 
     void PrepareOutput(int buf) noexcept;
+
+    // RenderFrame's parts, in its order
+    // GPU::Comp1x: the plain halves drawn at 1x, or checked against the full draw with Comp1x 3; counts why for the log
+    void PickComp1x(const GPU& gpu, int backbuf, bool hasFramebuffers, bool wingHold, bool hiresDisplay,
+                    bool ctrlCopied, int filterPasses, bool capped, int shadowLines, int drawHalves,
+                    const SmallHalfDraw& smallDraw, int& halvesAt1x, int& checkHalves) noexcept;
 };
 
 }
