@@ -213,6 +213,7 @@ private:
                            bool& textureChanged, bool& texPalChanged);
     bool DecideDraw(GPU& gpu, bool keep, bool captured, const NonStupidBitField<512*1024 / 512>& textureDirty,
                     const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged);
+    void FillShaderConfig(GPU& gpu);
     void UploadTextureMemory(const GPU& gpu, const NonStupidBitField<512*1024 / 512>& textureDirty,
                              const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged);
 

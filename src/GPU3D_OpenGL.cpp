@@ -1988,6 +1988,122 @@ bool GLRenderer::DecideDraw(GPU& gpu, bool keep, bool captured, const NonStupidB
     return true;
 }
 
+// The frame's switches and wide view offsets, then ShaderConfig, filled and uploaded to ShaderConfigUBO (left bound to GL_UNIFORM_BUFFER).
+void GLRenderer::FillShaderConfig(GPU& gpu)
+{
+    ShaderConfig.uScreenSize[0] = ScreenW;
+    ShaderConfig.uScreenSize[1] = ScreenH;
+    ShaderConfig.uDispCnt = gpu.GPU3D.RenderDispCnt;
+
+    WideFrame = TargetWidth != WideMelon::NativeWidth || gpu.GPU3D.RenderViewWidth != WideMelon::NativeWidth;
+    // the target's columns left of native column 0 less the polygons' (and rows above DS line 0), in hi-res pixels
+    WideXAdjust = (TargetLeft() - ((gpu.GPU3D.RenderViewWidth - WideMelon::NativeWidth) / 2 + gpu.GPU3D.RenderViewShiftX)) * 16;
+    WideFrameY = TargetMargin != 0 || gpu.GPU3D.RenderViewMargin != 0;
+    FrameMargin = gpu.GPU3D.RenderViewMargin;
+    FrameTop = FrameMargin + gpu.GPU3D.RenderViewShiftY;
+    WideYAdjust = (TargetTop() - FrameTop) * 16;
+    // GLSeams: the most fraction bits, up to 4, that keep the largest position within the vertex's 16 bits.
+    PosSub = (gpu.GLSeams & 1) != 0;
+    PosGrow = (gpu.GLSeams & 2) != 0;
+    PosFrac = 0;
+    if (gpu.GLSeams & 3)
+    {
+        s64 maxHires = (WideFrame || WideFrameY)
+            ? 0x3FFF + std::max({WideXAdjust, WideYAdjust, 0}) : 0x1FFF;
+        while (PosFrac < 4 && ((maxHires * ScaleFactor) << (PosFrac + 1)) >> 4 <= 0xFFFF)
+            PosFrac++;
+    }
+    ShaderConfig.uPosScale = 1.0f / (1 << PosFrac);
+    ShadowMaskLineClear = gpu.ShadowMaskLineClear;
+    ShadowMaskDepthTest = gpu.ShadowMaskDepthTest;
+    EqualDepthMargin = gpu.EqualDepthMargin;
+    GLTransSkip = gpu.GLTransSkip;
+    EdgeSkip = gpu.GLEdgeSkip != 0;
+    // GLEdgeMark: only for edge-marking frames and once a polygon is drawn opaque.
+    EdgeMark = (gpu.GPU3D.RenderDispCnt & (1<<5)) ? std::clamp(gpu.GLEdgeMark, 0, 2) : 0;
+    // GPU::GLEdgeFast: bit 1 only matters to mode 1's outlines
+    EdgeFast = gpu.GLEdgeFast & 3;
+    EdgeSet = (EdgeMark == 1 && (EdgeFast & 2) && !EdgeLinesFailed) ? EdgeLineShader : EdgeShader;
+#ifdef MELONADE_DEBUG_TOOLS
+    FailEdgeLines = (gpu.GLEdgeFast & 4) != 0;
+#endif
+    OpaqueBox[0] = OpaqueBox[1] = INT32_MAX;
+    OpaqueBox[2] = OpaqueBox[3] = INT32_MIN;
+    ClearFast = gpu.GLClearFast;
+    // GLTransSkip bit 2: without the extension or a build, the frame draws as without the bit.
+    FetchClear0 = (GLTransSkip & 4) && (gpu.GPU3D.RenderClearAttr1 & 0x001F0000) == 0 && PrepareFetchShaders();
+    // GLNoDiscard: Z-buffer frames only, and not while SCENEFRAGS counting builds are in.
+    NoDiscard = gpu.GLNoDiscard && gpu.GPU3D.RenderNumPolygons && !gpu.GPU3D.RenderPolygonRAM[0]->WBuffer;
+#ifdef MELONADE_DEBUG_TOOLS
+    if (FragCounter) NoDiscard = false;
+#endif
+    if (NoDiscard) NoDiscard = PrepareNoDiscardShader();
+
+    // debug: log the last frame's masks and shadows, its queries should be done by now
+    if (NumShadowLogEntries) FlushShadowLog();
+    ShadowLogActive = gpu.ShadowLogFrames > 0;
+    if (ShadowLogActive) gpu.ShadowLogFrames--;
+    ShadowLogFrame++;
+
+    for (int i = 0; i < 32; i++)
+    {
+        u16 c = gpu.GPU3D.RenderToonTable[i];
+        u32 r = c & 0x1F;
+        u32 g = (c >> 5) & 0x1F;
+        u32 b = (c >> 10) & 0x1F;
+
+        ShaderConfig.uToonColors[i][0] = (float)r / 31.0;
+        ShaderConfig.uToonColors[i][1] = (float)g / 31.0;
+        ShaderConfig.uToonColors[i][2] = (float)b / 31.0;
+    }
+
+    for (int i = 0; i < 8; i++)
+    {
+        u16 c = gpu.GPU3D.RenderEdgeTable[i];
+        u32 r = c & 0x1F;
+        u32 g = (c >> 5) & 0x1F;
+        u32 b = (c >> 10) & 0x1F;
+
+        ShaderConfig.uEdgeColors[i][0] = (float)r / 31.0;
+        ShaderConfig.uEdgeColors[i][1] = (float)g / 31.0;
+        ShaderConfig.uEdgeColors[i][2] = (float)b / 31.0;
+    }
+
+    {
+        u32 c = gpu.GPU3D.RenderFogColor;
+        u32 r = c & 0x1F;
+        u32 g = (c >> 5) & 0x1F;
+        u32 b = (c >> 10) & 0x1F;
+        u32 a = (c >> 16) & 0x1F;
+
+        ShaderConfig.uFogColor[0] = (float)r / 31.0;
+        ShaderConfig.uFogColor[1] = (float)g / 31.0;
+        ShaderConfig.uFogColor[2] = (float)b / 31.0;
+        ShaderConfig.uFogColor[3] = (float)a / 31.0;
+    }
+
+    for (int i = 0; i < 34; i++)
+    {
+        u8 d = gpu.GPU3D.RenderFogDensityTable[i];
+        ShaderConfig.uFogDensity[i][0] = (float)d / 127.0;
+    }
+
+    ShaderConfig.uFogOffset = gpu.GPU3D.RenderFogOffset;
+    ShaderConfig.uFogShift = gpu.GPU3D.RenderFogShift;
+
+    glBindBuffer(GL_UNIFORM_BUFFER, ShaderConfigUBO);
+    GLbitfield mapFlags = GL_MAP_WRITE_BIT | (gpu.GLBufOrphan ? GL_MAP_INVALIDATE_BUFFER_BIT : 0);
+    void* unibuf = glMapBufferRange(GL_UNIFORM_BUFFER, 0, sizeof(ShaderConfig), mapFlags);
+    bool ok = false;
+    if (unibuf)
+    {
+        memcpy(unibuf, &ShaderConfig, sizeof(ShaderConfig));
+        ok = glUnmapBuffer(GL_UNIFORM_BUFFER) != GL_FALSE;
+    }
+    if (!ok)
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(ShaderConfig), &ShaderConfig);
+}
+
 // the dirty rows of TexMem, TexPalMem and TexPalLinear, from the flat VRAM copies; units 0 and 1 hold TexMem and TexPalMem
 void GLRenderer::UploadTextureMemory(const GPU& gpu, const NonStupidBitField<512*1024 / 512>& textureDirty,
                                      const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged)
@@ -2127,117 +2243,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, MainFramebuffer);
 
-    ShaderConfig.uScreenSize[0] = ScreenW;
-    ShaderConfig.uScreenSize[1] = ScreenH;
-    ShaderConfig.uDispCnt = gpu.GPU3D.RenderDispCnt;
-
-    WideFrame = TargetWidth != WideMelon::NativeWidth || gpu.GPU3D.RenderViewWidth != WideMelon::NativeWidth;
-    // the target's columns left of native column 0 less the polygons' (and rows above DS line 0), in hi-res pixels
-    WideXAdjust = (TargetLeft() - ((gpu.GPU3D.RenderViewWidth - WideMelon::NativeWidth) / 2 + gpu.GPU3D.RenderViewShiftX)) * 16;
-    WideFrameY = TargetMargin != 0 || gpu.GPU3D.RenderViewMargin != 0;
-    FrameMargin = gpu.GPU3D.RenderViewMargin;
-    FrameTop = FrameMargin + gpu.GPU3D.RenderViewShiftY;
-    WideYAdjust = (TargetTop() - FrameTop) * 16;
-    // GLSeams: the most fraction bits, up to 4, that keep the largest position within the vertex's 16 bits.
-    PosSub = (gpu.GLSeams & 1) != 0;
-    PosGrow = (gpu.GLSeams & 2) != 0;
-    PosFrac = 0;
-    if (gpu.GLSeams & 3)
-    {
-        s64 maxHires = (WideFrame || WideFrameY)
-            ? 0x3FFF + std::max({WideXAdjust, WideYAdjust, 0}) : 0x1FFF;
-        while (PosFrac < 4 && ((maxHires * ScaleFactor) << (PosFrac + 1)) >> 4 <= 0xFFFF)
-            PosFrac++;
-    }
-    ShaderConfig.uPosScale = 1.0f / (1 << PosFrac);
-    ShadowMaskLineClear = gpu.ShadowMaskLineClear;
-    ShadowMaskDepthTest = gpu.ShadowMaskDepthTest;
-    EqualDepthMargin = gpu.EqualDepthMargin;
-    GLTransSkip = gpu.GLTransSkip;
-    EdgeSkip = gpu.GLEdgeSkip != 0;
-    // GLEdgeMark: only for edge-marking frames and once a polygon is drawn opaque.
-    EdgeMark = (gpu.GPU3D.RenderDispCnt & (1<<5)) ? std::clamp(gpu.GLEdgeMark, 0, 2) : 0;
-    // GPU::GLEdgeFast: bit 1 only matters to mode 1's outlines
-    EdgeFast = gpu.GLEdgeFast & 3;
-    EdgeSet = (EdgeMark == 1 && (EdgeFast & 2) && !EdgeLinesFailed) ? EdgeLineShader : EdgeShader;
-#ifdef MELONADE_DEBUG_TOOLS
-    FailEdgeLines = (gpu.GLEdgeFast & 4) != 0;
-#endif
-    OpaqueBox[0] = OpaqueBox[1] = INT32_MAX;
-    OpaqueBox[2] = OpaqueBox[3] = INT32_MIN;
-    ClearFast = gpu.GLClearFast;
-    // GLTransSkip bit 2: without the extension or a build, the frame draws as without the bit.
-    FetchClear0 = (GLTransSkip & 4) && (gpu.GPU3D.RenderClearAttr1 & 0x001F0000) == 0 && PrepareFetchShaders();
-    // GLNoDiscard: Z-buffer frames only, and not while SCENEFRAGS counting builds are in.
-    NoDiscard = gpu.GLNoDiscard && gpu.GPU3D.RenderNumPolygons && !gpu.GPU3D.RenderPolygonRAM[0]->WBuffer;
-#ifdef MELONADE_DEBUG_TOOLS
-    if (FragCounter) NoDiscard = false;
-#endif
-    if (NoDiscard) NoDiscard = PrepareNoDiscardShader();
-
-    // debug: log the last frame's masks and shadows, its queries should be done by now
-    if (NumShadowLogEntries) FlushShadowLog();
-    ShadowLogActive = gpu.ShadowLogFrames > 0;
-    if (ShadowLogActive) gpu.ShadowLogFrames--;
-    ShadowLogFrame++;
-
-    for (int i = 0; i < 32; i++)
-    {
-        u16 c = gpu.GPU3D.RenderToonTable[i];
-        u32 r = c & 0x1F;
-        u32 g = (c >> 5) & 0x1F;
-        u32 b = (c >> 10) & 0x1F;
-
-        ShaderConfig.uToonColors[i][0] = (float)r / 31.0;
-        ShaderConfig.uToonColors[i][1] = (float)g / 31.0;
-        ShaderConfig.uToonColors[i][2] = (float)b / 31.0;
-    }
-
-    for (int i = 0; i < 8; i++)
-    {
-        u16 c = gpu.GPU3D.RenderEdgeTable[i];
-        u32 r = c & 0x1F;
-        u32 g = (c >> 5) & 0x1F;
-        u32 b = (c >> 10) & 0x1F;
-
-        ShaderConfig.uEdgeColors[i][0] = (float)r / 31.0;
-        ShaderConfig.uEdgeColors[i][1] = (float)g / 31.0;
-        ShaderConfig.uEdgeColors[i][2] = (float)b / 31.0;
-    }
-
-    {
-        u32 c = gpu.GPU3D.RenderFogColor;
-        u32 r = c & 0x1F;
-        u32 g = (c >> 5) & 0x1F;
-        u32 b = (c >> 10) & 0x1F;
-        u32 a = (c >> 16) & 0x1F;
-
-        ShaderConfig.uFogColor[0] = (float)r / 31.0;
-        ShaderConfig.uFogColor[1] = (float)g / 31.0;
-        ShaderConfig.uFogColor[2] = (float)b / 31.0;
-        ShaderConfig.uFogColor[3] = (float)a / 31.0;
-    }
-
-    for (int i = 0; i < 34; i++)
-    {
-        u8 d = gpu.GPU3D.RenderFogDensityTable[i];
-        ShaderConfig.uFogDensity[i][0] = (float)d / 127.0;
-    }
-
-    ShaderConfig.uFogOffset = gpu.GPU3D.RenderFogOffset;
-    ShaderConfig.uFogShift = gpu.GPU3D.RenderFogShift;
-
-    glBindBuffer(GL_UNIFORM_BUFFER, ShaderConfigUBO);
-    GLbitfield mapFlags = GL_MAP_WRITE_BIT | (gpu.GLBufOrphan ? GL_MAP_INVALIDATE_BUFFER_BIT : 0);
-    void* unibuf = glMapBufferRange(GL_UNIFORM_BUFFER, 0, sizeof(ShaderConfig), mapFlags);
-    bool ok = false;
-    if (unibuf)
-    {
-        memcpy(unibuf, &ShaderConfig, sizeof(ShaderConfig));
-        ok = glUnmapBuffer(GL_UNIFORM_BUFFER) != GL_FALSE;
-    }
-    if (!ok)
-        glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(ShaderConfig), &ShaderConfig);
+    FillShaderConfig(gpu);
 
     // The fog pass and compositor rebind units 0 and 1 every frame, so rebind them here.
     glActiveTexture(GL_TEXTURE0);
