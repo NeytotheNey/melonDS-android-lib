@@ -23,7 +23,7 @@
 
 namespace melonDS
 {
-const char* kClearVS = kShaderHeader R"(
+inline const char* kClearVS = kShaderHeader R"(
 
 in vec2 vPosition;
 
@@ -36,7 +36,7 @@ void main()
 }
 )";
 
-const char* kClearFS = kShaderHeader R"(
+inline const char* kClearFS = kShaderHeader R"(
 
 precision highp float;
 
@@ -59,7 +59,7 @@ void main()
 )";
 
 // Clear bitmaps are read from TexMem slots 2 and 3, not uploaded separately.
-const char* kClearBitmapVS = kShaderHeader R"(
+inline const char* kClearBitmapVS = kShaderHeader R"(
 
 in vec2 vPosition;
 
@@ -69,7 +69,7 @@ void main()
 }
 )";
 
-const char* kClearBitmapFS = kShaderHeader R"(
+inline const char* kClearBitmapFS = kShaderHeader R"(
 
 precision highp float;
 precision highp int;
@@ -121,7 +121,7 @@ void main()
 
 
 
-const char* kFinalPassVS = kShaderHeader R"(
+inline const char* kFinalPassVS = kShaderHeader R"(
 
 in vec2 vPosition;
 
@@ -132,7 +132,7 @@ void main()
 }
 )";
 
-const char* kFinalPassEdgeFS = kShaderHeader R"(
+inline const char* kFinalPassEdgeFS = kShaderHeader R"(
 
 precision highp float;
 precision highp int;
@@ -249,7 +249,7 @@ void main()
 }
 )";
 
-const char* kFinalPassFogFS = kShaderHeader R"(
+inline const char* kFinalPassFogFS = kShaderHeader R"(
 
 precision highp float;
 precision highp int;
@@ -317,7 +317,7 @@ void main()
 }
 )";
 
-const char* kDepthResolveFS = kShaderHeader R"(
+inline const char* kDepthResolveFS = kShaderHeader R"(
 
 precision highp float;
 precision highp int;
@@ -343,7 +343,7 @@ void main()
 
 
 
-const char* kRenderVSCommon = R"(
+inline const char* kRenderVSCommon = R"(
 
 precision highp int;
 precision highp float;
@@ -374,7 +374,7 @@ flat out ivec3 fPolygonAttr;
 uniform float uDepthBias;
 )";
 
-const char* kRenderFSCommon = R"(
+inline const char* kRenderFSCommon = R"(
 
 precision highp int;
 precision highp float;
@@ -942,7 +942,7 @@ vec4 FinalColor()
 
 
 // Z-buffer and W-buffer builds; the pass is picked per draw by uRenderMode, as upstream does.
-const char* kRenderVS = R"(
+inline const char* kRenderVS = R"(
 
 #ifdef WBuffer
 smooth out float fZ;
@@ -1020,7 +1020,7 @@ void main()
 }
 )";
 
-const char* kRenderFS = R"(
+inline const char* kRenderFS = R"(
 
 #ifdef WBuffer
 smooth in float fZ;
@@ -1153,7 +1153,7 @@ void main()
 
 #ifdef MELONADE_DEBUG_TOOLS
 // Debug only: the counting build splices this between kRenderFSCommon and kRenderFS.
-const char* kRenderFSFragCount = R"(
+inline const char* kRenderFSFragCount = R"(
 
 layout(std430, binding = 0) buffer FragCounts
 {
@@ -1162,10 +1162,10 @@ layout(std430, binding = 0) buffer FragCounts
 uniform int uFragPass;
 )";
 
-const char* kRenderFSFragCountHit = "\n    atomicAdd(uFragCount[uFragPass], 1u);\n";
+inline const char* kRenderFSFragCountHit = "\n    atomicAdd(uFragCount[uFragPass], 1u);\n";
 
 // Covered pixel count: stencil passes where a polygon drew, with early fragment tests.
-const char* kCoverVS = kShaderHeader R"(
+inline const char* kCoverVS = kShaderHeader R"(
 
 in vec2 vPosition;
 
@@ -1175,7 +1175,7 @@ void main()
 }
 )";
 
-const char* kCoverFS = kShaderHeader R"(
+inline const char* kCoverFS = kShaderHeader R"(
 
 precision highp float;
 
@@ -1196,7 +1196,7 @@ void main()
 )";
 
 // Covered count when clear alpha is 0: counts color target pixels with alpha, before fog.
-const char* kCoverAlphaCS = kShaderHeader R"(
+inline const char* kCoverAlphaCS = kShaderHeader R"(
 
 precision highp float;
 precision highp int;
