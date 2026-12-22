@@ -380,6 +380,15 @@ static int InternalWidthFor(int width, int margin, int scale, int tileSize)
     return width;
 }
 
+// A DS 15-bit color as the programs' 6-bit channels, r | g << 8 | b << 16; a channel above 0 gets 1 more, so 31 becomes 63.
+static u32 Color6(u32 color)
+{
+    u32 r = (color << 1) & 0x3E; if (r) r++;
+    u32 g = (color >> 4) & 0x3E; if (g) g++;
+    u32 b = (color >> 9) & 0x3E; if (b) b++;
+    return r | (g << 8) | (b << 16);
+}
+
 // debug.melonade.computetile: the size it forces, 0 for none
 static int ForcedTileSizeOf(const GPU& gpu)
 {
@@ -1419,12 +1428,9 @@ void ComputeRenderer::UploadClearBitmap(GPU& gpu, u8 clrBitmapDirty)
             for (int i = 0; i < 256*256; i++)
             {
                 u16 color = vram[i];
-                u32 r = (color << 1) & 0x3E; if (r) r++;
-                u32 g = (color >> 4) & 0x3E; if (g) g++;
-                u32 b = (color >> 9) & 0x3E; if (b) b++;
                 u32 a = (color & 0x8000) ? 31 : 0;
 
-                ClearBitmap[0][i] = r | (g << 8) | (b << 16) | (a << 24);
+                ClearBitmap[0][i] = Color6(color) | (a << 24);
             }
 
             glBindTexture(GL_TEXTURE_2D, ClearBitmapTex[0]);
@@ -1834,11 +1840,8 @@ void ComputeRenderer::FillMetaUniform(const GPU& gpu, int numPolygons, u32 numVa
     meta.NumVariants = numVariants;
     meta.AlphaRef = gpu.GPU3D.RenderAlphaRef;
     {
-        u32 r = (gpu.GPU3D.RenderClearAttr1 << 1) & 0x3E; if (r) r++;
-        u32 g = (gpu.GPU3D.RenderClearAttr1 >> 4) & 0x3E; if (g) g++;
-        u32 b = (gpu.GPU3D.RenderClearAttr1 >> 9) & 0x3E; if (b) b++;
         u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
-        meta.ClearColor = r | (g << 8) | (b << 16) | (a << 24);
+        meta.ClearColor = Color6(gpu.GPU3D.RenderClearAttr1) | (a << 24);
         meta.ClearDepth = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
         meta.ClearAttr = gpu.GPU3D.RenderClearAttr1 & 0x3F008000;
 
@@ -1849,15 +1852,7 @@ void ComputeRenderer::FillMetaUniform(const GPU& gpu, int numPolygons, u32 numVa
     }
     for (u32 i = 0; i < 32; i++)
     {
-        u32 color = gpu.GPU3D.RenderToonTable[i];
-        u32 r = (color << 1) & 0x3E;
-        u32 g = (color >> 4) & 0x3E;
-        u32 b = (color >> 9) & 0x3E;
-        if (r) r++;
-        if (g) g++;
-        if (b) b++;
-
-        meta.ToonTable[i*4+0] = r | (g << 8) | (b << 16);
+        meta.ToonTable[i*4+0] = Color6(gpu.GPU3D.RenderToonTable[i]);
     }
     for (u32 i = 0; i < 34; i++)
     {
@@ -1865,24 +1860,13 @@ void ComputeRenderer::FillMetaUniform(const GPU& gpu, int numPolygons, u32 numVa
     }
     for (u32 i = 0; i < 8; i++)
     {
-        u32 color = gpu.GPU3D.RenderEdgeTable[i];
-        u32 r = (color << 1) & 0x3E;
-        u32 g = (color >> 4) & 0x3E;
-        u32 b = (color >> 9) & 0x3E;
-        if (r) r++;
-        if (g) g++;
-        if (b) b++;
-
-        meta.ToonTable[i*4+2] = r | (g << 8) | (b << 16);
+        meta.ToonTable[i*4+2] = Color6(gpu.GPU3D.RenderEdgeTable[i]);
     }
     meta.FogOffset = gpu.GPU3D.RenderFogOffset;
     meta.FogShift = gpu.GPU3D.RenderFogShift;
     {
-        u32 fogR = (gpu.GPU3D.RenderFogColor << 1) & 0x3E; if (fogR) fogR++;
-        u32 fogG = (gpu.GPU3D.RenderFogColor >> 4) & 0x3E; if (fogG) fogG++;
-        u32 fogB = (gpu.GPU3D.RenderFogColor >> 9) & 0x3E; if (fogB) fogB++;
         u32 fogA = (gpu.GPU3D.RenderFogColor >> 16) & 0x1F;
-        meta.FogColor = fogR | (fogG << 8) | (fogB << 16) | (fogA << 24);
+        meta.FogColor = Color6(gpu.GPU3D.RenderFogColor) | (fogA << 24);
     }
 }
 
