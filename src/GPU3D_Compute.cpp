@@ -220,7 +220,7 @@ ComputeRenderer::~ComputeRenderer()
     Hash3DFull.reset();
     DepthCounter.reset();
 #endif
-    DropPaceFences();
+    PaceFences.Drop();
     Texcache.Reset();
 
     std::pair<GLint64, GLuint> buffers[] = {
@@ -333,7 +333,7 @@ void ComputeRenderer::Reset(GPU& gpu)
     CurGLCompositor.ResetShadow2D();
     ClearBitmapDirty = 0x3;
     DropEarlyCapture();
-    DropPaceFences();
+    PaceFences.Drop();
     ResetPace();
 }
 
@@ -670,7 +670,7 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
     glDeleteTextures(1, &SpareFramebuffer);
     KeptFramebuffer = SpareFramebuffer = 0;
     DropEarlyCapture();
-    DropPaceFences();
+    PaceFences.Drop();
 
     if (Framebuffer != 0)
         glDeleteTextures(1, &Framebuffer);
@@ -945,36 +945,18 @@ s32 ComputeRenderer::WideVertexY(s32 hiresy) const
     return HiresCoordinates ? (y * ScaleFactor) >> 4 : (y >> 4) * ScaleFactor;
 }
 
-void ComputeRenderer::DropPaceFences() noexcept
-{
-    for (int i = 0; i < PaceFenceCount; i++)
-        glDeleteSync(PaceFences[i]);
-    PaceFenceCount = 0;
-}
-
-// the oldest count fences are done with
-void ComputeRenderer::PopPaceFences(int count) noexcept
-{
-    for (int i = 0; i < count; i++)
-        glDeleteSync(PaceFences[i]);
-    PaceFenceCount -= count;
-    std::copy(PaceFences + count, PaceFences + count + PaceFenceCount, PaceFences);
-}
-
 // ComputePace drops finished fences in order and logs once a second; a failed poll counts as done.
 void ComputeRenderer::UpdatePace(const GPU& gpu) noexcept
 {
     if (gpu.ComputePace == 0)
     {
-        DropPaceFences();
+        PaceFences.Drop();
         return;
     }
 
-    int done = 0;
-    while (done < PaceFenceCount && glClientWaitSync(PaceFences[done], 0, 0) != GL_TIMEOUT_EXPIRED)
-        done++;
-    PopPaceFences(done);
-    PaceLog.MaxPending = std::max(PaceLog.MaxPending, PaceFenceCount);
+    // its fences never go stale, so the poll needs no time
+    PaceFences.PollDone(0);
+    PaceLog.MaxPending = std::max(PaceLog.MaxPending, PaceFences.Count);
 
     // Debug only (computepace): once a second, renders submitted, skipped, kept, redraws, waits and timeouts.
     if (!gpu.ComputePaceLog)
@@ -999,18 +981,9 @@ void ComputeRenderer::WaitForPace() noexcept
     s64 start = SteadyNowNs();
     s64 deadline = start + 100000000;
     PaceLog.Waits++;
-    while (PaceFenceCount > 1)
-    {
-        s64 now = SteadyNowNs();
-        if (now >= deadline)
-        {
-            PaceLog.Timeouts++;
-            break;
-        }
-
-        if (glClientWaitSync(PaceFences[0], 0, (GLuint64)(deadline - now)) != GL_TIMEOUT_EXPIRED)
-            PopPaceFences(1);
-    }
+    u32 stale = 0;
+    if (!PaceFences.WaitUntilOneLeft(deadline, stale))
+        PaceLog.Timeouts++;
     PaceLog.WaitNs += SteadyNowNs() - start;
 }
 
@@ -1291,11 +1264,11 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     gpu.GPU3D.SceneHashLogging = gpu.ComputeWhy;
 
     // GPU::ComputePace: leaves a fence for each earlier render the GPU hasn't finished
-    if (gpu.ComputePace != 0 || PaceFenceCount != 0)
+    if (gpu.ComputePace != 0 || PaceFences.Count != 0)
         UpdatePace(gpu);
     // An earlier unfinished render means the GPU is behind; counted once per frame, not for redraws.
     if (gpu.VCount == 215 && !PaceRedraw)
-        gpu.Adaptive3DCount.Late += PaceFenceCount >= 1;
+        gpu.Adaptive3DCount.Late += PaceFences.Count >= 1;
     SLOW_LAP(Pace);
     // whether line 0 of this frame read the 3D back, for CanSkipForPace
     bool captured = CapturedSinceRender;
@@ -1481,7 +1454,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         }
     }
 
-    if (gpu.ComputePace != 0 && PaceFenceCount >= 2)
+    if (gpu.ComputePace != 0 && PaceFences.Count >= 2)
     {
         if (gpu.ComputePace == 2 && CanSkipForPace(gpu, keep, captured))
         {
@@ -2130,9 +2103,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     // ComputePace fence, flushed at once because the frontend's frame-end flush does not run while the DS sleeps.
     if (gpu.ComputePace != 0)
     {
-        if (PaceFenceCount == MaxPaceFences)
-            PopPaceFences(1);
-        PaceFences[PaceFenceCount++] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        PaceFences.Push();
         glFlush();
         PaceLog.Renders++;
     }

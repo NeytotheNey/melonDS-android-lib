@@ -23,6 +23,7 @@
 #include "GPU3D_Adaptive.h"
 #include "NonStupidBitfield.h"
 #include "GPU_OpenGL.h"
+#include "GPU_Pace.h"
 #include "OpenGLSupport.h"
 #include "GPU3D_GLStats.h"
 #include "GPU3D_Hash3D.h"
@@ -555,11 +556,8 @@ private:
     GLuint MainFramebuffer {}, DownscaleFramebuffer {};
     u32 Framebuffer[256*192] {};
 
-    // GLPace: a fence per unfinished Blit, oldest first; the oldest is forgotten past the room.
-    static constexpr int MaxPaceFences = 8;
-    GLsync PaceFences[MaxPaceFences] {};
-    s64 PaceFenceNs[MaxPaceFences] {};
-    int PaceFenceCount = 0;
+    // GLPace: a fence per unfinished Blit, stale after 500 ms and flushed by the first wait, as Blit does not flush it.
+    PaceFenceQueue PaceFences {500000000, GL_SYNC_FLUSH_COMMANDS_BIT};
     // the GLPACE log, zeroed with every line
     struct
     {
@@ -568,8 +566,6 @@ private:
         int MaxPending = 0;
     } PaceLog;
 
-    void DropPaceFences() noexcept;
-    void PopPaceFences(int count) noexcept;
     void UpdatePace(const GPU& gpu) noexcept;
     void WaitForPace() noexcept;
 

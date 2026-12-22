@@ -78,47 +78,19 @@ void GLRenderer::FlushCommands()
     glFlush();
 }
 
-void GLRenderer::DropPaceFences() noexcept
-{
-    for (int i = 0; i < PaceFenceCount; i++)
-        glDeleteSync(PaceFences[i]);
-    PaceFenceCount = 0;
-}
-
-// the oldest count fences are done with
-void GLRenderer::PopPaceFences(int count) noexcept
-{
-    for (int i = 0; i < count; i++)
-        glDeleteSync(PaceFences[i]);
-    PaceFenceCount -= count;
-    std::copy(PaceFences + count, PaceFences + count + PaceFenceCount, PaceFences);
-    std::copy(PaceFenceNs + count, PaceFenceNs + count + PaceFenceCount, PaceFenceNs);
-}
-
-// A fence still unsignaled this long after it was made (paused or stuck GPU) holds nothing.
-static constexpr s64 PaceStaleNs = 500000000;
-
 // GLPace drops finished fences in order and logs once a second; a failed poll counts as done.
 void GLRenderer::UpdatePace(const GPU& gpu) noexcept
 {
     if (gpu.GLPace == 0)
     {
-        DropPaceFences();
+        PaceFences.Drop();
         return;
     }
 
+    // a paused or stuck GPU leaves stale fences, which hold nothing
     s64 now = PaceNowNs();
-    int done = 0;
-    while (done < PaceFenceCount)
-    {
-        bool signaled = glClientWaitSync(PaceFences[done], 0, 0) != GL_TIMEOUT_EXPIRED;
-        if (!signaled && now - PaceFenceNs[done] < PaceStaleNs)
-            break;
-        PaceLog.Stale += !signaled;
-        done++;
-    }
-    PopPaceFences(done);
-    PaceLog.MaxPending = std::max(PaceLog.MaxPending, PaceFenceCount);
+    PaceLog.Stale += PaceFences.PollDone(now);
+    PaceLog.MaxPending = std::max(PaceLog.MaxPending, PaceFences.Count);
 
     // Debug only (glpace), once a second: frames, waits, wait_ms, maxwait_ms, timeouts, stale, maxpending.
     if (!gpu.GLPaceLog)
@@ -141,29 +113,9 @@ void GLRenderer::WaitForPace() noexcept
 {
     s64 start = PaceNowNs();
     s64 deadline = start + 100000000;
-    GLbitfield flags = GL_SYNC_FLUSH_COMMANDS_BIT;
     PaceLog.Waits++;
-    while (PaceFenceCount > 1)
-    {
-        s64 now = PaceNowNs();
-        s64 staleAt = PaceFenceNs[0] + PaceStaleNs;
-        if (now >= staleAt)
-        {
-            PopPaceFences(1);
-            PaceLog.Stale++;
-            continue;
-        }
-        if (now >= deadline)
-        {
-            PaceLog.Timeouts++;
-            break;
-        }
-
-        GLenum result = glClientWaitSync(PaceFences[0], flags, (GLuint64)(std::min(deadline, staleAt) - now));
-        flags = 0;
-        if (result != GL_TIMEOUT_EXPIRED)
-            PopPaceFences(1);
-    }
+    if (!PaceFences.WaitUntilOneLeft(deadline, PaceLog.Stale))
+        PaceLog.Timeouts++;
     s64 waited = PaceNowNs() - start;
     PaceLog.WaitNs += waited;
     PaceLog.MaxWaitNs = std::max(PaceLog.MaxWaitNs, waited);
@@ -214,11 +166,11 @@ void GLRenderer::ResetAdaptive() noexcept
 void GLRenderer::Blit(const GPU& gpu)
 {
     // GLPace: the frame before the last must be done before this compositor is queued.
-    if (gpu.GLPace != 0 || PaceFenceCount != 0)
+    if (gpu.GLPace != 0 || PaceFences.Count != 0)
         UpdatePace(gpu);
     // GPU::Adaptive3D: an earlier frame still unfinished means the GPU is behind
-    gpu.Adaptive3DCount.Late += PaceFenceCount >= 1;
-    if (gpu.GLPace != 0 && PaceFenceCount >= 2)
+    gpu.Adaptive3DCount.Late += PaceFences.Count >= 1;
+    if (gpu.GLPace != 0 && PaceFences.Count >= 2)
         WaitForPace();
 
 #ifdef MELONADE_DEBUG_TOOLS
@@ -235,10 +187,7 @@ void GLRenderer::Blit(const GPU& gpu)
     // GLPace fence for this frame; not flushed here, the frontend's frame-end flush sends it.
     if (gpu.GLPace != 0)
     {
-        if (PaceFenceCount == MaxPaceFences)
-            PopPaceFences(1);
-        PaceFences[PaceFenceCount] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        PaceFenceNs[PaceFenceCount++] = PaceNowNs();
+        PaceFences.Push();
         PaceLog.Frames++;
     }
 

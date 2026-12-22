@@ -32,6 +32,7 @@
 
 #include "OpenGLSupport.h"
 #include "GPU_OpenGL.h"
+#include "GPU_Pace.h"
 
 #include "GPU3D_TexcacheOpenGL.h"
 #include "GPU3D_ComputeStats.h"
@@ -488,10 +489,8 @@ private:
     u32 CheckRenders = 0;
     void RunCheck(int numPolygons, u32 numVariants, int numSetupIndices, u32 totalTileBound);
 
-    // ComputePace fences for unfinished renders, oldest first; the oldest is forgotten past the room.
-    static constexpr int MaxPaceFences = 8;
-    GLsync PaceFences[MaxPaceFences] {};
-    int PaceFenceCount = 0;
+    // ComputePace fences for unfinished renders, flushed when they are made, so none goes stale.
+    PaceFenceQueue PaceFences;
     // The last render was left out, so the image is older than the scene and the next render is not skipped.
     bool PaceStale = false;
     bool PaceRedraw = false;
@@ -509,8 +508,6 @@ private:
     } PaceLog;
 
     void ResetPace() noexcept;
-    void DropPaceFences() noexcept;
-    void PopPaceFences(int count) noexcept;
     void UpdatePace(const GPU& gpu) noexcept;
     void WaitForPace() noexcept;
     bool CanSkipForPace(const GPU& gpu, bool keep, bool captured) const noexcept;

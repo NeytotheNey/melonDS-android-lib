@@ -350,7 +350,7 @@ GLRenderer::~GLRenderer()
     glDeleteProgram(FinalPassFogShader);
 
     if (ShadowLogQueries[0]) glDeleteQueries(64, ShadowLogQueries);
-    DropPaceFences();
+    PaceFences.Drop();
 
 #ifdef MELONADE_DEBUG_TOOLS
     // their GL objects, while the context is still current
@@ -381,7 +381,7 @@ void GLRenderer::Reset(GPU& gpu)
     TargetsChanged = true;
     EarlyCapture = false;
     // pacing starts over with the new console
-    DropPaceFences();
+    PaceFences.Drop();
     ResetAdaptive();
 }
 
