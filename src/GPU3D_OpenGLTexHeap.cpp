@@ -22,6 +22,8 @@
 #include <algorithm>
 #include <chrono>
 #include "xxhash/xxhash.h"
+// TextureAddr, TextureWidth, TextureHeight and TextureFormat
+#include "GPU3D.h"
 
 namespace melonDS
 {
@@ -74,11 +76,11 @@ static inline u32 Slot1Of(u32 addr)
 // Decodes texel records for rows y0 to y1 (exclusive) with the integer code of the TextureFetch_* shaders.
 static void DecodeRows(const u8* vram, u32 texparam, u32 texpal, u32 y0, u32 y1, u8* out)
 {
-    int tw = 8 << ((texparam >> 20) & 0x7);
-    int type = (texparam >> 26) & 0x7;
+    int tw = (int)TextureWidth(texparam);
+    int type = (int)TextureFormat(texparam);
     // alpha0, as a record's B: 0 with TexParam bit 29 (color 0 transparent), 1 without
     int alpha0 = (texparam & (1u << 29)) ? 0 : 1;
-    int vramaddr_x = (int)(texparam & 0xFFFF) << 3;
+    int vramaddr_x = (int)TextureAddr(texparam);
     int vramaddr_y = (int)texpal;
 
     for (int y = (int)y0; y < (int)y1; y++)
@@ -444,8 +446,8 @@ u64 GLTexHeap::HashPalette(const Entry& e)
 // Decodes into the entry's block in strips of up to StagingTexels; color-only reuses the records for palette coordinates.
 void GLTexHeap::Decode(const u8* vram, Entry& e, UploadSink& sink, bool records, bool color)
 {
-    u32 w = 8u << ((e.TexParam >> 20) & 0x7);
-    u32 h = 8u << ((e.TexParam >> 23) & 0x7);
+    u32 w = TextureWidth(e.TexParam);
+    u32 h = TextureHeight(e.TexParam);
     u32 rowsPerStrip = std::min(h, StagingTexels / w);
     u32 lo = 0xFFFF, hi = 0;
     for (u32 y0 = 0; y0 < h; y0 += rowsPerStrip)
@@ -564,7 +566,7 @@ int GLTexHeap::NumPalVolatile() const
 GLTexHeap::Result GLTexHeap::Use(const u8* vram, u32 texparam, u32 texpal, UploadSink& sink, u32& offset, Plane& plane)
 {
     constexpr u32 mask = IndexSlots - 1;
-    u32 format = (texparam >> 26) & 0x7;
+    u32 format = TextureFormat(texparam);
     plane = PlaneNone;
     // Wrap, flip and texgen bits don't decide the records; color 0 only for I2, I4 and I8.
     u32 tp = texparam & 0x3FF0FFFF;
@@ -599,7 +601,7 @@ GLTexHeap::Result GLTexHeap::Use(const u8* vram, u32 texparam, u32 texpal, Uploa
         e.TexParam = tp;
         e.TexPal = texpal;
         e.Slot = (u16)slot;
-        u32 texels = (8u << ((tp >> 20) & 0x7)) * (8u << ((tp >> 23) & 0x7));
+        u32 texels = TextureWidth(tp) * TextureHeight(tp);
         e.Order = (u8)__builtin_ctz(texels);
         e.State = Pending;
         e.Lo1 = 1;
@@ -608,7 +610,7 @@ GLTexHeap::Result GLTexHeap::Use(const u8* vram, u32 texparam, u32 texpal, Uploa
         e.Last1 = 0;
 
         // Bytes the fetch reads and the highest palette entry it can reach (4x4 reads it from its data).
-        u32 addr = (tp & 0xFFFF) << 3;
+        u32 addr = TextureAddr(tp);
         u32 bytes = 0;
         u32 palTop = 0;
         switch (format)
@@ -731,7 +733,7 @@ GLTexHeap::Result GLTexHeap::Use(const u8* vram, u32 texparam, u32 texpal, Uploa
     if (limits && BudgetUsed && BudgetUsed + n > budget)
         return FallBudget;
 
-    bool format5 = ((e.TexParam >> 26) & 0x7) == 5;
+    bool format5 = TextureFormat(e.TexParam) == 5;
     if (format5 && !Check4x4Palette(vram, e.Lo0, e.Hi0 - e.Lo0 + 1, e.TexPal))
     {
         DropBlock(e);
@@ -813,9 +815,9 @@ void GLTexHashes::Compute(const u8* texVram, const u8* palVram, u32 texparam, u3
     static constexpr u32 bitsPerTexel[8] = {0, 8, 2, 4, 8, 2, 8, 16};
     static constexpr u32 paletteBytes[8] = {0, 32 * 2, 4 * 2, 16 * 2, 256 * 2, 0, 8 * 2, 0};
 
-    const u32 format = (texparam >> 26) & 0x7;
-    const u32 addr = (texparam & 0xFFFF) << 3;
-    const u32 texels = (8u << ((texparam >> 20) & 0x7)) * (8u << ((texparam >> 23) & 0x7));
+    const u32 format = TextureFormat(texparam);
+    const u32 addr = TextureAddr(texparam);
+    const u32 texels = TextureWidth(texparam) * TextureHeight(texparam);
     u64 hash = HashWrapped(texVram, texSize, addr, texels * bitsPerTexel[format] / 8, (texparam >> 20) & 0x3FF, e.First0,
                            e.Last0);
     e.First1 = e.PalFirst = 1;
@@ -851,7 +853,7 @@ void GLTexHashes::Compute(const u8* texVram, const u8* palVram, u32 texparam, u3
 
 u32 GLTexHashes::Hash(const u8* texVram, const u8* palVram, u32 texparam, u32 texpal)
 {
-    if (((texparam >> 26) & 0x7) == 0)
+    if (TextureFormat(texparam) == 0)
         return 0;
     if (Index.empty())
     {

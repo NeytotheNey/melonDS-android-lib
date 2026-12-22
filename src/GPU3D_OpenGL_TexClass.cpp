@@ -66,9 +66,9 @@ u8 GLRenderer::TextureAlphaClass(const u8* vram, u32 texparam)
         slot = (slot + 1) & (TexAlphaSlots - 1);
     }
 
-    u32 format = (texparam >> 26) & 0x7;
-    u32 addr = (texparam & 0xFFFF) << 3;
-    u32 texels = (8u << ((texparam >> 20) & 0x7)) * (8u << ((texparam >> 23) & 0x7));
+    u32 format = TextureFormat(texparam);
+    u32 addr = TextureAddr(texparam);
+    u32 texels = TextureWidth(texparam) * TextureHeight(texparam);
 
     u8 value = AlphaClass_Full | AlphaClass_Partial;
     u32 scanned = 0; // bytes read, for GLTRANS
@@ -131,7 +131,7 @@ void GLRenderer::ClassifyTransAlpha(const GPU& gpu)
             continue;
         }
 
-        u32 format = (polygon->TexParam >> 26) & 0x7;
+        u32 format = TextureFormat(polygon->TexParam);
         u32 blendmode = (attr >> 4) & 0x3;
         u8 value;
         if (!texturing || format == 0 || (blendmode & 1))
@@ -166,9 +166,9 @@ void GLRenderer::ClassifyTransAlpha(const GPU& gpu)
 // GLNoDiscard bit 1: whether the opaque shader can return a texel under alpha 31; scans every texel.
 u8 GLRenderer::ScanOpaqueTexture(const u8* vram, u32 texparam, OpaqueTexEntry& entry)
 {
-    u32 format = (texparam >> 26) & 0x7;
-    u32 addr = (texparam & 0xFFFF) << 3;
-    u32 texels = (8u << ((texparam >> 20) & 0x7)) * (8u << ((texparam >> 23) & 0x7));
+    u32 format = TextureFormat(texparam);
+    u32 addr = TextureAddr(texparam);
+    u32 texels = TextureWidth(texparam) * TextureHeight(texparam);
     const u32 vramSize = sizeof(GPU::VRAMFlat_Texture);
 
     entry.First0 = entry.First1 = 1;
@@ -408,7 +408,7 @@ bool GLRenderer::AssignTexCache(const GPU& gpu, bool texturing)
         {
             RendererPolygon& rp = PolygonList[i];
             const Polygon* polygon = rp.PolyData;
-            u32 format = (polygon->TexParam >> 26) & 0x7;
+            u32 format = TextureFormat(polygon->TexParam);
             if (polygon->IsShadowMask || format == 0)
                 continue;
 
@@ -555,7 +555,7 @@ bool GLRenderer::AssignTexCache(const GPU& gpu, bool texturing)
 // SceneStats GLOPAQUE: the class of a modulate/toon/highlight texture at alpha 31, by the same scan as bit 1.
 u8 GLRenderer::OpaqueTextureClass(const u8* vram, u32 texparam)
 {
-    u32 format = (texparam >> 26) & 0x7;
+    u32 format = TextureFormat(texparam);
     bool color0 = (texparam & (1u << 29)) != 0;
     // alpha0 is 1.0: every texel comes out opaque without looking
     if (format >= 2 && format <= 4 && !color0)
@@ -593,7 +593,7 @@ void GLRenderer::CountOpaqueR1(const GPU& gpu)
 
         u32 attr = polygon->Attr;
         u32 alpha = (attr >> 16) & 0x1F;
-        u32 format = (polygon->TexParam >> 26) & 0x7;
+        u32 format = TextureFormat(polygon->TexParam);
         u32 blendmode = (attr >> 4) & 0x3;
 
         int cls;

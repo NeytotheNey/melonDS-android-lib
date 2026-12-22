@@ -99,6 +99,27 @@ struct Polygon
     void DoSavestate(Savestate* file) noexcept;
 };
 
+// A polygon's TexParam fields: the texture's VRAM address in bytes, its size in texels and its format (0 for none).
+inline u32 TextureAddr(u32 texparam)
+{
+    return (texparam & 0xFFFF) << 3;
+}
+
+inline u32 TextureWidth(u32 texparam)
+{
+    return 8 << ((texparam >> 20) & 0x7);
+}
+
+inline u32 TextureHeight(u32 texparam)
+{
+    return 8 << ((texparam >> 23) & 0x7);
+}
+
+inline u32 TextureFormat(u32 texparam)
+{
+    return (texparam >> 26) & 0x7;
+}
+
 class Renderer3D;
 class NDS;
 

@@ -230,7 +230,7 @@ int GLRenderer::ClipSunShadow(const SunFrame& frame, const SunClipVertex* in, in
 // Whether the texel at [s], [t] of the texture has alpha above 0, wrapped as the DS does.
 static bool SunTexelShows(const GPU& gpu, u32 texparam, s32 s, s32 t)
 {
-    const s32 width = 8 << ((texparam >> 20) & 0x7), height = 8 << ((texparam >> 23) & 0x7);
+    const s32 width = (s32)TextureWidth(texparam), height = (s32)TextureHeight(texparam);
     auto wrap = [](s32 c, s32 size, bool repeat, bool flip)
     {
         if (!repeat)
@@ -241,11 +241,11 @@ static bool SunTexelShows(const GPU& gpu, u32 texparam, s32 s, s32 t)
     };
     s = wrap(s, width, texparam & (1 << 16), texparam & (1 << 18));
     t = wrap(t, height, texparam & (1 << 17), texparam & (1 << 19));
-    const u32 base = (texparam & 0xFFFF) << 3;
+    const u32 base = TextureAddr(texparam);
     const u32 texel = (u32)(t * width + s);
     // palette index 0 is transparent with bit 29
     const bool color0 = !(texparam & (1 << 29));
-    switch ((texparam >> 26) & 0x7)
+    switch (TextureFormat(texparam))
     {
     case 1: return (gpu.ReadVRAMFlat_Texture<u8>(base + texel) >> 5) != 0;
     case 2: return color0 || ((gpu.ReadVRAMFlat_Texture<u8>(base + (texel >> 2)) >> ((s & 0x3) << 1)) & 0x3) != 0;
@@ -271,7 +271,7 @@ static bool SunTexelShows(const GPU& gpu, u32 texparam, s32 s, s32 t)
 static double SunFeetHeight(const GPU& gpu, const Polygon* poly, const double* along, const double* height, int a, int n)
 {
     const u32 texparam = poly->TexParam;
-    if (!(gpu.GPU3D.RenderDispCnt & 1) || ((texparam >> 26) & 0x7) == 0 || ((poly->Attr >> 4) & 0x3) == 1)
+    if (!(gpu.GPU3D.RenderDispCnt & 1) || TextureFormat(texparam) == 0 || ((poly->Attr >> 4) & 0x3) == 1)
         return 0.0;
     // The texture coordinates as an affine function of a place in the plane.
     const int b = (a + 1) % n;
@@ -294,7 +294,7 @@ static double SunFeetHeight(const GPU& gpu, const Polygon* poly, const double* a
     bool clipped = false;
     for (int i = 0; i < n; i++)
         clipped = clipped || poly->Vertices[i]->Clipped;
-    const double size[2] = {(double)(8 << ((texparam >> 20) & 0x7)) * 16.0, (double)(8 << ((texparam >> 23) & 0x7)) * 16.0};
+    const double size[2] = {(double)TextureWidth(texparam) * 16.0, (double)TextureHeight(texparam) * 16.0};
     int budget = 2 * 64 * 64;
     for (int row = 0; (row + 0.5) * rowHeight < height[c]; row++)
     {

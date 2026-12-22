@@ -48,7 +48,7 @@ static inline int NoDiscardClass(const Polygon* polygon, bool texturing)
     u32 attr = polygon->Attr;
     if (((attr >> 16) & 0x1F) != 31)
         return NoDiscard_No;
-    u32 format = (polygon->TexParam >> 26) & 0x7;
+    u32 format = TextureFormat(polygon->TexParam);
     if (!texturing || format == 0)
         return NoDiscard_Yes;
     if (((attr >> 4) & 0x3) == 1)

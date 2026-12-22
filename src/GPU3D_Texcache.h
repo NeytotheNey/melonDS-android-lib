@@ -14,16 +14,6 @@
 namespace melonDS
 {
 
-inline u32 TextureWidth(u32 texparam)
-{
-    return 8 << ((texparam >> 20) & 0x7);
-}
-
-inline u32 TextureHeight(u32 texparam)
-{
-    return 8 << ((texparam >> 23) & 0x7);
-}
-
 enum
 {
     outputFmt_RGB6A5,
@@ -172,7 +162,7 @@ public:
         // remove sampling and texcoord gen params
         texParam &= ~0xC00F0000;
 
-        u32 fmt = (texParam >> 26) & 0x7;
+        u32 fmt = TextureFormat(texParam);
         u64 key = texParam;
         if (fmt != 7)
         {
@@ -199,7 +189,7 @@ public:
         u32 width = 8 << widthLog2;
         u32 height = 8 << heightLog2;
 
-        u32 addr = (texParam & 0xFFFF) * 8;
+        u32 addr = TextureAddr(texParam);
 
         TexCacheEntry entry = {0};
 
