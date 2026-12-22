@@ -41,10 +41,9 @@ public:
     void WriteCnt(u32 val);
     void Start();
 
-    u32 UnitTimings9_16(bool burststart);
-    u32 UnitTimings9_32(bool burststart);
-    u32 UnitTimings7_16(bool burststart);
-    u32 UnitTimings7_32(bool burststart);
+    // cpu: 0 for the ARM9, 1 for the ARM7. width: 16 or 32 bit units
+    template <u32 cpu, u32 width>
+    u32 UnitTimings(bool burststart);
 
     void Run();
     void Run9();
