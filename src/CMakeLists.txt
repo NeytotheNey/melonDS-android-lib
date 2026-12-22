@@ -114,6 +114,7 @@ if (ENABLE_OGLRENDERER)
         GPU_OpenGL_DepthShaders.h
         GPU3D_OpenGL.cpp
         GPU3D_OpenGL_Internal.h
+        GPU3D_OpenGL_Programs.cpp
         GPU3D_OpenGLTexHeap.cpp
         GPU3D_OpenGLTexHeap.h
         GPU3D_Compute.cpp
