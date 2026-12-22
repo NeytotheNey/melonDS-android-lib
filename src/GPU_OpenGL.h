@@ -359,7 +359,7 @@ private:
         HiresBankState State;
         std::vector<u16> Words;
     };
-    // HiresCapSkip_Count in GPU.h (checked in GPU_OpenGL.cpp)
+    // HiresCapSkip_Count in GPU.h (checked in GPU_OpenGL_HiresCapture.cpp)
     static constexpr int HiresCapSkipCount = 10;
     struct HiresCaptureState
     {
