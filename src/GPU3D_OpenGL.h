@@ -610,6 +610,7 @@ private:
     void CountOpaqueR1(const GPU& gpu);
     u8 OpaqueTextureClass(const u8* vram, u32 texparam);
     void UpdateDebugStats(const GPU& gpu);
+    void UpdateDebugStatsObjects(const GPU& gpu);
     void SetupFragCount();
     void SetFragPass(int pass);
     void CountCoveredPixels();

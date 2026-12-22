@@ -1845,9 +1845,10 @@ static bool AnyDirty(const NonStupidBitField<Size>& dirty, u32 start, u32 count)
     return false;
 }
 
-void GLRenderer::RenderFrame(GPU& gpu)
-{
 #ifdef MELONADE_DEBUG_TOOLS
+// The discovery stats objects follow their switches here, at the start of each RenderFrame.
+void GLRenderer::UpdateDebugStatsObjects(const GPU& gpu)
+{
     if (gpu.GLTimers || Timers || gpu.SceneStats == 2 || FragCounter)
         UpdateDebugStats(gpu);
 
@@ -1875,6 +1876,13 @@ void GLRenderer::RenderFrame(GPU& gpu)
         TexCacheStats.reset();
     if (TexCacheStats)
         TexCacheStats->FrameStart(GLStatsNowNs(), *TexHeap, TexCacheAsked);
+}
+#endif
+
+void GLRenderer::RenderFrame(GPU& gpu)
+{
+#ifdef MELONADE_DEBUG_TOOLS
+    UpdateDebugStatsObjects(gpu);
 #endif
     // whether line 0 of this frame read the 3D back, for AdaptiveSkipGuards
     bool captured = CapturedSinceRender;
