@@ -119,6 +119,7 @@ if (ENABLE_OGLRENDERER)
         GPU3D_OpenGL_Sun.cpp
         GPU3D_OpenGL_Seams.cpp
         GPU3D_OpenGL_TexClass.cpp
+        GPU3D_OpenGL_Debug.cpp
         GPU3D_OpenGLTexHeap.cpp
         GPU3D_OpenGLTexHeap.h
         GPU3D_Compute.cpp
