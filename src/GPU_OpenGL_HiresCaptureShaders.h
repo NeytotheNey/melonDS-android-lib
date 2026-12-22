@@ -19,10 +19,11 @@
 #ifndef GPU_OPENGL_HIRESCAPTURESHADERS_H
 #define GPU_OPENGL_HIRESCAPTURESHADERS_H
 
+// The strings are inline: the hi-res capture and the filtered 2D pre-passes both use kHiresCaptureVS.
 namespace melonDS
 {
 // Hi-res display capture: the capture pass redoes a frame's display capture at the 3D scale into a GL_R16UI bank copy.
-const char* kHiresCaptureVS = R"(#version 320 es
+inline const char* kHiresCaptureVS = R"(#version 320 es
 
 void main()
 {
@@ -32,7 +33,7 @@ void main()
 )";
 
 // The capture fragment shader makes the bank word DoCapture would make for this hi-res texel, with the same integer maths.
-const char* kHiresCaptureFS_Head = R"(#version 320 es
+inline const char* kHiresCaptureFS_Head = R"(#version 320 es
 
 precision highp float;
 precision highp int;
@@ -53,7 +54,7 @@ uniform usampler2D BankBTex;    // the hi-res copy of the source B bank, for lin
 layout(location = 0) out uvec4 oWord;
 )";
 
-const char* kHiresCaptureFS_Main = R"(
+inline const char* kHiresCaptureFS_Main = R"(
 // The 3D pixel at hi-res column x and line y as 6-bit color and 5-bit alpha as the readbacks decode it; no 3D outside the middle 256.
 ivec4 Fetch3DCapture(int x, int y)
 {

@@ -19,10 +19,11 @@
 #ifndef GPU_OPENGL_SHADERS_H
 #define GPU_OPENGL_SHADERS_H
 
+// The strings are inline: GPU_OpenGL.cpp and the compositor's feature files (GPU_OpenGL_*.cpp) include this header.
 namespace melonDS
 {
 // Unit A's display mode 1 composite of one pixel from the 2D planes and the 3D pixel; shared by the compositor and capture program.
-const char* kCompositePixelFS = R"(
+inline const char* kCompositePixelFS = R"(
 ivec4 CompositePixel(ivec4 val1, ivec4 val2, ivec4 val3, ivec4 _3dpix, out bool opaque)
 {
     int compmode = val3.a & 0xF;
@@ -91,7 +92,7 @@ ivec4 CompositePixel(ivec4 val1, ivec4 val2, ivec4 val3, ivec4 _3dpix, out bool 
 }
 )";
 
-const char* kCompositorVS = R"(#version 320 es
+inline const char* kCompositorVS = R"(#version 320 es
 
 in vec2 vPosition;
 in vec2 vTexcoord;
@@ -122,7 +123,7 @@ void main()
 )";
 
 // The compositor's fragment shader is Head + CompositePixel + Main + Entry; the SHADOW2D programs share all but the entry.
-const char* kCompositorFS_Nearest_Head = R"(#version 320 es
+inline const char* kCompositorFS_Nearest_Head = R"(#version 320 es
 
 #if defined(WIDE) || defined(FILTER2D) || defined(SHADOW2D) || defined(HIGHP) || defined(DOWN3D)
 // Wide, filtered, above-8x and capped coordinates need more precision than mediump (which can be fp16) has.
@@ -203,7 +204,7 @@ layout(location = 0) out vec4 oColor;
 )";
 
 // the rest of the compositor's fragment shader, after kCompositePixelFS
-const char* kCompositorFS_Nearest_Main = R"(
+inline const char* kCompositorFS_Nearest_Main = R"(
 ivec4 Fetch3D(float xpos, float ypos)
 {
 #ifdef WIDE
@@ -392,7 +393,7 @@ ivec4 FilterFetch3D(float xscroll, highp ivec2 subPixel)
 )";
 
 // the compositor's entry point, after kCompositorFS_Nearest_Main
-const char* kCompositorFS_Nearest_Entry = R"(
+inline const char* kCompositorFS_Nearest_Entry = R"(
 void main()
 {
 #ifdef WIDE
@@ -517,7 +518,7 @@ void main()
 )";
 
 // What the capped compositor and capture program share: the 3D pixels under an output pixel, the alpha test and bilinear taps.
-const char* kDown3DTapsFS = R"(
+inline const char* kDown3DTapsFS = R"(
 // OutputCap: Scale3D / Scale in lowest terms, p / q; an output pixel spans p / q 3D pixels a side (below 2 when not whole).
 uniform highp ivec2 u3DRatio;
 
@@ -673,7 +674,7 @@ highp vec4 Bilinear3DBlock(Block3D block)
 #endif
 )";
 
-const char* kCompositorFS_Down3D_Entry = R"(
+inline const char* kCompositorFS_Down3D_Entry = R"(
 #if DOWN3D_MODE != 0
 // The 3D pixel the output pixel composites, from [block]; the block is all inside the 3D or all past its side.
 ivec4 Average3D(Block3D block)

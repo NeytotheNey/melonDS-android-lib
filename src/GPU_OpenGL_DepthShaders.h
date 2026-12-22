@@ -19,6 +19,7 @@
 #ifndef GPU_OPENGL_DEPTHSHADERS_H
 #define GPU_OPENGL_DEPTHSHADERS_H
 
+// Only one .cpp may include this header: the strings have external linkage.
 namespace melonDS
 {
 const char* kCompositorDepthFS = R"(#version 320 es

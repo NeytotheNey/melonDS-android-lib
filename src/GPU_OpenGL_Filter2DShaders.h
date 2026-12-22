@@ -19,6 +19,7 @@
 #ifndef GPU_OPENGL_FILTER2DSHADERS_H
 #define GPU_OPENGL_FILTER2DSHADERS_H
 
+// Only one .cpp may include this header: the strings have external linkage.
 namespace melonDS
 {
 // The target layout is in docs/code-notes.md.

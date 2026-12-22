@@ -19,6 +19,7 @@
 #ifndef GPU_OPENGL_SHADOW2DSHADERS_H
 #define GPU_OPENGL_SHADOW2DSHADERS_H
 
+// Only one .cpp may include this header: the strings have external linkage.
 namespace melonDS
 {
 // GPU 2D shadow programs' shared source: MemTex (R32UI, 256 words a row) holds the flats and palettes; every field taken is masked.
