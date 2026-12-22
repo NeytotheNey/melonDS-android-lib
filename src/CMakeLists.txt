@@ -37,6 +37,8 @@ add_library(core STATIC
     GBACartMotionPak.cpp
     GPU.cpp
     GPU_VRAM.cpp
+    GPU_Threaded2D.cpp
+    GPU_Threaded2D.h
     GPU2D.cpp
     GPU2D_Soft.cpp
     GPU_Shadow2D.cpp
