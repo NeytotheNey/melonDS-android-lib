@@ -1056,7 +1056,7 @@ private:
     {
         return Deferred2DPending || Is2DRingBusy();
     }
-    // threaded 2D, see SetThreaded2D in GPU.cpp
+    // threaded 2D, see SetThreaded2D in GPU_Threaded2D.cpp
     bool Is2DRingBusy() const noexcept
     {
         return Jobs2DEnd != Jobs2DDone.load(std::memory_order_acquire);

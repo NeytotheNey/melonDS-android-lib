@@ -19,17 +19,12 @@
 #include "GPU3D_Compute.h"
 
 #include <assert.h>
-#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
-#include <atomic>
-#include <chrono>
 #include <cstring>
 #include <iterator>
 #include <string>
-#include <system_error>
-#include <thread>
 #include <utility>
 
 #include "Utils.h"
@@ -40,27 +35,10 @@
 #include "NDS.h"
 #include "NDSCart.h"
 
-#include "GPU3D_Compute_shaders.h"
-#ifdef __ANDROID__
-// computefuse's build worker makes its context from the emulator thread's
-#include <EGL/egl.h>
-#include <pthread.h>
-#endif
+#include "GPU3D_Compute_Internal.h"
 
 namespace melonDS
 {
-
-static s64 SteadyNowNs()
-{
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
-// debug builds: adds the time since the last lap to one of RenderFrame's COMPSLOW phases
-#ifdef MELONADE_DEBUG_TOOLS
-#define SLOW_LAP(phase) SlowLap(Slow.phase)
-#else
-#define SLOW_LAP(phase) ((void)0)
-#endif
 
 ComputeRenderer::ComputeRenderer(GLCompositor&& compositor)
     : Renderer3D(true), Texcache(TexcacheOpenGLLoader()), CurGLCompositor(std::move(compositor))
@@ -80,321 +58,6 @@ static bool FuseAutoFor(const char* renderer, bool tegra)
     while (*model && (*model < '0' || *model > '9'))
         model++;
     return *model && strtol(model, nullptr, 10) >= 800;
-}
-
-#ifdef MELONADE_DEBUG_TOOLS
-// Debug only: DepthBlend with counters inserted at its lines; false when a line it looks for is missing.
-static bool AddDepthStats(std::string& src)
-{
-    size_t start = src.find("void ProcessCoarseMask(");
-    if (start == std::string::npos)
-        return false;
-    auto insertAt = [&](const char* anchor, const char* text, bool after) -> bool
-    {
-        size_t pos = src.find(anchor, start);
-        if (pos == std::string::npos)
-            return false;
-        src.insert(after ? pos + strlen(anchor) : pos, text);
-        return true;
-    };
-
-    if (!insertAt("workIdx++;", " DepthStatsVisited++;", true)) return false;
-    {
-        size_t pos = src.find("if (tileColor != 0U)", start);
-        size_t brace = pos == std::string::npos ? std::string::npos : src.find('{', pos);
-        if (brace == std::string::npos) return false;
-        src.insert(brace + 1, " DepthStatsColored++;");
-    }
-    if (!insertAt("if ((dstattr & 0x3U) == 0U || writeSecondLayer)", "DepthStatsFailed++; ", false)) return false;
-    {
-        const char* anchor = "stencil = 0x1U;";
-        size_t pos = src.find(anchor, start);
-        if (pos == std::string::npos) return false;
-        src.replace(pos, strlen(anchor), "{ stencil = 0x1U; DepthStatsFailed++; }");
-    }
-    {
-        const char* anchor = "void main()";
-        size_t pos = src.find(anchor, start);
-        if (pos == std::string::npos) return false;
-        src.replace(pos, strlen(anchor), "void DepthBlendMain()");
-    }
-
-    // the counters, declared before the functions that count, and a main that sums them per work group
-    size_t decl = src.find("void PlotTranslucent(");
-    if (decl == std::string::npos || decl > start)
-        return false;
-    src.insert(decl,
-        "layout (std430, binding = 8) buffer DepthStatsBuffer { uint DepthStatsCount[]; };\n"
-        "shared uint DepthStatsShared[3];\n"
-        "uint DepthStatsVisited = 0U, DepthStatsColored = 0U, DepthStatsFailed = 0U;\n\n");
-    src +=
-        "\nvoid main()\n"
-        "{\n"
-        "    if (gl_LocalInvocationIndex == 0U)\n"
-        "    {\n"
-        "        DepthStatsShared[0] = 0U; DepthStatsShared[1] = 0U; DepthStatsShared[2] = 0U;\n"
-        "    }\n"
-        "    memoryBarrierShared();\n"
-        "    barrier();\n"
-        "    DepthBlendMain();\n"
-        "    atomicAdd(DepthStatsShared[0], DepthStatsVisited);\n"
-        "    atomicAdd(DepthStatsShared[1], DepthStatsColored);\n"
-        "    atomicAdd(DepthStatsShared[2], DepthStatsFailed);\n"
-        "    memoryBarrierShared();\n"
-        "    barrier();\n"
-        "    if (gl_LocalInvocationIndex == 0U)\n"
-        "    {\n"
-        "        atomicAdd(DepthStatsCount[0], DepthStatsShared[0]);\n"
-        "        atomicAdd(DepthStatsCount[1], DepthStatsShared[1]);\n"
-        "        atomicAdd(DepthStatsCount[2], DepthStatsShared[2]);\n"
-        "    }\n"
-        "}\n";
-    return true;
-}
-#endif
-
-// Start of every program's source: version, precisions, defines, Common, and PreciseDepthZ when needed.
-std::string ComputeRenderer::ShaderPrelude(const std::string& source, const char* const* defines, size_t numDefines, bool fetch,
-    bool zSource, std::string& shaderFileName, std::string& shaderName) const
-{
-    std::string shaderSource;
-    shaderSource += "#version 320 es\n";
-    if (fetch)
-        shaderSource += "#extension GL_EXT_shader_framebuffer_fetch : require\n";
-    shaderSource += "precision highp float;\n";
-    shaderSource += "precision highp int;\n";
-    shaderSource += "precision highp usampler2DArray;\n";
-    shaderSource += "precision highp usampler2D;\n";
-    shaderSource += "precision highp image2D;\n";
-    shaderSource += "precision highp uimage2D;\n";
-    for (size_t i = 0; i < numDefines; i++)
-    {
-        if (i > 0) shaderFileName += '_';
-        shaderFileName += defines[i];
-
-        shaderSource += "#define ";
-        shaderSource += defines[i];
-        shaderSource += '\n';
-        shaderName += defines[i];
-        shaderName += ',';
-    }
-    // GPU::ComputeBin and ComputeSSBO, Mali diagnostics: defines in the two programs they change
-    if (&source == &ComputeRendererShaders::BinCombined && BinMode != 0)
-    {
-        shaderSource += BinMode == 1 ? "#define BinFirstPass32\n" : "#define BinNoShared\n";
-        if (BinMode == 3)
-            shaderSource += "#define BinPlainPack\n";
-    }
-    if (&source == &ComputeRendererShaders::InterpSpans && SetupSSBO)
-        shaderSource += "#define SetupIndicesSSBO\n";
-    // GPU::ComputeCalc 1: CalcOffsets with the old atomic offsets
-    if (&source == &ComputeRendererShaders::CalcOffsets && CalcMode != 0)
-        shaderSource += "#define CalcAtomic\n";
-    // GPU::ComputeFlat 0: VariantWorkCount as uvec4s again, in every program with the binning buffer
-    if (FlatMode == 0 && source.find("BinResultBuffer") != std::string::npos)
-        shaderSource += "#define VariantCountVec4\n";
-    // GPU::ComputeOpt: a define for each bit. with none of them the source is what it was
-    static const char* const optDefines[] = {"OptLinearNoDivide", "OptFieldLoads", "OptSecondLayer", "OptSmall"};
-    for (int bit = 0; bit < 4; bit++)
-    {
-        if (OptMask & (1 << bit))
-        {
-            shaderSource += "#define ";
-            shaderSource += optDefines[bit];
-            shaderSource += '\n';
-        }
-    }
-    // Bits 7 and 8 go by the tile memory layout, as one buffer can fall back to two (TileLayersFor).
-    if (TileLayers < tilememoryLayer_Num)
-        shaderSource += "#define OptPackAttr\n";
-    if (TileLayers == 1)
-        shaderSource += "#define OptOneTileBuffer\n";
-    shaderSource += "#define ScreenWidth ";
-    shaderSource += std::to_string(ScreenWidth);
-    shaderSource += "\n#define ScreenHeight ";
-    shaderSource += std::to_string(ScreenHeight);
-    shaderSource += "\n#define MaxWorkTiles ";
-    shaderSource += std::to_string(MaxWorkTiles);
-    shaderSource += "\n#define MaxPolygons ";
-    shaderSource += std::to_string(MaxPolygons);
-    shaderSource += "\n#define PolyIdxBits ";
-    shaderSource += std::to_string(PolyIdxBits());
-    shaderSource += "\n#define TileSize ";
-    shaderSource += std::to_string(TileSize);
-    shaderSource += "\nconst int CoarseTileCountY = ";
-    shaderSource += std::to_string(CoarseTileCountY) + ";";
-    shaderSource += "\n#define CoarseTileArea ";
-    shaderSource += std::to_string(CoarseTileArea);
-    shaderSource += "\n#define ClearCoarseBinMaskLocalSize ";
-    shaderSource += std::to_string(ClearCoarseBinMaskLocalSize);
-    if (TargetWidth != WideMelon::NativeWidth)
-    {
-        // WideMelon: the target's real width in pixels and where its centre 256 starts, for capture.
-        shaderSource += "\n#define WideOutputWidth ";
-        shaderSource += std::to_string(TargetWidth * ScaleFactor);
-        shaderSource += "\n#define WideLowResOffset ";
-        shaderSource += std::to_string((TargetWidth - WideMelon::NativeWidth) / 2);
-        if (TargetMargin != 0)
-        {
-            // Camera stage 2: the real height and the rows above DS line 0 in native pixels, for capture.
-            shaderSource += "\n#define ScreenScale ";
-            shaderSource += std::to_string(ScaleFactor);
-            shaderSource += "\n#define WideOutputHeight ";
-            shaderSource += std::to_string(OutputHeight);
-            shaderSource += "\n#define WideLowResMargin ";
-            shaderSource += std::to_string(TargetMargin);
-        }
-    }
-
-    shaderSource += ComputeRendererShaders::Common;
-    // GPU::PreciseDepth: exact depth interpolation; off adds nothing.
-    if (PreciseZ && zSource
-        && std::find_if(defines, defines + numDefines, [](const char* d) { return strcmp(d, "ZBuffer") == 0; }) != defines + numDefines)
-    {
-        shaderSource += ComputeRendererShaders::PreciseDepthZ;
-        shaderName += "PreciseDepth,";
-    }
-    return shaderSource;
-}
-
-bool ComputeRenderer::CompileShader(GLuint& shader, const std::string& source, const std::initializer_list<const char*>& defines)
-{
-    std::string shaderName;
-    std::string shaderSource = FullShaderSource(source, defines, shaderName);
-    return OpenGL::CompileComputeProgram(shader, shaderSource.c_str(), shaderName.c_str(), UseShaderCache ? &ShaderBatch : nullptr);
-}
-
-std::string ComputeRenderer::FullShaderSource(const std::string& source, const std::initializer_list<const char*>& defines,
-    std::string& shaderName)
-{
-    std::string shaderFileName = "shader_";
-    bool zSource = &source == &ComputeRendererShaders::InterpSpans || &source == &ComputeRendererShaders::Rasterise
-        || &source == &ComputeRendererShaders::FusedTile;
-    std::string shaderSource = ShaderPrelude(source, defines.begin(), defines.size(), false, zSource, shaderFileName, shaderName);
-#ifdef MELONADE_DEBUG_TOOLS
-    // debug only: DepthBlend with the COMPDEPTH counters (GPU::ComputeDepthStats)
-    if (DepthStatsOn && &source == &ComputeRendererShaders::DepthBlend)
-    {
-        std::string counted = source;
-        if (AddDepthStats(counted))
-        {
-            shaderSource += counted;
-            shaderName += "DepthStats,";
-        }
-        else
-        {
-            Platform::Log(Platform::LogLevel::Warn, "COMPDEPTH: DepthBlend's source isn't what the counters expect, staying off\n");
-            DepthStatsOn = false;
-            DepthStatsFailed = true;
-            shaderSource += source;
-        }
-    }
-    else
-#endif
-    shaderSource += source;
-
-#ifdef MELONADE_DEBUG_TOOLS
-    DumpShaderSource(shaderFileName, shaderSource);
-    // MELONADE_SHADER_BREAK fails the program named like its dump (shader_FinalPass), or only in configs starting so (shader_FinalPass_s8).
-    static const char* breakName = getenv("MELONADE_SHADER_BREAK");
-    if (breakName)
-    {
-        std::string full = shaderFileName + ShaderConfigSuffix();
-        std::string name = breakName;
-        bool qualified = name.size() > shaderFileName.size() + 2 && name.compare(0, shaderFileName.size() + 2, shaderFileName + "_s") == 0;
-        qualified = qualified && full.compare(0, name.size(), name) == 0 && (full.size() == name.size() || full[name.size()] == '_');
-        if (name == shaderFileName || qualified)
-            shaderSource.insert(shaderSource.find('\n') + 1, "#error MELONADE_SHADER_BREAK\n");
-    }
-#endif
-    return shaderSource;
-}
-
-#ifdef MELONADE_DEBUG_TOOLS
-std::string ComputeRenderer::ShaderConfigSuffix() const
-{
-    return "_s" + std::to_string(ScaleFactor) + "_t" + std::to_string(TileSize) + "_o" + std::to_string(OptMask)
-        + "_w" + std::to_string(TargetWidth) + "_m" + std::to_string(TargetMargin) + "_b" + std::to_string(BinMode)
-        + "_c" + std::to_string(CalcMode) + "_f" + std::to_string(FlatMode) + "_x" + std::to_string(SetupSSBO ? 1 : 0)
-        + "_p" + std::to_string(PreciseZ ? 1 : 0) + "_n" + std::to_string(MaxPolygons) + "_d" + std::to_string(DepthStatsOn ? 1 : 0);
-}
-
-// MELONADE_SHADER_DUMP names a directory, read once; each file is named by its defines and ShaderConfigSuffix.
-void ComputeRenderer::DumpShaderSource(const std::string& name, const std::string& source)
-{
-    static const char* dir = getenv("MELONADE_SHADER_DUMP");
-    if (!dir || !*dir)
-        return;
-    std::string path = std::string(dir) + "/" + name + ShaderConfigSuffix() + ".glsl";
-    if (FILE* f = fopen(path.c_str(), "wb"))
-    {
-        fwrite(source.data(), 1, source.size(), f);
-        fclose(f);
-    }
-}
-#endif
-
-void ComputeRenderer::ShaderCompileStep(int& current, int& count)
-{
-    current = ShaderStepIdx;
-    ShaderStepIdx++;
-
-    // A batch is the 33 programs of one configuration plus SporkGL's; Android compiles them at once, Qt per frame.
-    if (current == 0)
-    {
-        ShaderBatch = {};
-        ShaderBatchNs = 0;
-        BatchFailures = 0;
-        // the whole batch is compiled for one setting
-        PreciseZ = PreciseZWanted;
-        SporkBatch = SporkWanted != 0 && !SporkFailed;
-        // a batch without SporkGL doesn't keep its targets
-        if (!SporkBatch)
-            DeleteSporkObjects();
-    }
-    count = ShaderStepCount();
-    s64 start = SteadyNowNs();
-    if (current >= 33)
-        CompileSporkStep(current - 33);
-    else if (!CompileShaderStep(current))
-    {
-        // Every build logs a Compute program that didn't build; SporkGL's failures have FailSpork's line instead.
-        BatchFailures++;
-        std::string error = OpenGL::LastShaderError();
-        for (char& ch : error)
-            if (ch == '\n' || ch == '\r')
-                ch = ' ';
-        Platform::Log(Platform::LogLevel::Error, "COMPFAIL step=%d of 33 scale=%d tile=%d opt=%d: %s\n",
-            current, ScaleFactor, TileSize, OptMask, error.c_str());
-    }
-    // The zero program for Warm goes through the program cache with the batch.
-    if (current == count - 1 && WarmEnabled)
-        WarmZeroReady(UseShaderCache ? &ShaderBatch : nullptr);
-    // One cache write per batch, then the binaries leave memory until the next batch.
-    if (current == count - 1 && UseShaderCache)
-    {
-        OpenGL::SaveShaderCache(ShaderBatch);
-        OpenGL::ReleaseShaderCache();
-    }
-    ShaderBatchNs += SteadyNowNs() - start;
-
-#ifdef MELONADE_DEBUG_TOOLS
-    if (current == count - 1)
-    {
-        Platform::Log(Platform::LogLevel::Info, "COMPSHADER programs=%d hits=%u misses=%u rejected=%u uncached=%u ms=%.1f loaded=%llu saved=%llu cache=%d scale=%d width=%d tile=%d opt=%d failed=%d\n",
-            count, ShaderBatch.Hits, ShaderBatch.Misses, ShaderBatch.Rejected, ShaderBatch.Uncached,
-            ShaderBatchNs / 1e6, (unsigned long long)ShaderBatch.BytesLoaded, (unsigned long long)ShaderBatch.BytesSaved,
-            UseShaderCache ? 1 : 0, ScaleFactor, TargetWidth, TileSize, OptMask, BatchFailures);
-    }
-#endif
-
-    // After the last of the 33 (not a SporkGL-only batch): RenderFrame draws nothing while one of them is missing.
-    if (current == 32)
-    {
-        MissingPrograms = CountMissingPrograms();
-        MissingLogged = false;
-    }
-    Platform::ShaderCompileProgress(current + 1, count);
 }
 
 void ComputeRenderer::ClearImages() noexcept
@@ -427,104 +90,6 @@ void ComputeRenderer::ClearImages() noexcept
     glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
     // the capture readback and the compositor read them next
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
-}
-
-// the 33 programs that are 0 (didn't build, or aren't compiled yet)
-int ComputeRenderer::CountMissingPrograms() const noexcept
-{
-    const GLuint programs[] =
-    {
-        ShaderInterpXSpans[0], ShaderInterpXSpans[1], ShaderBinCombined, ShaderDepthBlend[0], ShaderDepthBlend[1],
-        ShaderRasteriseNoTexture[0], ShaderRasteriseNoTexture[1], ShaderRasteriseNoTextureToon[0], ShaderRasteriseNoTextureToon[1],
-        ShaderRasteriseNoTextureHighlight[0], ShaderRasteriseNoTextureHighlight[1], ShaderRasteriseUseTextureDecal[0],
-        ShaderRasteriseUseTextureDecal[1], ShaderRasteriseUseTextureModulate[0], ShaderRasteriseUseTextureModulate[1],
-        ShaderRasteriseUseTextureToon[0], ShaderRasteriseUseTextureToon[1], ShaderRasteriseUseTextureHighlight[0],
-        ShaderRasteriseUseTextureHighlight[1], ShaderRasteriseShadowMask[0], ShaderRasteriseShadowMask[1],
-        ShaderClearCoarseBinMask, ShaderClearIndirectWorkCount, ShaderCalculateWorkListOffset, ShaderSortWork,
-        ShaderFinalPass[0], ShaderFinalPass[1], ShaderFinalPass[2], ShaderFinalPass[3],
-        ShaderFinalPass[4], ShaderFinalPass[5], ShaderFinalPass[6], ShaderFinalPass[7],
-    };
-    static_assert(std::size(programs) == 33);
-    int missing = 0;
-    for (GLuint program : programs)
-        missing += program == 0;
-    return missing;
-}
-
-bool ComputeRenderer::CompileShaderStep(int current)
-{
-    switch (current)
-    {
-    case 0:
-        return CompileShader(ShaderInterpXSpans[0], ComputeRendererShaders::InterpSpans, {"InterpSpans", "ZBuffer"});
-    case 1:
-        return CompileShader(ShaderInterpXSpans[1], ComputeRendererShaders::InterpSpans, {"InterpSpans", "WBuffer"});
-    case 2:
-        return CompileShader(ShaderBinCombined, ComputeRendererShaders::BinCombined, {"BinCombined"});
-    case 3:
-        return CompileShader(ShaderDepthBlend[0], ComputeRendererShaders::DepthBlend, {"DepthBlend", "ZBuffer"});
-    case 4:
-        return CompileShader(ShaderDepthBlend[1], ComputeRendererShaders::DepthBlend, {"DepthBlend", "WBuffer"});
-    case 5:
-        return CompileShader(ShaderRasteriseNoTexture[0], ComputeRendererShaders::Rasterise, {"Rasterise", "ZBuffer", "NoTexture"});
-    case 6:
-        return CompileShader(ShaderRasteriseNoTexture[1], ComputeRendererShaders::Rasterise, {"Rasterise", "WBuffer", "NoTexture"});
-    case 7:
-        return CompileShader(ShaderRasteriseNoTextureToon[0], ComputeRendererShaders::Rasterise, {"Rasterise", "ZBuffer", "NoTexture", "Toon"});
-    case 8:
-        return CompileShader(ShaderRasteriseNoTextureToon[1], ComputeRendererShaders::Rasterise, {"Rasterise", "WBuffer", "NoTexture", "Toon"});
-    case 9:
-        return CompileShader(ShaderRasteriseNoTextureHighlight[0], ComputeRendererShaders::Rasterise, {"Rasterise", "ZBuffer", "NoTexture", "Highlight"});
-    case 10:
-        return CompileShader(ShaderRasteriseNoTextureHighlight[1], ComputeRendererShaders::Rasterise, {"Rasterise", "WBuffer", "NoTexture", "Highlight"});
-    case 11:
-        return CompileShader(ShaderRasteriseUseTextureDecal[0], ComputeRendererShaders::Rasterise, {"Rasterise", "ZBuffer", "UseTexture", "Decal"});
-    case 12:
-        return CompileShader(ShaderRasteriseUseTextureDecal[1], ComputeRendererShaders::Rasterise, {"Rasterise", "WBuffer", "UseTexture", "Decal"});
-    case 13:
-        return CompileShader(ShaderRasteriseUseTextureModulate[0], ComputeRendererShaders::Rasterise, {"Rasterise", "ZBuffer", "UseTexture", "Modulate"});
-    case 14:
-        return CompileShader(ShaderRasteriseUseTextureModulate[1], ComputeRendererShaders::Rasterise, {"Rasterise", "WBuffer", "UseTexture", "Modulate"});
-    case 15:
-        return CompileShader(ShaderRasteriseUseTextureToon[0], ComputeRendererShaders::Rasterise, {"Rasterise", "ZBuffer", "UseTexture", "Toon"});
-    case 16:
-        return CompileShader(ShaderRasteriseUseTextureToon[1], ComputeRendererShaders::Rasterise, {"Rasterise", "WBuffer", "UseTexture", "Toon"});
-    case 17:
-        return CompileShader(ShaderRasteriseUseTextureHighlight[0], ComputeRendererShaders::Rasterise, {"Rasterise", "ZBuffer", "UseTexture", "Highlight"});
-    case 18:
-        return CompileShader(ShaderRasteriseUseTextureHighlight[1], ComputeRendererShaders::Rasterise, {"Rasterise", "WBuffer", "UseTexture", "Highlight"});
-    case 19:
-        return CompileShader(ShaderRasteriseShadowMask[0], ComputeRendererShaders::Rasterise, {"Rasterise", "ZBuffer", "ShadowMask"});
-    case 20:
-        return CompileShader(ShaderRasteriseShadowMask[1], ComputeRendererShaders::Rasterise, {"Rasterise", "WBuffer", "ShadowMask"});
-    case 21:
-        return CompileShader(ShaderClearCoarseBinMask, ComputeRendererShaders::ClearCoarseBinMask, {"ClearCoarseBinMask"});
-    case 22:
-        return CompileShader(ShaderClearIndirectWorkCount, ComputeRendererShaders::ClearIndirectWorkCount, {"ClearIndirectWorkCount"});
-    case 23:
-        return CompileShader(ShaderCalculateWorkListOffset, ComputeRendererShaders::CalcOffsets, {"CalculateWorkOffsets"});
-    case 24:
-        return CompileShader(ShaderSortWork, ComputeRendererShaders::SortWork, {"SortWork"});
-    case 25:
-        return CompileShader(ShaderFinalPass[0], ComputeRendererShaders::FinalPass, {"FinalPass"});
-    case 26:
-        return CompileShader(ShaderFinalPass[1], ComputeRendererShaders::FinalPass, {"FinalPass", "EdgeMarking"});
-    case 27:
-        return CompileShader(ShaderFinalPass[2], ComputeRendererShaders::FinalPass, {"FinalPass", "Fog"});
-    case 28:
-        return CompileShader(ShaderFinalPass[3], ComputeRendererShaders::FinalPass, {"FinalPass", "EdgeMarking", "Fog"});
-    case 29:
-        return CompileShader(ShaderFinalPass[4], ComputeRendererShaders::FinalPass, {"FinalPass", "AntiAliasing"});
-    case 30:
-        return CompileShader(ShaderFinalPass[5], ComputeRendererShaders::FinalPass, {"FinalPass", "AntiAliasing", "EdgeMarking"});
-    case 31:
-        return CompileShader(ShaderFinalPass[6], ComputeRendererShaders::FinalPass, {"FinalPass", "AntiAliasing", "Fog"});
-    case 32:
-        return CompileShader(ShaderFinalPass[7], ComputeRendererShaders::FinalPass, {"FinalPass", "AntiAliasing", "EdgeMarking", "Fog"});
-    default:
-        __builtin_unreachable();
-        return false;
-    }
 }
 
 std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
@@ -655,7 +220,7 @@ ComputeRenderer::~ComputeRenderer()
     Hash3DFull.reset();
     DepthCounter.reset();
 #endif
-    DropPaceFences();
+    PaceFences.Drop();
     Texcache.Reset();
 
     std::pair<GLint64, GLuint> buffers[] = {
@@ -724,60 +289,6 @@ ComputeRenderer::~ComputeRenderer()
     OpenGL::ReleaseShaderCache();
 }
 
-void ComputeRenderer::DeleteShaders()
-{
-    std::initializer_list<GLuint*> allPrograms =
-    {
-        &ShaderInterpXSpans[0],
-        &ShaderInterpXSpans[1],
-        &ShaderBinCombined,
-        &ShaderDepthBlend[0],
-        &ShaderDepthBlend[1],
-        &ShaderRasteriseNoTexture[0],
-        &ShaderRasteriseNoTexture[1],
-        &ShaderRasteriseNoTextureToon[0],
-        &ShaderRasteriseNoTextureToon[1],
-        &ShaderRasteriseNoTextureHighlight[0],
-        &ShaderRasteriseNoTextureHighlight[1],
-        &ShaderRasteriseUseTextureDecal[0],
-        &ShaderRasteriseUseTextureDecal[1],
-        &ShaderRasteriseUseTextureModulate[0],
-        &ShaderRasteriseUseTextureModulate[1],
-        &ShaderRasteriseUseTextureToon[0],
-        &ShaderRasteriseUseTextureToon[1],
-        &ShaderRasteriseUseTextureHighlight[0],
-        &ShaderRasteriseUseTextureHighlight[1],
-        &ShaderRasteriseShadowMask[0],
-        &ShaderRasteriseShadowMask[1],
-        &ShaderClearCoarseBinMask,
-        &ShaderClearIndirectWorkCount,
-        &ShaderCalculateWorkListOffset,
-        &ShaderSortWork,
-        &ShaderFinalPass[0],
-        &ShaderFinalPass[1],
-        &ShaderFinalPass[2],
-        &ShaderFinalPass[3],
-        &ShaderFinalPass[4],
-        &ShaderFinalPass[5],
-        &ShaderFinalPass[6],
-        &ShaderFinalPass[7],
-    };
-    // Clear program names after deleting: they are shared with the frontend, and a stale name could free a reused program.
-    for (GLuint* program : allPrograms)
-    {
-        glDeleteProgram(*program);
-        *program = 0;
-    }
-    // SporkGL's, which the next batch builds again with its targets
-    DeleteSporkPrograms();
-    // computefuse's, built again at their next use
-    DeleteFusePrograms();
-#ifdef MELONADE_DEBUG_TOOLS
-    // the next programs' first dispatches count again (COMPSLOW)
-    DispatchedPrograms.clear();
-#endif
-}
-
 int ComputeRenderer::ResolveCaptureSpinUs(int requested) const noexcept
 {
     return requested >= 0 ? std::min(requested, 20000) : (IsTegra ? 0 : 6000);
@@ -822,7 +333,7 @@ void ComputeRenderer::Reset(GPU& gpu)
     CurGLCompositor.ResetShadow2D();
     ClearBitmapDirty = 0x3;
     DropEarlyCapture();
-    DropPaceFences();
+    PaceFences.Drop();
     ResetPace();
 }
 
@@ -867,6 +378,15 @@ static int InternalWidthFor(int width, int margin, int scale, int tileSize)
            ((width * scale / tileSize) * tileLines) % clearLocalSize != 0)
         width++;
     return width;
+}
+
+// A DS 15-bit color as the programs' 6-bit channels, r | g << 8 | b << 16; a channel above 0 gets 1 more, so 31 becomes 63.
+static u32 Color6(u32 color)
+{
+    u32 r = (color << 1) & 0x3E; if (r) r++;
+    u32 g = (color >> 4) & 0x3E; if (g) g++;
+    u32 b = (color >> 9) & 0x3E; if (b) b++;
+    return r | (g << 8) | (b << 16);
 }
 
 // debug.melonade.computetile: the size it forces, 0 for none
@@ -949,22 +469,14 @@ bool ComputeRenderer::BuffersFit(int width, int margin, int scale) const noexcep
     return MaxBufferSize <= 0 || largestBuffer <= MaxBufferSize;
 }
 
+// TargetFits is true for the native width, so only a wide width that does not fit is logged.
 int ComputeRenderer::ResolveViewWidth(int width, int scale) noexcept
 {
-    if (width == WideMelon::NativeWidth)
-        return width;
-
-    if (!TargetFits(width, scale))
-    {
+    bool fits = TargetFits(width, scale);
+    if (!fits)
         Platform::Log(Platform::LogLevel::Warn, "WideMelon: %dx%d does not fit in %d or its buffers in %lld bytes, using native width\n",
             width, scale, MaxTargetWidth, (long long)MaxBufferSize);
-        return WideMelon::NativeWidth;
-    }
-
-    if (!CurGLCompositor.PrepareWide())
-        return WideMelon::NativeWidth;
-
-    return width;
+    return ResolveWideViewWidth(width, fits, CurGLCompositor);
 }
 
 int ComputeRenderer::ResolveViewMargin(int margin, int width, int scale) noexcept
@@ -1159,7 +671,7 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
     glDeleteTextures(1, &SpareFramebuffer);
     KeptFramebuffer = SpareFramebuffer = 0;
     DropEarlyCapture();
-    DropPaceFences();
+    PaceFences.Drop();
 
     if (Framebuffer != 0)
         glDeleteTextures(1, &Framebuffer);
@@ -1197,422 +709,6 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
 #else
     (void)tileAllocNs;
     (void)spanAllocNs;
-#endif
-}
-
-ComputeWorkRooms::Key ComputeRenderer::RoomKey() const noexcept
-{
-    // the margin in the width's upper bits, so a target without one has the key it always had
-    return { RoomGameCode, RoomHeaderCRC, (u32)ScaleFactor, (u32)TileSize, (u32)TileLayers, (u32)TargetWidth | ((u32)TargetMargin << 16),
-        (u32)MaxWorkTiles, (u32)YSpanIndices.size() };
-}
-
-// Tile memory layouts for ComputeOpt bits 7 and 8: three layers, PackAttr, or OneTileBuffer when it fits a storage block.
-int ComputeRenderer::TileLayersFor(int optMask) const noexcept
-{
-    if (!(optMask & ComputeOpt_PackAttr))
-        return tilememoryLayer_Num;
-
-    s64 oneBuffer = (s64)MaxWorkTiles * TileSize * TileSize * 8;
-    bool fits = oneBuffer <= INT32_MAX && (MaxBufferSize <= 0 || oneBuffer <= MaxBufferSize);
-    return ((optMask & ComputeOpt_OneTileBuffer) && fits) ? 1 : 2;
-}
-
-// glBufferData for the growing work buffers; drain GL errors first and check GL_BUFFER_SIZE after OUT_OF_MEMORY.
-static bool WorkBufferData(GLenum target, GLsizeiptr size, const char* what)
-{
-    // a lost context can keep returning errors, so this stops somewhere
-    for (int i = 0; i < 16; i++)
-    {
-        GLenum old = glGetError();
-        if (old == GL_NO_ERROR)
-            break;
-#ifdef MELONADE_DEBUG_TOOLS
-        Platform::Log(Platform::LogLevel::Warn, "COMPGLERR 0x%04x before the %s allocation\n", old, what);
-#endif
-    }
-
-    glBufferData(target, size, nullptr, GL_DYNAMIC_DRAW);
-    GLenum err = glGetError();
-    GLint64 real = -1;
-    glGetBufferParameteri64v(target, GL_BUFFER_SIZE, &real);
-    if (err == GL_NO_ERROR && real == (GLint64)size)
-        return true;
-
-#ifdef MELONADE_DEBUG_TOOLS
-    Platform::Log(Platform::LogLevel::Warn, "COMPGROW %s failed: %lld bytes, buffer has %lld, error 0x%04x\n",
-        what, (long long)size, (long long)real, err);
-#else
-    // the 1st, 2nd, 4th, 8th... failure, which the backoff in GrowWorkBuffers spaces out anyway
-    static u32 failures = 0;
-    failures++;
-    if ((failures & (failures - 1)) == 0)
-        Platform::Log(Platform::LogLevel::Warn, "Compute renderer: no GPU memory for the %s (%lld bytes), 3D frames that need it are skipped (%u failures)\n",
-            what, (long long)size, failures);
-#endif
-    return false;
-}
-
-// Give the tile layers and X span buffers 4 bytes, which frees their storage on Adreno, until allocated.
-void ComputeRenderer::ShrinkWorkBuffers() noexcept
-{
-    ShrinkTileMemory();
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, XSpanSetupMemory);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
-    glBindBuffer(GL_TEXTURE_BUFFER, YSpanIndicesTextureMemory);
-    glBufferData(GL_TEXTURE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
-    // SporkGL's row ranges (GPU::SporkRowBin) go with the X spans
-    if (SporkRowBinBuffer)
-    {
-        glBindBuffer(GL_TEXTURE_BUFFER, SporkRowBinBuffer);
-        glBufferData(GL_TEXTURE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
-    }
-    XSpanRoom = 0;
-}
-
-void ComputeRenderer::ShrinkTileMemory() noexcept
-{
-    for (int i = 0; i < TileLayersAlloc; i++)
-    {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, TileMemory[i]);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
-    }
-    TileLayersAlloc = 0;
-    WorkTileRoom = 0;
-}
-
-ComputeRenderer::ComputeWorkSizes ComputeRenderer::ComputeWorkBytes() const noexcept
-{
-    const s64 tiles = (s64)TilesPerLine*TileLines;
-    ComputeWorkSizes sizes;
-    // DepthBlend's 6 words a pixel (ResultValue)
-    sizes.FinalTile = (s64)4*3*2*ScreenWidth*ScreenHeight;
-    sizes.BinResult = sizeof(BinResultHeader)
-        + tiles*CoarseBinStride*4 // BinnedMaskCoarse
-        + tiles*BinStride*4 // BinnedMask
-        + tiles*BinStride*4; // WorkOffsets
-    // the unsorted and the sorted ones, a uvec2 each
-    sizes.WorkDesc = (s64)MaxWorkTiles*2*4*2;
-    return sizes;
-}
-
-// Allocate the final tile memory, bin results and work descriptions; checked in SporkGL, plain in Compute.
-bool ComputeRenderer::AllocComputeBuffers(bool checked)
-{
-    const ComputeWorkSizes sizes = ComputeWorkBytes();
-    auto data = [checked](GLuint buffer, s64 size, const char* what)
-    {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
-        if (checked)
-            return WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)size, what);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)size, nullptr, GL_DYNAMIC_DRAW);
-        return true;
-    };
-    bool ok = data(FinalTileMemory, sizes.FinalTile, "final tile memory");
-    ok = data(BinResultMemory, sizes.BinResult, "bin results") && ok;
-    ok = data(WorkDescMemory, sizes.WorkDesc, "work descriptions") && ok;
-    return ok;
-}
-
-// Tile memory at the starting room: the remembered one when bigger and allocated, else 6 work tiles a tile.
-void ComputeRenderer::AllocStartTileMemory()
-{
-    int startTiles = TilesPerLine*TileLines*6;
-    if (!(RememberedWorkTiles > startTiles && AllocTileMemory(std::min(RememberedWorkTiles, MaxWorkTiles))))
-        AllocTileMemory(startTiles);
-}
-
-// First Compute render after SporkGL: allocate the work buffers as ResizeTargets would; retry later on failure.
-void ComputeRenderer::AllocComputeWork()
-{
-    ComputeWorkAlloc = AllocComputeBuffers(true);
-    if (WorkTileRoom == 0 && !FuseSkipsTileMemory())
-        AllocStartTileMemory();
-    else if (WorkTileRoom == 0)
-        StubTileMemory();
-    AllocRetryWait = ComputeWorkAlloc ? 0 : std::clamp(AllocRetryWait * 2, 16, 512);
-    AllocRetryIn = AllocRetryWait;
-}
-
-// Give the work buffers 4 bytes to free their storage on Adreno, the tile memory first.
-void ComputeRenderer::FreeComputeWork() noexcept
-{
-    ShrinkTileMemory();
-    for (GLuint buffer : { FinalTileMemory, BinResultMemory, WorkDescMemory })
-    {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
-    }
-    ComputeWorkAlloc = false;
-}
-
-// Tile memory layers sized for this many work tiles; unused layers get no storage and old ones are shrunk.
-bool ComputeRenderer::AllocTileMemory(int workTiles)
-{
-    WorkTileRoom = workTiles;
-    for (int i = TileLayers; i < TileLayersAlloc; i++)
-    {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, TileMemory[i]);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
-    }
-    TileLayersAlloc = TileLayers;
-
-    GLsizeiptr size = (GLsizeiptr)TileLayerBytes(workTiles);
-    for (int i = 0; i < TileLayers; i++)
-    {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, TileMemory[i]);
-        if (!WorkBufferData(GL_SHADER_STORAGE_BUFFER, size, "tile memory"))
-        {
-            WorkTileRoom = 0;
-            return false;
-        }
-    }
-    return true;
-}
-
-// X spans and the setup indices they come from, one each per span; the room is 0 if either fails.
-bool ComputeRenderer::AllocXSpans(int spans)
-{
-    XSpanRoom = spans;
-    glBindBuffer(GL_TEXTURE_BUFFER, YSpanIndicesTextureMemory);
-    bool ok = WorkBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)spans*2*4, "setup indices");
-
-    if (ok)
-    {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, XSpanSetupMemory);
-        ok = WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizeof(SpanSetupX)*spans, "x spans");
-    }
-    // SporkGL's row ranges, a word per span, made only with the path on.
-    if (ok && SporkRowBinBuffer)
-    {
-        glBindBuffer(GL_TEXTURE_BUFFER, SporkRowBinBuffer);
-        ok = WorkBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)spans*4, "row bins");
-        glBindTexture(GL_TEXTURE_BUFFER, SporkRowBinTex);
-        glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, SporkRowBinBuffer);
-    }
-
-    glBindTexture(GL_TEXTURE_BUFFER, YSpanIndicesTexture);
-    glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA16UI, YSpanIndicesTextureMemory);
-    if (!ok)
-        XSpanRoom = 0;
-    return ok;
-}
-
-void ComputeRenderer::GrowWorkBuffers(u32 workTiles, u32 spans)
-{
-    auto roomFor = [](u32 need, int step, int max, bool headroom)
-    {
-        s64 room = (s64)need + (headroom ? need / 4 : 0);
-        room = (room + step - 1) / step * step;
-        return (int)std::min(room, (s64)max);
-    };
-    auto grow = [this](bool (ComputeRenderer::*alloc)(int), int oldRoom, int room, int exact)
-    {
-        if ((this->*alloc)(room))
-            return true;
-        if (exact < room && (this->*alloc)(exact))
-            return true;
-        if (oldRoom > 0)
-            (this->*alloc)(oldRoom);
-        return false;
-    };
-
-    // binning stops at MaxWorkTiles, the most there is room for
-    u32 workNeed = std::min(workTiles, (u32)MaxWorkTiles);
-    int maxSpans = (int)YSpanIndices.size();
-    spans = std::min(spans, (u32)maxSpans);
-    if (workNeed <= (u32)WorkTileRoom && spans <= (u32)XSpanRoom)
-        return;
-    if (GrowRetryIn > 0)
-    {
-        GrowRetryIn--;
-        return;
-    }
-
-    bool failed = false;
-    if (workNeed > (u32)WorkTileRoom)
-    {
-        // a step is a layer: one work tile for every tile
-        int step = TilesPerLine*TileLines;
-        int room = roomFor(workNeed, step, MaxWorkTiles, true);
-        int oldRoom = WorkTileRoom;
-        [[maybe_unused]] s64 start = SteadyNowNs();
-        failed |= !grow(&ComputeRenderer::AllocTileMemory, oldRoom, room, roomFor(workNeed, step, MaxWorkTiles, false));
-        // Wall-clock time of the allocation calls, then the new storage is written once (ComputeWarm).
-        [[maybe_unused]] double allocMs = (SteadyNowNs() - start) / 1e6;
-        [[maybe_unused]] double touchMs = -1;
-        u64 touchBytes = 0;
-        if (WarmEnabled && WorkTileRoom > oldRoom)
-            touchMs = TouchBuffers({ TileMemory[0], TileMemory[1], TileMemory[2] }, touchBytes);
-#ifdef MELONADE_DEBUG_TOOLS
-        Platform::Log(Platform::LogLevel::Info, "COMPGROW worktiles %d->%d of %d bound=%u scale=%d tile=%d ms=%.1f touch=%.1f bytes=%llu\n",
-            oldRoom, room, MaxWorkTiles, workTiles, ScaleFactor, TileSize, allocMs, touchMs, (unsigned long long)touchBytes);
-        if (WorkTileRoom != room)
-            Platform::Log(Platform::LogLevel::Warn, "COMPGROW worktiles wanted %d, has %d (was %d)\n",
-                room, WorkTileRoom, oldRoom);
-#endif
-    }
-
-    if (spans > (u32)XSpanRoom)
-    {
-        // a 64th of the most, a multiple of 32
-        int step = maxSpans / 64;
-        int room = roomFor(spans, step, maxSpans, true);
-        int oldRoom = XSpanRoom;
-        [[maybe_unused]] s64 start = SteadyNowNs();
-        failed |= !grow(&ComputeRenderer::AllocXSpans, oldRoom, room, roomFor(spans, step, maxSpans, false));
-        [[maybe_unused]] double allocMs = (SteadyNowNs() - start) / 1e6;
-        [[maybe_unused]] double touchMs = -1;
-        u64 touchBytes = 0;
-        if (WarmEnabled && XSpanRoom > oldRoom)
-            touchMs = TouchBuffers({ XSpanSetupMemory, YSpanIndicesTextureMemory }, touchBytes);
-#ifdef MELONADE_DEBUG_TOOLS
-        Platform::Log(Platform::LogLevel::Info, "COMPGROW xspans %d->%d of %d need=%u scale=%d ms=%.1f touch=%.1f bytes=%llu\n",
-            oldRoom, room, maxSpans, spans, ScaleFactor, allocMs, touchMs, (unsigned long long)touchBytes);
-        if (XSpanRoom != room)
-            Platform::Log(Platform::LogLevel::Warn, "COMPGROW xspans wanted %d, has %d (was %d)\n",
-                room, XSpanRoom, oldRoom);
-#endif
-    }
-
-    // from 16 grows (a quarter second while every frame tries) up to 512
-    GrowRetryWait = failed ? std::clamp(GrowRetryWait * 2, 16, 512) : 0;
-    GrowRetryIn = GrowRetryWait;
-
-    // Remember the rooms that were all allocated so the next start of this game begins there.
-    if (UseRooms && !RoomsKeyChanged)
-    {
-        ComputeWorkRooms::Remember(RoomKey(), WorkTileRoom, XSpanRoom);
-        // and AllocComputeWork starts at it too, as Remember keeps the bigger room
-        RememberedWorkTiles = std::max(RememberedWorkTiles, WorkTileRoom);
-    }
-}
-
-#ifdef MELONADE_DEBUG_TOOLS
-void ComputeRenderer::SlowLap(s64& phase) noexcept
-{
-    s64 now = SteadyNowNs();
-    phase += now - SlowLast;
-    SlowLast = now;
-}
-
-void ComputeRenderer::NoteProgram(GLuint program)
-{
-    if (std::find(DispatchedPrograms.begin(), DispatchedPrograms.end(), program) != DispatchedPrograms.end())
-        return;
-    DispatchedPrograms.push_back(program);
-    SlowFirsts++;
-}
-
-// Log one line for a RenderFrame over 30 ms, 20 at most per run.
-void ComputeRenderer::LogSlow(int numPolygons, u32 numVariants, u32 tileBound, int setupIndices) noexcept
-{
-    static int logged = 0;
-    s64 total = SteadyNowNs() - RenderFrameStartNs;
-    if (total <= 30000000 || logged >= 20)
-        return;
-    logged++;
-    auto ms = [](s64 ns) { return ns / 1e6; };
-    Platform::Log(Platform::LogLevel::Info, "COMPSLOW ms=%.1f pace=%.1f resize=%.1f warm=%.1f texcache=%.1f clearbmp=%.1f setup=%.1f texget=%.1f grow=%.1f upload=%.1f bin=%.1f rast=%.1f final=%.1f end=%.1f polys=%d variants=%u firsts=%d worktiles=%u/%d spans=%d/%d scale=%d tile=%d computewarm=%d\n",
-        ms(total), ms(Slow.Pace), ms(Slow.Resize), ms(Slow.Warm), ms(Slow.Texcache), ms(Slow.ClearBitmap), ms(Slow.Setup - Slow.TexGet), ms(Slow.TexGet),
-        ms(Slow.Grow), ms(Slow.Upload), ms(Slow.Bin), ms(Slow.Rast), ms(Slow.Final), ms(Slow.End), numPolygons, numVariants, SlowFirsts,
-        tileBound, WorkTileRoom, setupIndices, XSpanRoom, ScaleFactor, TileSize, WarmEnabled ? 1 : 0);
-}
-
-#endif
-
-// A program that writes 0 to every word of binding 0; compiled once per renderer, not one of the 33.
-bool ComputeRenderer::WarmZeroReady(OpenGL::ShaderCacheStats* cache)
-{
-    if (ShaderWarmZero == 0 && !WarmZeroFailed)
-    {
-        static const char* const source = R"(#version 320 es
-layout (local_size_x = 64) in;
-layout (std430, binding = 0) writeonly buffer ZeroBuffer
-{
-    uint Words[];
-};
-layout (location = 0) uniform uint WordCount;
-void main()
-{
-    uint i = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64u + gl_LocalInvocationIndex;
-    if (i < WordCount)
-        Words[i] = 0u;
-}
-)";
-        WarmZeroFailed = !OpenGL::CompileComputeProgram(ShaderWarmZero, source, "WarmZero", cache);
-        static bool warned = false;
-        if (WarmZeroFailed && !warned)
-        {
-            warned = true;
-            Platform::Log(Platform::LogLevel::Warn, "Compute renderer: the zero program didn't compile, so the work buffers aren't written ahead of the first renders\n");
-        }
-    }
-    return ShaderWarmZero != 0;
-}
-
-// Queue the zero program over a buffer's storage and return its size, or 0 if none or over a storage block.
-u64 ComputeRenderer::ZeroBuffer(GLuint buffer) noexcept
-{
-    if (buffer == 0)
-        return 0;
-    GLint64 size = 0;
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
-    glGetBufferParameteri64v(GL_SHADER_STORAGE_BUFFER, GL_BUFFER_SIZE, &size);
-    if (size < 4 || (MaxBufferSize > 0 && size > MaxBufferSize))
-        return 0;
-    u64 groups = ((u64)size / 4 + 63) / 64;
-    u64 x = std::min<u64>(groups, 65535);
-    u64 y = (groups + x - 1) / x;
-    if (y > 65535)
-        return 0;
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
-    // the last row of groups goes past the end, so the program stops at the buffer's words
-    glUniform1ui(0, (GLuint)((u64)size / 4));
-    glDispatchCompute((GLuint)x, (GLuint)y, 1);
-    return (u64)size;
-}
-
-// Write every byte of these buffers once on the GPU so page commits happen before the first render.
-double ComputeRenderer::TouchBuffers(std::initializer_list<GLuint> buffers, u64& bytes) noexcept
-{
-    bytes = 0;
-    if (!WarmZeroReady(nullptr))
-        return -1;
-#ifdef MELONADE_DEBUG_TOOLS
-    glFinish();
-    s64 start = SteadyNowNs();
-#endif
-    glUseProgram(ShaderWarmZero);
-    for (GLuint buffer : buffers)
-        bytes += ZeroBuffer(buffer);
-    // Later renders read and write them as storage and upload the setup indices with glBufferSubData.
-    glMemoryBarrier(GL_ALL_BARRIER_BITS);
-    // RenderFrame binds its own before every dispatch, this is what it leaves there
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, RenderPolygonMemory);
-#ifdef MELONADE_DEBUG_TOOLS
-    glFinish();
-    return (SteadyNowNs() - start) / 1e6;
-#else
-    return 0;
-#endif
-}
-
-// ComputeWarm writes every work buffer once; none holds data a render reads before writing it.
-void ComputeRenderer::Warm()
-{
-    u64 bytes = 0;
-    // Skip rooms of 0 (failed allocations), unused tile layers and buffers without storage.
-    auto layer = [this](int i) { return WorkTileRoom > 0 && i < TileLayers ? TileMemory[i] : 0; };
-    GLuint xspans = XSpanRoom > 0 ? XSpanSetupMemory : 0;
-    GLuint setupIndices = XSpanRoom > 0 ? YSpanIndicesTextureMemory : 0;
-    auto work = [this](GLuint buffer) { return ComputeWorkAlloc ? buffer : 0; };
-    [[maybe_unused]] double memoryMs = TouchBuffers({ layer(0), layer(1), layer(2), xspans, setupIndices,
-        work(FinalTileMemory), work(BinResultMemory), work(WorkDescMemory) }, bytes);
-
-#ifdef MELONADE_DEBUG_TOOLS
-    Platform::Log(Platform::LogLevel::Info, "COMPWARM memory=%.1f bytes=%llu scale=%d width=%d tile=%d worktiles=%d xspans=%d\n",
-        memoryMs, (unsigned long long)bytes, ScaleFactor, TargetWidth, TileSize, WorkTileRoom, XSpanRoom);
 #endif
 }
 
@@ -1850,173 +946,18 @@ s32 ComputeRenderer::WideVertexY(s32 hiresy) const
     return HiresCoordinates ? (y * ScaleFactor) >> 4 : (y >> 4) * ScaleFactor;
 }
 
-#ifdef MELONADE_DEBUG_TOOLS
-// Manage the computetimers, computepeaks and computesync stats at each RenderFrame start.
-void ComputeRenderer::UpdateStats(const GPU& gpu)
-{
-    bool sync = gpu.ComputeSync;
-    bool timers = gpu.ComputeTimers && !sync;
-    bool peaks = gpu.ComputePeaks && !sync;
-    if (!Stats || Stats->WantTimers != timers || Stats->WantPeaks != peaks || Stats->Sync != sync)
-    {
-        Stats.reset();
-        if (!timers && !peaks && !sync)
-            return;
-        Stats = std::make_unique<ComputeStats>(timers, peaks, sync);
-    }
-
-    Stats->FrameStart(RenderFrameStartNs, ScaleFactor, TileSize, (u32)MaxWorkTiles, (u32)WorkTileRoom,
-        (u32)YSpanIndices.size(), (u32)XSpanRoom, (u32)YSpanSetupLimit, (u32)MaxVariants);
-}
-
-// computedepth: rebuild the two DepthBlend programs with or without counters when it toggles.
-void ComputeRenderer::UpdateDepthStats(const GPU& gpu)
-{
-    bool want = gpu.ComputeDepthStats && !DepthStatsFailed;
-    if (want != DepthStatsOn)
-    {
-        if (want)
-        {
-            // the counters take the SSBO binding after the ones the passes use (0 to 7)
-            GLint bindings = 0, computeBlocks = 0;
-            glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
-            glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &computeBlocks);
-            if (bindings <= (GLint)ComputeDepthCounter::Binding)
-            {
-                Platform::Log(Platform::LogLevel::Warn, "COMPDEPTH: no free SSBO binding (GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS=%d), staying off\n", bindings);
-                DepthStatsFailed = true;
-                return;
-            }
-            Platform::Log(Platform::LogLevel::Info, "COMPDEPTH: DepthBlend counts its work (bindings=%d computeblocks=%d)\n", bindings, computeBlocks);
-        }
-
-        // both builds first, and only both replace the ones there are
-        DepthStatsOn = want;
-        bool cache = UseShaderCache;
-        UseShaderCache = false;
-        GLuint programs[2] {};
-        bool built = CompileShader(programs[0], ComputeRendererShaders::DepthBlend, {"DepthBlend", "ZBuffer"})
-            && CompileShader(programs[1], ComputeRendererShaders::DepthBlend, {"DepthBlend", "WBuffer"});
-        UseShaderCache = cache;
-        // CompileShader turns DepthStatsOn off when the source didn't take the counters
-        if (built && DepthStatsOn == want)
-        {
-            for (int i = 0; i < 2; i++)
-            {
-                glDeleteProgram(ShaderDepthBlend[i]);
-                ShaderDepthBlend[i] = programs[i];
-            }
-        }
-        else
-        {
-            // a failed build leaves 0, which glDeleteProgram ignores
-            glDeleteProgram(programs[0]);
-            glDeleteProgram(programs[1]);
-            if (want)
-            {
-                if (!built)
-                    Platform::Log(Platform::LogLevel::Warn, "COMPDEPTH: DepthBlend with the counters didn't build, staying off\n");
-                DepthStatsFailed = true;
-            }
-            // the programs there are stay, built the way DepthStatsOn was before
-            DepthStatsOn = !want;
-        }
-
-        // DepthBlend is rebuilt outside a batch, so the missing count is kept up to date here too.
-        int missing = CountMissingPrograms();
-        if (missing != MissingPrograms)
-        {
-            MissingPrograms = missing;
-            MissingLogged = false;
-        }
-    }
-
-    if (DepthStatsOn && !DepthCounter)
-        DepthCounter = std::make_unique<ComputeDepthCounter>();
-    else if (!DepthStatsOn)
-        DepthCounter.reset();
-    if (DepthCounter)
-        DepthCounter->FrameStart(SteadyNowNs(), ScaleFactor);
-}
-
-// Hash3DLogging hashes the low-res image display capture reads back.
-void ComputeRenderer::QueueHash3D(GPU& gpu, u32 frame)
-{
-    if (!Hash3D)
-        Hash3D = std::make_unique<Hash3DReadback>(false);
-
-    GLint readFB = 0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFB);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, CaptureFrameBuffer);
-    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, LowResFramebuffer, 0);
-    Hash3D->Queue(frame);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)readFB);
-}
-
-// Hash3DFullLogging hashes the final pass's full-resolution RGBA8 image without tile rounding.
-void ComputeRenderer::QueueHash3DFull(GPU& gpu, u32 frame)
-{
-    int width = TargetWidth * ScaleFactor, height = OutputHeight;
-    if (width <= 0 || height <= 0 || !Framebuffer || Hash3DFullFailed)
-        return;
-    if (!Hash3DFull || Hash3DFull->Width != width || Hash3DFull->Height != height)
-    {
-        if (Hash3DFull)
-            Hash3DFull->DropPending("resize");
-        Hash3DFull = std::make_unique<Hash3DReadback>(false, width, height);
-        if (!Hash3DFull->Allocated)
-        {
-            // off for the session: a ring that doesn't fit now wouldn't later either
-            Platform::Log(Platform::LogLevel::Warn, "HASH3DF alloc_failed size=%dx%d slots=%d, off until the renderer is made again\n",
-                width, height, Hash3DFull->Slots);
-            Hash3DFull->DropPending("allocfailed");
-            Hash3DFull.reset();
-            Hash3DFullFailed = true;
-            return;
-        }
-    }
-
-    GLint readFB = 0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFB);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, CaptureFrameBuffer);
-    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, Framebuffer, 0);
-    Hash3DFull->Queue(frame);
-    // the capture readback and HASH3D read the low res image through it
-    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, LowResFramebuffer, 0);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)readFB);
-}
-#endif
-
-void ComputeRenderer::DropPaceFences() noexcept
-{
-    for (int i = 0; i < PaceFenceCount; i++)
-        glDeleteSync(PaceFences[i]);
-    PaceFenceCount = 0;
-}
-
-// the oldest count fences are done with
-void ComputeRenderer::PopPaceFences(int count) noexcept
-{
-    for (int i = 0; i < count; i++)
-        glDeleteSync(PaceFences[i]);
-    PaceFenceCount -= count;
-    std::copy(PaceFences + count, PaceFences + count + PaceFenceCount, PaceFences);
-}
-
 // ComputePace drops finished fences in order and logs once a second; a failed poll counts as done.
 void ComputeRenderer::UpdatePace(const GPU& gpu) noexcept
 {
     if (gpu.ComputePace == 0)
     {
-        DropPaceFences();
+        PaceFences.Drop();
         return;
     }
 
-    int done = 0;
-    while (done < PaceFenceCount && glClientWaitSync(PaceFences[done], 0, 0) != GL_TIMEOUT_EXPIRED)
-        done++;
-    PopPaceFences(done);
-    PaceLog.MaxPending = std::max(PaceLog.MaxPending, PaceFenceCount);
+    // its fences never go stale, so the poll needs no time
+    PaceFences.PollDone(0);
+    PaceLog.MaxPending = std::max(PaceLog.MaxPending, PaceFences.Count);
 
     // Debug only (computepace): once a second, renders submitted, skipped, kept, redraws, waits and timeouts.
     if (!gpu.ComputePaceLog)
@@ -2041,79 +982,27 @@ void ComputeRenderer::WaitForPace() noexcept
     s64 start = SteadyNowNs();
     s64 deadline = start + 100000000;
     PaceLog.Waits++;
-    while (PaceFenceCount > 1)
-    {
-        s64 now = SteadyNowNs();
-        if (now >= deadline)
-        {
-            PaceLog.Timeouts++;
-            break;
-        }
-
-        if (glClientWaitSync(PaceFences[0], 0, (GLuint64)(deadline - now)) != GL_TIMEOUT_EXPIRED)
-            PopPaceFences(1);
-    }
+    u32 stale = 0;
+    if (!PaceFences.WaitUntilOneLeft(deadline, stale))
+        PaceLog.Timeouts++;
     PaceLog.WaitNs += SteadyNowNs() - start;
-}
-
-void ComputeRenderer::LogWhy(const GPU& gpu) noexcept
-{
-    s64 now = SteadyNowNs();
-    if (WhyLog.StartNs == 0)
-        WhyLog.StartNs = now;
-    if (now - WhyLog.StartNs < 1000000000)
-        return;
-
-    static const char* const names[Why_Count] = {"flush", "regs", "halfcam", "other", "texinval", "texdirty", "clrbmp", "force", "stale"};
-    char causes[256];
-    int length = 0;
-    for (int i = 0; i < Why_Count; i++)
-    {
-        length += snprintf(causes + length, sizeof(causes) - length, " %s=%u/%u", names[i], WhyLog.Cause[i], WhyLog.Sole[i]);
-        if (i == Why_Flush)
-            length += snprintf(causes + length, sizeof(causes) - length, " flushsame=%u", WhyLog.FlushSame);
-    }
-    Platform::Log(Platform::LogLevel::Info, "COMPWHY frames=%u extra=%u renders=%u same=%u paced=%u texsaved=%u swapsaved=%u midsame=%u%s captured=%u opt=%d\n",
-        WhyLog.Frames, WhyLog.Extra, WhyLog.Renders, WhyLog.Same, WhyLog.Paced, WhyLog.TexSaved, WhyLog.SwapSaved,
-        gpu.GPU3D.MidScenesSame - WhyMidSameSeen, causes, WhyLog.Captured, OptMask);
-    WhyMidSameSeen = gpu.GPU3D.MidScenesSame;
-    WhyLog = {};
-    WhyLog.StartNs = now;
 }
 
 // A render cannot be left out if a capture may read it, targets or settings changed, HalfCamera needs it, or it is 0.5 s old.
 bool ComputeRenderer::CanSkipForPace(const GPU& gpu, bool keep, bool captured) const noexcept
 {
-    u32 captureCnt = gpu.GPU2D_A.CaptureCnt;
-    bool captureArmed = (captureCnt & (1u << 31)) && ((captureCnt >> 29) & 0x3) != 1;
-    bool halfCamIdle = gpu.GPU3D.GetHalfCamera() == 0
-        || ((OptMask & ComputeOpt_HalfCamPace) && gpu.GPU3D.CanHalfCameraSkipRender());
-    return gpu.VCount == 215 && !PaceRedraw && !ForceRender && !keep && !captured && !captureArmed
-        && halfCamIdle && SteadyNowNs() - PaceRenderNs < 500000000;
+    return AdaptiveSkipWhy(gpu, keep, captured) == 0;
 }
 
-// Adaptive3DCount guard bits; this mirrors CanSkipForPace term for term and must stay in step.
+// The failing guards of CanSkipForPace as AdaptiveWhy_* bits: the shared guards and ForceRender.
 u32 ComputeRenderer::AdaptiveSkipWhy(const GPU& gpu, bool keep, bool captured) const noexcept
 {
-    u32 captureCnt = gpu.GPU2D_A.CaptureCnt;
-    bool captureArmed = (captureCnt & (1u << 31)) && ((captureCnt >> 29) & 0x3) != 1;
     bool halfCamIdle = gpu.GPU3D.GetHalfCamera() == 0
         || ((OptMask & ComputeOpt_HalfCamPace) && gpu.GPU3D.CanHalfCameraSkipRender());
-    u32 why = 0;
-    if (gpu.VCount != 215 || PaceRedraw)
-        why |= 1u << AdaptiveWhy_Line;
+    u32 why = AdaptiveSharedWhy(gpu.VCount, PaceRedraw, keep, captured, gpu.GPU2D_A.CaptureCnt, halfCamIdle,
+        SteadyNowNs() - PaceRenderNs);
     if (ForceRender)
         why |= 1u << AdaptiveWhy_Force;
-    if (keep)
-        why |= 1u << AdaptiveWhy_Keep;
-    if (captured)
-        why |= 1u << AdaptiveWhy_Captured;
-    if (captureArmed)
-        why |= 1u << AdaptiveWhy_CaptureArmed;
-    if (!halfCamIdle)
-        why |= 1u << AdaptiveWhy_HalfCam;
-    if (SteadyNowNs() - PaceRenderNs >= 500000000)
-        why |= 1u << AdaptiveWhy_Old;
     return why;
 }
 
@@ -2136,313 +1025,6 @@ void ComputeRenderer::ResetPace() noexcept
     PaceStale = false;
     CapturedSinceRender = false;
     Cadence.Reset();
-}
-
-// One count of the COMPCHECK line plus the first few cases it counted.
-namespace
-{
-struct CheckCount
-{
-    const char* Name;
-    u32 Count = 0;
-    std::vector<std::string> Examples;
-
-    explicit CheckCount(const char* name) : Name(name) {}
-
-    __attribute__((format(printf, 2, 3))) void Fail(const char* fmt, ...)
-    {
-        Count++;
-        if (Examples.size() >= 3)
-            return;
-        char text[256];
-        va_list args;
-        va_start(args, fmt);
-        vsnprintf(text, sizeof(text), fmt, args);
-        va_end(args);
-        Examples.emplace_back(text);
-    }
-};
-
-// Copy a buffer range out through glMapBufferRange, as GLES has no glGetBufferSubData.
-bool CheckRead(GLuint buffer, size_t offset, size_t size, void* out)
-{
-    if (size == 0)
-        return true;
-    glBindBuffer(GL_COPY_READ_BUFFER, buffer);
-    const void* mapped = glMapBufferRange(GL_COPY_READ_BUFFER, (GLintptr)offset, (GLsizeiptr)size, GL_MAP_READ_BIT);
-    if (mapped)
-    {
-        memcpy(out, mapped, size);
-        glUnmapBuffer(GL_COPY_READ_BUFFER);
-    }
-    glBindBuffer(GL_COPY_READ_BUFFER, 0);
-    return mapped != nullptr;
-}
-}
-
-void ComputeRenderer::RunCheck(int numPolygons, u32 numVariants, int numSetupIndices, u32 totalTileBound)
-{
-    static_assert(sizeof(BinResultHeader) == 6160, "BinResultHeader must match the std430 BinResultBuffer header");
-    static_assert(sizeof(SpanSetupX) == 96, "SpanSetupX must match the std430 XSpanSetup");
-    static_assert(sizeof(SetupIndices) == 8, "SetupIndices must be 4 u16s, like the RGBA16UI texels");
-
-    s64 start = SteadyNowNs();
-    glMemoryBarrier(GL_ALL_BARRIER_BITS);
-    glFinish();
-
-    const int tiles = TilesPerLine * TileLines;
-    const int groups = (numPolygons + 31) / 32;
-    const int polyBits = PolyIdxBits();
-    const u32 polyMask = (1u << polyBits) - 1;
-
-    std::vector<u32> bin(sizeof(BinResultHeader) / 4 + (size_t)tiles * (CoarseBinStride + 2 * BinStride));
-    bool binOk = CheckRead(BinResultMemory, 0, bin.size() * 4, bin.data());
-    BinResultHeader header;
-    memcpy(&header, bin.data(), sizeof(header));
-    const u32* coarseMask = bin.data() + sizeof(BinResultHeader) / 4;
-    const u32* fineMask = coarseMask + (size_t)tiles * CoarseBinStride;
-    const u32* workOffset = fineMask + (size_t)tiles * BinStride;
-
-    u32 total = binOk ? header.VariantWorkCount[0*4+3] : 0;
-    u32 written = std::min(total, (u32)MaxWorkTiles);
-    std::vector<u32> unsorted((size_t)written * 2), sorted((size_t)written * 2);
-    bool workOk = binOk && CheckRead(WorkDescMemory, 0, unsorted.size() * 4, unsorted.data())
-        && CheckRead(WorkDescMemory, (size_t)MaxWorkTiles * 8, sorted.size() * 4, sorted.data());
-    std::vector<SpanSetupX> xspans(numSetupIndices);
-    bool xspanOk = CheckRead(XSpanSetupMemory, 0, xspans.size() * sizeof(SpanSetupX), xspans.data());
-
-    // The header check: total binning against the CPU's bound, fine mask bits, variant counts, sorted offsets.
-    u32 maskBits = 0, realSum = 0;
-    u32 offsetSum = binOk ? header.VariantWorkCount[1*4+3] : 0;
-    CheckCount coarseC("coarsemask"), offsetsC("offsetgaps"), countC("countmismatch");
-    if (binOk)
-    {
-        for (int t = 0; t < tiles; t++)
-        {
-            for (int g = 0; g < BinStride; g++)
-            {
-                u32 mask = g < groups ? fineMask[(size_t)t * BinStride + g] : 0;
-                maskBits += (u32)__builtin_popcount(mask);
-                bool coarse = (coarseMask[(size_t)t * CoarseBinStride + (g >> 5)] >> (g & 31)) & 1;
-                if (coarse != (mask != 0))
-                    coarseC.Fail("tile=%d,%d group=%d coarsebit=%d finemask=%08x",
-                        t % TilesPerLine, t / TilesPerLine, g, coarse ? 1 : 0, mask);
-            }
-        }
-
-        std::vector<std::pair<u32, u32>> spans;
-        for (u32 v = 0; v < numVariants; v++)
-        {
-            u32 real = header.VariantWorkRealCount[v];
-            realSum += real;
-            if (real != 0)
-                spans.emplace_back(header.SortedWorkOffset[v], v);
-        }
-        std::sort(spans.begin(), spans.end());
-        u32 next = 0;
-        for (const auto& [offset, v] : spans)
-        {
-            if (offset != next)
-                offsetsC.Fail("variant=%u offset=%u count=%u expected offset=%u", v, offset, header.VariantWorkRealCount[v], next);
-            next = offset + header.VariantWorkRealCount[v];
-        }
-
-        // the totals that should all be the same: one count for each of the three that isn't
-        if (maskBits != written)
-            countC.Fail("maskbits=%u written=%u", maskBits, written);
-        if (realSum != written)
-            countC.Fail("realsum=%u written=%u", realSum, written);
-        if (offsetSum != realSum)
-            countC.Fail("offsetsum=%u realsum=%u", offsetSum, realSum);
-    }
-
-    // b. every unsorted WorkDesc that was written
-    CheckCount badPolyC("badpoly"), offscreenC("offscreen"), outsideBoxC("outsidebox"), varOffsetC("badvaroffset"), dupesC("dupes");
-    std::vector<u64> keys;
-    keys.reserve(written);
-    for (u32 i = 0; workOk && i < written; i++)
-    {
-        u32 pos = unsorted[i*2], desc = unsorted[i*2+1];
-        int px = (int)(pos & 0xFFFF), py = (int)(pos >> 16);
-        int poly = (int)(desc & polyMask);
-        u32 inVariant = desc >> polyBits;
-        bool onScreen = px < ScreenWidth && py < ScreenHeight && px % TileSize == 0 && py % TileSize == 0;
-        if (!onScreen)
-            offscreenC.Fail("work=%u x=%d y=%d poly=%d screen=%dx%d", i, px, py, poly, ScreenWidth, ScreenHeight);
-        if (poly >= numPolygons)
-        {
-            badPolyC.Fail("work=%u x=%d y=%d poly=%d polys=%d", i, px, py, poly, numPolygons);
-            continue;
-        }
-        // the CPU bound's box: a pixel wider on each side, bottom exclusive
-        const RenderPolygon& rp = RenderPolygons[poly];
-        if (px > rp.XMax + 1 || px + TileSize - 1 < rp.XMin - 1 || py > rp.YBot - 1 || py + TileSize - 1 < rp.YTop)
-            outsideBoxC.Fail("work=%u tile=%d,%d poly=%d box x=%d..%d y=%d..%d", i, px, py, poly, rp.XMin, rp.XMax, rp.YTop, rp.YBot - 1);
-        if (rp.Variant >= numVariants || inVariant >= header.VariantWorkRealCount[rp.Variant])
-            varOffsetC.Fail("work=%u poly=%d variant=%u offset=%u count=%u", i, poly, rp.Variant, inVariant,
-                rp.Variant < numVariants ? header.VariantWorkRealCount[rp.Variant] : 0);
-        if (onScreen)
-            keys.push_back(((u64)((py / TileSize) * TilesPerLine + px / TileSize) << polyBits) | (u64)poly);
-    }
-    std::sort(keys.begin(), keys.end());
-    for (size_t i = 1; i < keys.size(); i++)
-    {
-        if (keys[i] == keys[i-1])
-            dupesC.Fail("tile=%d,%d poly=%d", (int)((keys[i] >> polyBits) % TilesPerLine), (int)((keys[i] >> polyBits) / TilesPerLine), (int)(keys[i] & polyMask));
-    }
-
-    // c. each tile and group's fine mask against the WorkDescs at its work offset
-    CheckCount maskC("maskmismatch");
-    for (int t = 0; binOk && workOk && t < tiles; t++)
-    {
-        u32 expectPos = (u32)((t % TilesPerLine) * TileSize) | ((u32)((t / TilesPerLine) * TileSize) << 16);
-        for (int g = 0; g < groups; g++)
-        {
-            u32 mask = fineMask[(size_t)t * BinStride + g];
-            u32 offset = workOffset[(size_t)t * BinStride + g];
-            for (u32 k = 0; mask != 0; k++)
-            {
-                int bit = __builtin_ctz(mask);
-                mask &= mask - 1;
-                u32 idx = offset + k;
-                if (idx >= written)
-                {
-                    maskC.Fail("tile=%d,%d group=%d bit=%d work=%u past written=%u", t % TilesPerLine, t / TilesPerLine, g, bit, idx, written);
-                    continue;
-                }
-                u32 pos = unsorted[idx*2], poly = unsorted[idx*2+1] & polyMask;
-                if (pos != expectPos || poly != (u32)(g * 32 + bit))
-                    maskC.Fail("tile=%d,%d group=%d bit=%d work=%u has tile=%u,%u poly=%u", t % TilesPerLine, t / TilesPerLine, g, bit,
-                        idx, pos & 0xFFFF, pos >> 16, poly);
-            }
-        }
-    }
-
-    // the sorted list: each unsorted index once, with its own WorkDesc, inside its variant's range
-    CheckCount sortC("sortbad"), sortDupesC("sortdupes");
-    std::vector<u8> seen(written);
-    for (u32 j = 0; workOk && j < written; j++)
-    {
-        u32 pos = sorted[j*2], desc = sorted[j*2+1];
-        u32 poly = desc & polyMask, idx = desc >> polyBits;
-        if (idx >= written)
-        {
-            sortC.Fail("sorted=%u unsorted=%u past written=%u", j, idx, written);
-            continue;
-        }
-        if (seen[idx]++)
-            sortDupesC.Fail("sorted=%u unsorted=%u", j, idx);
-        u32 variant = poly < (u32)numPolygons ? RenderPolygons[poly].Variant : MaxVariants;
-        bool inRange = variant < numVariants && j >= header.SortedWorkOffset[variant]
-            && j - header.SortedWorkOffset[variant] < header.VariantWorkRealCount[variant];
-        if (unsorted[idx*2] != pos || (unsorted[idx*2+1] & polyMask) != poly || !inRange)
-            sortC.Fail("sorted=%u unsorted=%u tile=%u,%u poly=%u, unsorted has tile=%u,%u poly=%u, in variant range=%d", j, idx,
-                pos & 0xFFFF, pos >> 16, poly, unsorted[idx*2] & 0xFFFF, unsorted[idx*2] >> 16, unsorted[idx*2+1] & polyMask, inRange ? 1 : 0);
-    }
-
-    // d. each polygon's X spans, one a row, inside its box (X1 is exclusive)
-    CheckCount xspanC("xspanbad");
-    for (int p = 0; xspanOk && p < numPolygons; p++)
-    {
-        const RenderPolygon& rp = RenderPolygons[p];
-        for (int r = 0; r < rp.YBot - rp.YTop; r++)
-        {
-            u32 idx = rp.FirstXSpan + (u32)r;
-            if (idx >= (u32)numSetupIndices)
-            {
-                xspanC.Fail("poly=%d row=%d span=%u past setups=%d", p, r, idx, numSetupIndices);
-                break;
-            }
-            const SpanSetupX& xs = xspans[idx];
-            if (xs.X0 < rp.XMin || xs.X1 > rp.XMax + 1 || xs.X0 >= xs.X1)
-                xspanC.Fail("poly=%d y=%d span=%u X0=%d X1=%d box x=%d..%d", p, rp.YTop + r, idx, xs.X0, xs.X1, rp.XMin, rp.XMax);
-        }
-    }
-
-    // e. the setup indices read back through the texture buffer, both ways, against the CPU's
-    CheckCount imgC("imgmismatch"), texC("texmismatch");
-    u32 wraps = 0;
-    bool texChecked = false;
-    if (!ShaderCheckSetup && !CheckSetupFailed)
-    {
-        if (!OpenGL::CompileComputeProgram(ShaderCheckSetup, ComputeRendererShaders::CheckSetupIndices, "CheckSetupIndices", nullptr))
-        {
-            CheckSetupFailed = true;
-            ShaderCheckSetup = 0;
-            Platform::Log(Platform::LogLevel::Warn, "COMPCHECK: the setup index readback program didn't compile, check e is off\n");
-        }
-    }
-    if (ShaderCheckSetup && numSetupIndices > 0)
-    {
-        GLsizeiptr need = (GLsizeiptr)numSetupIndices * 2 * 16;
-        if (!CheckScratch)
-            glGenBuffers(1, &CheckScratch);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, CheckScratch);
-        if (need > CheckScratchSize)
-        {
-            glBufferData(GL_SHADER_STORAGE_BUFFER, need, nullptr, GL_DYNAMIC_READ);
-            CheckScratchSize = need;
-        }
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, CheckScratch);
-        glBindImageTexture(0, YSpanIndicesTexture, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16UI);
-        glActiveTexture(GL_TEXTURE7);
-        glBindTexture(GL_TEXTURE_BUFFER, YSpanIndicesTexture);
-        glActiveTexture(GL_TEXTURE0);
-        glUseProgram(ShaderCheckSetup);
-        glUniform1ui(0, (GLuint)numSetupIndices);
-        glDispatchCompute((numSetupIndices + 31) / 32, 1, 1);
-        glMemoryBarrier(GL_ALL_BARRIER_BITS);
-        glFinish();
-
-        std::vector<u32> fetched((size_t)numSetupIndices * 8);
-        texChecked = CheckRead(CheckScratch, 0, fetched.size() * 4, fetched.data());
-        for (int i = 0; texChecked && i < numSetupIndices; i++)
-        {
-            const SetupIndices& cpu = YSpanIndices[i];
-            u32 want[4] = { cpu.PolyIdx, cpu.SpanIdxL, cpu.SpanIdxR, cpu.Y };
-            for (int way = 0; way < 2; way++)
-            {
-                const u32* got = &fetched[(size_t)i * 8 + way * 4];
-                if (memcmp(got, want, sizeof(want)) == 0)
-                    continue;
-                // the wrap at 65536 texels older Mali drivers are said to have
-                if (way == 0 && i >= 65536)
-                {
-                    const SetupIndices& w = YSpanIndices[i % 65536];
-                    if (got[0] == w.PolyIdx && got[1] == w.SpanIdxL && got[2] == w.SpanIdxR && got[3] == w.Y)
-                        wraps++;
-                }
-                (way == 0 ? imgC : texC).Fail("index=%d cpu=%u,%u,%u,%u gpu=%u,%u,%u,%u", i, want[0], want[1], want[2], want[3],
-                    got[0], got[1], got[2], got[3]);
-            }
-        }
-
-        // what the rest of the frame had bound there
-        glActiveTexture(GL_TEXTURE7);
-        glBindTexture(GL_TEXTURE_BUFFER, 0);
-        glActiveTexture(GL_TEXTURE0);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, RenderPolygonMemory);
-        glBindImageTexture(0, Framebuffer, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
-    }
-
-    std::string imgCount = texChecked ? std::to_string(imgC.Count) : "na";
-    std::string texCount = texChecked ? std::to_string(texC.Count) : "na";
-    Platform::Log(Platform::LogLevel::Info, "COMPCHECK render=%u polys=%d groups=%d variants=%u setups=%d screen=%dx%d tile=%d maxwork=%d "
-        "xroom=%d texbufmax=%d read=%s total=%u bound=%u pastbound=%d written=%u maskbits=%u realsum=%u offsetsum=%u "
-        "countmismatch=%u coarsemask=%u offsetgaps=%u badpoly=%u offscreen=%u outsidebox=%u badvaroffset=%u dupes=%u maskmismatch=%u "
-        "sortbad=%u sortdupes=%u xspanbad=%u imgmismatch=%s texmismatch=%s wrap65536=%u binmode=%d ssbo=%d calc=%d flat=%d ms=%.1f\n",
-        CheckRenders - 1, numPolygons, groups, numVariants, numSetupIndices, ScreenWidth, ScreenHeight, TileSize, MaxWorkTiles,
-        XSpanRoom, MaxTexBufferSize, binOk && workOk && xspanOk ? "ok" : "mapfailed", total, totalTileBound, total > totalTileBound ? 1 : 0,
-        written, maskBits, realSum, offsetSum, countC.Count, coarseC.Count, offsetsC.Count, badPolyC.Count, offscreenC.Count, outsideBoxC.Count,
-        varOffsetC.Count, dupesC.Count, maskC.Count, sortC.Count, sortDupesC.Count, xspanC.Count,
-        imgCount.c_str(), texCount.c_str(), wraps, BinMode, SetupSSBO ? 1 : 0, CalcMode, FlatMode, (SteadyNowNs() - start) / 1e6);
-    const CheckCount* checks[] = { &countC, &coarseC, &offsetsC, &badPolyC, &offscreenC, &outsideBoxC, &varOffsetC, &dupesC, &maskC,
-        &sortC, &sortDupesC, &xspanC, &imgC, &texC };
-    for (const CheckCount* check : checks)
-    {
-        for (const std::string& example : check->Examples)
-            Platform::Log(Platform::LogLevel::Info, "COMPCHECK %s %s\n", check->Name, example.c_str());
-    }
 }
 
 // Compute's passes from the clears to DepthBlend; returns whether the render is W-buffered.
@@ -2645,42 +1227,9 @@ void ComputeRenderer::RunFinalPass(const GPU& gpu, bool spork)
     SLOW_LAP(Final);
 }
 
-void ComputeRenderer::RenderFrame(GPU& gpu)
+// The switches the targets and programs are built for; a change resizes the targets, which drops the kept frame, and compiles.
+void ComputeRenderer::ReadSwitchesAndResize(GPU& gpu, bool& keep)
 {
-#ifdef MELONADE_DEBUG_TOOLS
-    RenderFrameStartNs = SteadyNowNs();
-    Slow = {};
-    SlowLast = RenderFrameStartNs;
-    SlowFirsts = 0;
-    // the SPORK line's pace wait, for a render SporkGL draws
-    s64 paceWaitNs = 0;
-    // a render that returns early draws nothing, so GetLine's capture wait isn't SporkGL's
-    SporkLastDrawn = false;
-    if (gpu.ComputeTimers || gpu.ComputePeaks || gpu.ComputeSync || Stats)
-        UpdateStats(gpu);
-    Hash3DFullOn = gpu.Hash3DFullLogging;
-#endif
-    CaptureSpinUs = ResolveCaptureSpinUs(gpu.CaptureSpinUs);
-    // the COMPWHY log tells a swap with the same scene from one with a new scene
-    gpu.GPU3D.SceneHashLogging = gpu.ComputeWhy;
-
-    // GPU::ComputePace: leaves a fence for each earlier render the GPU hasn't finished
-    if (gpu.ComputePace != 0 || PaceFenceCount != 0)
-        UpdatePace(gpu);
-    // An earlier unfinished render means the GPU is behind; counted once per frame, not for redraws.
-    if (gpu.VCount == 215 && !PaceRedraw)
-        gpu.Adaptive3DCount.Late += PaceFenceCount >= 1;
-    SLOW_LAP(Pace);
-    // whether line 0 of this frame read the 3D back, for CanSkipForPace
-    bool captured = CapturedSinceRender;
-    if (gpu.VCount == 215)
-        CapturedSinceRender = false;
-
-    bool keep = KeepRequested;
-    KeepRequested = false;
-    // an earlier readback is of the frame this replaces (a skipped one too, to keep it simple)
-    DropEarlyCapture();
-
     // Targets match the polygons drawn here; shaders for a new width compile right here.
     ForcedTileSize = ForcedTileSizeOf(gpu);
     // ComputeOpt bits are shader defines, so a change recompiles like a new target; bit 8 needs bit 7.
@@ -2707,8 +1256,6 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         optChanged = true;
     // ComputeOpt_SwapSkip: GPU3D compares each swap's scene with the last one from the next VBlank on.
     gpu.GPU3D.SceneRepeatCheck = (OptMask & ComputeOpt_SwapSkip) != 0;
-    bool identical = gpu.GPU3D.RenderFrameIdentical
-        || ((OptMask & ComputeOpt_SwapSkip) && gpu.GPU3D.RenderSceneRepeated);
     // Polygon list size goes by the target and the latched scene's wide list, not WidePolys, which reaches a scene at its swap.
     WideList = gpu.GPU3D.RenderWideList;
     // Read GPU::SporkGL first: the resize and the batch's first step go by it.
@@ -2740,44 +1287,15 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
             ShaderCompileStep(current, count);
     }
     SLOW_LAP(Resize);
-#ifdef MELONADE_DEBUG_TOOLS
-    // after the compile above, which builds DepthBlend with the counters too while they're on
-    if (gpu.ComputeDepthStats || DepthStatsOn || DepthCounter)
-        UpdateDepthStats(gpu);
-#endif
-    // Runs after setup and compile, before anything else this frame, which is the game's first frame.
-    if (WarmPending)
-    {
-        WarmPending = false;
-        if (WarmEnabled)
-            Warm();
-    }
-    SLOW_LAP(Warm);
+}
 
-    // A missing program (COMPFAIL) draws nothing, and both images are cleared once since neither has this config's frame.
-    if (MissingPrograms != 0)
-    {
-        if (!MissingLogged)
-        {
-            MissingLogged = true;
-            ClearImages();
-            Platform::Log(Platform::LogLevel::Error, "COMPFAIL %d of Compute's programs didn't build, the 3D isn't drawn\n", MissingPrograms);
-        }
-        // The blank image has nothing stale to redraw, and the first render after the programs return must draw.
-        PaceStale = false;
-        ForceRender = true;
-        return;
-    }
-
-    WideFrame = TargetWidth != WideMelon::NativeWidth || gpu.GPU3D.RenderViewWidth != WideMelon::NativeWidth;
-    WideXAdjust = (TargetWidth - gpu.GPU3D.RenderViewWidth) << 3;
-    WideFrameY = TargetMargin != 0 || gpu.GPU3D.RenderViewMargin != 0;
-    WideYAdjust = (TargetMargin - gpu.GPU3D.RenderViewMargin) << 4;
-
-    assert(!NeedsShaderCompile());
+// Whether this render is drawn: not when it is identical, or adaptive 3D or ComputePace leaves it out; may wait for the pace.
+bool ComputeRenderer::DecideRender(GPU& gpu, bool keep, bool captured, u8& clrBitmapDirty)
+{
+    bool identical = gpu.GPU3D.RenderFrameIdentical
+        || ((OptMask & ComputeOpt_SwapSkip) && gpu.GPU3D.RenderSceneRepeated);
     // New targets are empty and a frame after a paced skip is never the same; a redraw leaves the texture cache alone.
     bool redraw = PaceRedraw && PaceStale;
-    u8 clrBitmapDirty = 0;
     bool texInvalidated = false;
     bool vramDirty = !redraw && Texcache.Update(gpu, clrBitmapDirty, texInvalidated);
     SLOW_LAP(Texcache);
@@ -2833,7 +1351,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
 #endif
         if (gpu.VCount == 215)
             Cadence.NoteIdentical();
-        return;
+        return false;
     }
 
     // Adaptive3D: a changed or left-out-scene frame is drawn when the cadence says so; divisor 1 always draws.
@@ -2851,11 +1369,11 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         {
             ClearBitmapDirty |= clrBitmapDirty;
             PaceStale = true;
-            return;
+            return false;
         }
     }
 
-    if (gpu.ComputePace != 0 && PaceFenceCount >= 2)
+    if (gpu.ComputePace != 0 && PaceFences.Count >= 2)
     {
         if (gpu.ComputePace == 2 && CanSkipForPace(gpu, keep, captured))
         {
@@ -2867,19 +1385,13 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
             // the cadence's scenes since its last draw stand, as this one wasn't drawn either
             if (adaptiveAsked)
                 Cadence.UndoDraw(gpu.Adaptive3DCount);
-            return;
+            return false;
         }
 
         // it has to be drawn, so the queue is kept short by waiting
         if (gpu.ComputePace == 2)
             PaceLog.Kept++;
-#ifdef MELONADE_DEBUG_TOOLS
-        s64 waitedBefore = PaceLog.WaitNs;
-#endif
         WaitForPace();
-#ifdef MELONADE_DEBUG_TOOLS
-        paceWaitNs = PaceLog.WaitNs - waitedBefore;
-#endif
     }
     SLOW_LAP(Pace);
 
@@ -2900,11 +1412,12 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     PaceStale = false;
     ForceRender = false;
     TexcacheEmptied = false;
+    return true;
+}
 
-    // the final pass writes every texel of the image, so the spare one needs nothing else
-    if (keep)
-        KeepFramebuffer();
-
+// The clear bitmap's color and depth textures, from VRAM slots 2 and 3, for the slots written since their last upload.
+void ComputeRenderer::UploadClearBitmap(GPU& gpu, u8 clrBitmapDirty)
+{
     // if we're using a clear bitmap, set that up
     ClearBitmapDirty |= clrBitmapDirty;
     if (gpu.GPU3D.RenderDispCnt & (1<<14))
@@ -2915,12 +1428,9 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
             for (int i = 0; i < 256*256; i++)
             {
                 u16 color = vram[i];
-                u32 r = (color << 1) & 0x3E; if (r) r++;
-                u32 g = (color >> 4) & 0x3E; if (g) g++;
-                u32 b = (color >> 9) & 0x3E; if (b) b++;
                 u32 a = (color & 0x8000) ? 31 : 0;
 
-                ClearBitmap[0][i] = r | (g << 8) | (b << 16) | (a << 24);
+                ClearBitmap[0][i] = Color6(color) | (a << 24);
             }
 
             glBindTexture(GL_TEXTURE_2D, ClearBitmapTex[0]);
@@ -2946,30 +1456,23 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         ClearBitmapDirty = 0;
     }
     SLOW_LAP(ClearBitmap);
+}
 
-    int numYSpans = 0;
-    int numSetupIndices = 0;
+// The variants and the y-span setup of the polygons that fit, with their tile bounds, for the GPU's passes and SporkGL's hulls.
+void ComputeRenderer::SetupPolygons(GPU& gpu, PolygonSetup& setup)
+{
+    int& numYSpans = setup.NumYSpans;
+    int& numSetupIndices = setup.NumSetupIndices;
     // Only polygons that fit the span buffers are kept; WideMelon's wide list can exceed MaxPolygons.
-    int numPolygons = std::min((int)gpu.GPU3D.RenderNumPolygons, MaxPolygons);
+    int& numPolygons = setup.NumPolygons;
+    numPolygons = std::min((int)gpu.GPU3D.RenderNumPolygons, MaxPolygons);
     const int maxSetupIndices = (int)YSpanIndices.size();
 
-    /*
-        Some games really like to spam small textures, often
-        to store the data like PPU tiles. E.g. Shantae
-        or some Mega Man game. Fortunately they are usually kind
-        enough to not vary the texture size all too often (usually
-        they just use 8x8 or 16x for everything).
-
-        This is the reason we have this whole mess where textures of
-        the same size are put into array textures. This allows
-        to increase the batch size.
-        Less variance between each Variant hah!
-    */
-    u32 numVariants = 0, prevVariant, prevTexLayer;
-    Variant variants[MaxVariants];
-    // Upper bound of tiles each variant's polygons could bin to, from bounding boxes; sizes the work groups.
-    u32 variantTileBound[MaxVariants];
-    u32 totalTileBound = 0;
+    u32& numVariants = setup.NumVariants;
+    u32 prevVariant, prevTexLayer;
+    Variant* variants = setup.Variants;
+    u32* variantTileBound = setup.VariantTileBound;
+    u32& totalTileBound = setup.TotalTileBound;
 
     bool enableTextureMaps = gpu.GPU3D.RenderDispCnt & (1<<0);
     // the positions SporkGL's hulls are made from, after the loop, while it could draw this render
@@ -2988,6 +1491,18 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
         RenderPolygons[i].FirstXSpan = numSetupIndices;
         RenderPolygons[i].Attr = polygon->Attr;
 
+        /*
+            Some games really like to spam small textures, often
+            to store the data like PPU tiles. E.g. Shantae
+            or some Mega Man game. Fortunately they are usually kind
+            enough to not vary the texture size all too often (usually
+            they just use 8x8 or 16x for everything).
+
+            This is the reason we have this whole mess where textures of
+            the same size are put into array textures. This allows
+            to increase the batch size.
+            Less variance between each Variant hah!
+        */
         bool foundVariant = false;
         if (i > 0)
         {
@@ -3039,23 +1554,25 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
                     {
                         foundVariant = true;
                         prevVariant = j;
-                        goto foundVariant;
+                        break;
                     }
                 }
 
-                if (numVariants == MaxVariants)
+                if (!foundVariant)
                 {
-                    // out of variants, drop this polygon and the rest of the frame
-                    numPolygons = i;
-                    break;
+                    if (numVariants == MaxVariants)
+                    {
+                        // out of variants, drop this polygon and the rest of the frame
+                        numPolygons = i;
+                        break;
+                    }
+                    prevVariant = numVariants;
+                    variantTileBound[numVariants] = 0;
+                    variants[numVariants] = variant;
+                    variants[numVariants].Width = TextureWidth(polygon->TexParam);
+                    variants[numVariants].Height = TextureHeight(polygon->TexParam);
+                    numVariants++;
                 }
-                prevVariant = numVariants;
-                variantTileBound[numVariants] = 0;
-                variants[numVariants] = variant;
-                variants[numVariants].Width = TextureWidth(polygon->TexParam);
-                variants[numVariants].Height = TextureHeight(polygon->TexParam);
-                numVariants++;
-            foundVariant:;
 
                 if (textureLastVariant)
                     *textureLastVariant = prevVariant;
@@ -3227,6 +1744,230 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
 
         //printf("polygon min max %d %d | %d %d\n", RenderPolygons[i].XMin, RenderPolygons[i].XMinY, RenderPolygons[i].XMax, RenderPolygons[i].XMaxY);
     }
+}
+
+// Storage and room in Compute's work buffers for this render; false when they are missing or too small, and it is not drawn.
+bool ComputeRenderer::EnsureWorkBuffers(const GPU& gpu, const PolygonSetup& setup, bool computePasses, bool fused)
+{
+    const int numYSpans = setup.NumYSpans;
+    const int numSetupIndices = setup.NumSetupIndices;
+    const int maxSetupIndices = (int)YSpanIndices.size();
+    const u32 totalTileBound = setup.TotalTileBound;
+    // Fused renders use Compute's work buffers too (final tile memory, bins), so SporkGL's empty ones are allocated for them.
+    const bool needsWork = computePasses || fused;
+    // Give Compute's work buffers storage if SporkGL left them empty, unless retries are paused (AllocRetryIn).
+    if (needsWork && !ComputeWorkAlloc)
+    {
+        if (AllocRetryIn > 0)
+            AllocRetryIn--;
+        else
+        {
+            s64 start = SteadyNowNs();
+            AllocComputeWork();
+            double allocMs = (SteadyNowNs() - start) / 1e6;
+            if (SporkWanted != 0)
+            {
+                SporkLog.Allocs++;
+                SporkLog.AllocMs += allocMs;
+            }
+#ifdef MELONADE_DEBUG_TOOLS
+            LogSporkMemory("alloc", allocMs);
+#endif
+            SLOW_LAP(Grow);
+        }
+    }
+    // the frame isn't drawn then (below), so nothing grows for it
+    const bool workMissing = needsWork && !ComputeWorkAlloc;
+    // SporkGL's draws only use the X spans of what grows
+    const u32 tileBound = computePasses ? totalTileBound : 0;
+    if (numYSpans > 0 && !workMissing)
+    {
+        // Make room in the tile memory and X spans for this frame; with ComputeGrow off take the most at first use.
+        if (gpu.ComputeGrow)
+            GrowWorkBuffers(tileBound, (u32)numSetupIndices);
+        else
+            GrowWorkBuffers(computePasses ? (u32)MaxWorkTiles : 0, (u32)maxSetupIndices);
+        SLOW_LAP(Grow);
+    }
+
+    return !(workMissing
+        || (numYSpans > 0 && (std::min(tileBound, (u32)MaxWorkTiles) > (u32)WorkTileRoom || numSetupIndices > XSpanRoom)));
+}
+
+// The y-spans, setup indices and polygons to their buffers, and the storage buffers bound to the passes' slots.
+void ComputeRenderer::UploadRenderInputs(int numPolygons, int numYSpans, int numSetupIndices)
+{
+    if (numYSpans > 0)
+    {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, YSpanSetupMemory);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(SpanSetupY)*numYSpans, YSpanSetups);
+
+        glBindBuffer(GL_TEXTURE_BUFFER, YSpanIndicesTextureMemory);
+        glBufferSubData(GL_TEXTURE_BUFFER, 0, numSetupIndices*4*2, YSpanIndices.data());
+
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, RenderPolygonMemory);
+        // new storage, else Adreno lets this overwrite what the last render's SporkGL draws still read (code-notes.md)
+        if (SporkReady)
+            glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(RenderPolygon)*RenderPolygonCapacity, nullptr, GL_DYNAMIC_DRAW);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, numPolygons*sizeof(RenderPolygon), RenderPolygons);
+        if (SporkReady)
+        {
+            glBindTexture(GL_TEXTURE_BUFFER, SporkPolygonTex);
+            glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, RenderPolygonMemory);
+            glBindTexture(GL_TEXTURE_BUFFER, 0);
+        }
+        // we haven't accessed image data yet, so we don't need to invalidate anything
+    }
+
+    //printf("found via %d %d %d of %d\n", foundviatexcache, foundviaprev, numslow, RenderNumPolygons);
+
+    // bind everything
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, RenderPolygonMemory);
+
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, XSpanSetupMemory);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, YSpanSetupMemory);
+
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, FinalTileMemory);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, BinResultMemory);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, WorkDescMemory);
+}
+
+// The render's uniform block: counts, DISP3DCNT, alpha test, clear, toon, fog and edge values, the colors as the programs read them.
+void ComputeRenderer::FillMetaUniform(const GPU& gpu, int numPolygons, u32 numVariants, MetaUniform& meta) const
+{
+    meta.DispCnt = gpu.GPU3D.RenderDispCnt;
+    meta.NumPolygons = numPolygons;
+    meta.NumVariants = numVariants;
+    meta.AlphaRef = gpu.GPU3D.RenderAlphaRef;
+    {
+        u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
+        meta.ClearColor = Color6(gpu.GPU3D.RenderClearAttr1) | (a << 24);
+        meta.ClearDepth = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
+        meta.ClearAttr = gpu.GPU3D.RenderClearAttr1 & 0x3F008000;
+
+        // Native pixels wrapping at 256 across the target, x=0 at the centre 256 columns of a wide one.
+        int xorigin = (TargetWidth - WideMelon::NativeWidth) / 2;
+        meta.ClearBitmapOffset[0] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 16) & 0xFF) - xorigin) & 0xFF;
+        meta.ClearBitmapOffset[1] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 24) & 0xFF) - TargetMargin) & 0xFF;
+    }
+    for (u32 i = 0; i < 32; i++)
+    {
+        meta.ToonTable[i*4+0] = Color6(gpu.GPU3D.RenderToonTable[i]);
+    }
+    for (u32 i = 0; i < 34; i++)
+    {
+        meta.ToonTable[i*4+1] = gpu.GPU3D.RenderFogDensityTable[i];
+    }
+    for (u32 i = 0; i < 8; i++)
+    {
+        meta.ToonTable[i*4+2] = Color6(gpu.GPU3D.RenderEdgeTable[i]);
+    }
+    meta.FogOffset = gpu.GPU3D.RenderFogOffset;
+    meta.FogShift = gpu.GPU3D.RenderFogShift;
+    {
+        u32 fogA = (gpu.GPU3D.RenderFogColor >> 16) & 0x1F;
+        meta.FogColor = Color6(gpu.GPU3D.RenderFogColor) | (fogA << 24);
+    }
+}
+
+void ComputeRenderer::RenderFrame(GPU& gpu)
+{
+#ifdef MELONADE_DEBUG_TOOLS
+    RenderFrameStartNs = SteadyNowNs();
+    Slow = {};
+    SlowLast = RenderFrameStartNs;
+    SlowFirsts = 0;
+    // the SPORK line's pace wait, for a render SporkGL draws
+    s64 paceWaitNs = 0;
+    // a render that returns early draws nothing, so GetLine's capture wait isn't SporkGL's
+    SporkLastDrawn = false;
+    if (gpu.ComputeTimers || gpu.ComputePeaks || gpu.ComputeSync || Stats)
+        UpdateStats(gpu);
+    Hash3DFullOn = gpu.Hash3DFullLogging;
+#endif
+    CaptureSpinUs = ResolveCaptureSpinUs(gpu.CaptureSpinUs);
+    // the COMPWHY log tells a swap with the same scene from one with a new scene
+    gpu.GPU3D.SceneHashLogging = gpu.ComputeWhy;
+
+    // GPU::ComputePace: leaves a fence for each earlier render the GPU hasn't finished
+    if (gpu.ComputePace != 0 || PaceFences.Count != 0)
+        UpdatePace(gpu);
+    // An earlier unfinished render means the GPU is behind; counted once per frame, not for redraws.
+    if (gpu.VCount == 215 && !PaceRedraw)
+        gpu.Adaptive3DCount.Late += PaceFences.Count >= 1;
+    SLOW_LAP(Pace);
+    // whether line 0 of this frame read the 3D back, for CanSkipForPace
+    bool captured = CapturedSinceRender;
+    if (gpu.VCount == 215)
+        CapturedSinceRender = false;
+
+    bool keep = KeepRequested;
+    KeepRequested = false;
+    // an earlier readback is of the frame this replaces (a skipped one too, to keep it simple)
+    DropEarlyCapture();
+
+    ReadSwitchesAndResize(gpu, keep);
+#ifdef MELONADE_DEBUG_TOOLS
+    // after the compile above, which builds DepthBlend with the counters too while they're on
+    if (gpu.ComputeDepthStats || DepthStatsOn || DepthCounter)
+        UpdateDepthStats(gpu);
+#endif
+    // Runs after setup and compile, before anything else this frame, which is the game's first frame.
+    if (WarmPending)
+    {
+        WarmPending = false;
+        if (WarmEnabled)
+            Warm();
+    }
+    SLOW_LAP(Warm);
+
+    // A missing program (COMPFAIL) draws nothing, and both images are cleared once since neither has this config's frame.
+    if (MissingPrograms != 0)
+    {
+        if (!MissingLogged)
+        {
+            MissingLogged = true;
+            ClearImages();
+            Platform::Log(Platform::LogLevel::Error, "COMPFAIL %d of Compute's programs didn't build, the 3D isn't drawn\n", MissingPrograms);
+        }
+        // The blank image has nothing stale to redraw, and the first render after the programs return must draw.
+        PaceStale = false;
+        ForceRender = true;
+        return;
+    }
+
+    WideFrame = TargetWidth != WideMelon::NativeWidth || gpu.GPU3D.RenderViewWidth != WideMelon::NativeWidth;
+    WideXAdjust = (TargetWidth - gpu.GPU3D.RenderViewWidth) << 3;
+    WideFrameY = TargetMargin != 0 || gpu.GPU3D.RenderViewMargin != 0;
+    WideYAdjust = (TargetMargin - gpu.GPU3D.RenderViewMargin) << 4;
+
+    assert(!NeedsShaderCompile());
+    u8 clrBitmapDirty = 0;
+#ifdef MELONADE_DEBUG_TOOLS
+    const s64 waitedBefore = PaceLog.WaitNs;
+#endif
+    if (!DecideRender(gpu, keep, captured, clrBitmapDirty))
+        return;
+#ifdef MELONADE_DEBUG_TOOLS
+    // the pace wait in DecideRender, the only change to WaitNs since UpdatePace
+    paceWaitNs = PaceLog.WaitNs - waitedBefore;
+#endif
+
+    // the final pass writes every texel of the image, so the spare one needs nothing else
+    if (keep)
+        KeepFramebuffer();
+
+    UploadClearBitmap(gpu, clrBitmapDirty);
+
+    PolygonSetup setup;
+    SetupPolygons(gpu, setup);
+    const int numPolygons = setup.NumPolygons;
+    const int numYSpans = setup.NumYSpans;
+    const int numSetupIndices = setup.NumSetupIndices;
+    const u32 numVariants = setup.NumVariants;
+    const Variant* variants = setup.Variants;
+    const u32* variantTileBound = setup.VariantTileBound;
+    const u32 totalTileBound = setup.TotalTileBound;
 
 #ifdef MELONADE_DEBUG_TOOLS
     // before this render is counted, so each line has whole renders
@@ -3273,46 +2014,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     SLOW_LAP(Setup);
     // Compute's passes draw this render: all in Compute mode, as a fallback in SporkGL, or both in check mode.
     const bool computePasses = (!spork || SporkWanted == 2) && !fused;
-    // Fused renders use Compute's work buffers too (final tile memory, bins), so SporkGL's empty ones are allocated for them.
-    const bool needsWork = computePasses || fused;
-    // Give Compute's work buffers storage if SporkGL left them empty, unless retries are paused (AllocRetryIn).
-    if (needsWork && !ComputeWorkAlloc)
-    {
-        if (AllocRetryIn > 0)
-            AllocRetryIn--;
-        else
-        {
-            s64 start = SteadyNowNs();
-            AllocComputeWork();
-            double allocMs = (SteadyNowNs() - start) / 1e6;
-            if (SporkWanted != 0)
-            {
-                SporkLog.Allocs++;
-                SporkLog.AllocMs += allocMs;
-            }
-#ifdef MELONADE_DEBUG_TOOLS
-            LogSporkMemory("alloc", allocMs);
-#endif
-            SLOW_LAP(Grow);
-        }
-    }
-    // the frame isn't drawn then (below), so nothing grows for it
-    const bool workMissing = needsWork && !ComputeWorkAlloc;
-    // SporkGL's draws only use the X spans of what grows
-    const u32 tileBound = computePasses ? totalTileBound : 0;
-    if (numYSpans > 0 && !workMissing)
-    {
-        // Make room in the tile memory and X spans for this frame; with ComputeGrow off take the most at first use.
-        if (gpu.ComputeGrow)
-            GrowWorkBuffers(tileBound, (u32)numSetupIndices);
-        else
-            GrowWorkBuffers(computePasses ? (u32)MaxWorkTiles : 0, (u32)maxSetupIndices);
-        SLOW_LAP(Grow);
-    }
-
     // After a failed grow the frame is not drawn and the image stays as the last render left it.
-    if (workMissing
-        || (numYSpans > 0 && (std::min(tileBound, (u32)MaxWorkTiles) > (u32)WorkTileRoom || numSetupIndices > XSpanRoom)))
+    if (!EnsureWorkBuffers(gpu, setup, computePasses, fused))
     {
         if (keep)
         {
@@ -3346,96 +2049,10 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     SporkLastDrawn = spork;
 #endif
 
-    if (numYSpans > 0)
-    {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, YSpanSetupMemory);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(SpanSetupY)*numYSpans, YSpanSetups);
-
-        glBindBuffer(GL_TEXTURE_BUFFER, YSpanIndicesTextureMemory);
-        glBufferSubData(GL_TEXTURE_BUFFER, 0, numSetupIndices*4*2, YSpanIndices.data());
-
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, RenderPolygonMemory);
-        // new storage, else Adreno lets this overwrite what the last render's SporkGL draws still read (code-notes.md)
-        if (SporkReady)
-            glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(RenderPolygon)*RenderPolygonCapacity, nullptr, GL_DYNAMIC_DRAW);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, numPolygons*sizeof(RenderPolygon), RenderPolygons);
-        if (SporkReady)
-        {
-            glBindTexture(GL_TEXTURE_BUFFER, SporkPolygonTex);
-            glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, RenderPolygonMemory);
-            glBindTexture(GL_TEXTURE_BUFFER, 0);
-        }
-        // we haven't accessed image data yet, so we don't need to invalidate anything
-    }
-
-    //printf("found via %d %d %d of %d\n", foundviatexcache, foundviaprev, numslow, RenderNumPolygons);
-
-    // bind everything
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, RenderPolygonMemory);
-
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, XSpanSetupMemory);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, YSpanSetupMemory);
-
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, FinalTileMemory);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, BinResultMemory);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, WorkDescMemory);
+    UploadRenderInputs(numPolygons, numYSpans, numSetupIndices);
 
     MetaUniform meta;
-    meta.DispCnt = gpu.GPU3D.RenderDispCnt;
-    meta.NumPolygons = numPolygons;
-    meta.NumVariants = numVariants;
-    meta.AlphaRef = gpu.GPU3D.RenderAlphaRef;
-    {
-        u32 r = (gpu.GPU3D.RenderClearAttr1 << 1) & 0x3E; if (r) r++;
-        u32 g = (gpu.GPU3D.RenderClearAttr1 >> 4) & 0x3E; if (g) g++;
-        u32 b = (gpu.GPU3D.RenderClearAttr1 >> 9) & 0x3E; if (b) b++;
-        u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
-        meta.ClearColor = r | (g << 8) | (b << 16) | (a << 24);
-        meta.ClearDepth = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
-        meta.ClearAttr = gpu.GPU3D.RenderClearAttr1 & 0x3F008000;
-
-        // Native pixels wrapping at 256 across the target, x=0 at the centre 256 columns of a wide one.
-        int xorigin = (TargetWidth - WideMelon::NativeWidth) / 2;
-        meta.ClearBitmapOffset[0] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 16) & 0xFF) - xorigin) & 0xFF;
-        meta.ClearBitmapOffset[1] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 24) & 0xFF) - TargetMargin) & 0xFF;
-    }
-    for (u32 i = 0; i < 32; i++)
-    {
-        u32 color = gpu.GPU3D.RenderToonTable[i];
-        u32 r = (color << 1) & 0x3E;
-        u32 g = (color >> 4) & 0x3E;
-        u32 b = (color >> 9) & 0x3E;
-        if (r) r++;
-        if (g) g++;
-        if (b) b++;
-
-        meta.ToonTable[i*4+0] = r | (g << 8) | (b << 16);
-    }
-    for (u32 i = 0; i < 34; i++)
-    {
-        meta.ToonTable[i*4+1] = gpu.GPU3D.RenderFogDensityTable[i];
-    }
-    for (u32 i = 0; i < 8; i++)
-    {
-        u32 color = gpu.GPU3D.RenderEdgeTable[i];
-        u32 r = (color << 1) & 0x3E;
-        u32 g = (color >> 4) & 0x3E;
-        u32 b = (color >> 9) & 0x3E;
-        if (r) r++;
-        if (g) g++;
-        if (b) b++;
-
-        meta.ToonTable[i*4+2] = r | (g << 8) | (b << 16);
-    }
-    meta.FogOffset = gpu.GPU3D.RenderFogOffset;
-    meta.FogShift = gpu.GPU3D.RenderFogShift;
-    {
-        u32 fogR = (gpu.GPU3D.RenderFogColor << 1) & 0x3E; if (fogR) fogR++;
-        u32 fogG = (gpu.GPU3D.RenderFogColor >> 4) & 0x3E; if (fogG) fogG++;
-        u32 fogB = (gpu.GPU3D.RenderFogColor >> 9) & 0x3E; if (fogB) fogB++;
-        u32 fogA = (gpu.GPU3D.RenderFogColor >> 16) & 0x1F;
-        meta.FogColor = fogR | (fogG << 8) | (fogB << 16) | (fogA << 24);
-    }
+    FillMetaUniform(gpu, numPolygons, numVariants, meta);
 
     glBindBuffer(GL_UNIFORM_BUFFER, MetaUniformMemory);
     glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(MetaUniform), &meta);
@@ -3504,9 +2121,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     // ComputePace fence, flushed at once because the frontend's frame-end flush does not run while the DS sleeps.
     if (gpu.ComputePace != 0)
     {
-        if (PaceFenceCount == MaxPaceFences)
-            PopPaceFences(1);
-        PaceFences[PaceFenceCount++] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        PaceFences.Push();
         glFlush();
         PaceLog.Renders++;
     }
@@ -3739,692 +2354,6 @@ void ComputeRenderer::Stop(const GPU &gpu)
     // the renders since the last FUSE line
     if (FuseMode() != 0)
         LogFuse(true);
-}
-
-/* computefuse */
-
-// FuseBin and one FusedTile variant while they build, shared by the renderer and the worker thread.
-struct FuseBuildJob
-{
-    // FuseBin, then FusedTile [wbuffer][highlight] at 1 + 2 * wbuffer + highlight
-    static constexpr int Programs = 5;
-    enum { Building, Done, Abandoned };
-    // Leaves Building once: Done by the worker (release), or Abandoned by the renderer, and then the worker deletes its programs.
-    std::atomic<int> State { Building };
-    // set by the renderer before the worker starts; InJob: the variant's programs that weren't ready
-    bool InJob[Programs] {};
-    std::string Sources[Programs], ShaderNames[Programs];
-    const char* Names[Programs] {};
-    const char* Variant = "";
-    bool Cached[Programs] {};
-    s64 StartNs = 0;
-    // the builder's results for the programs the cache didn't have; the renderer reads them once State is Done
-    GLuint Results[Programs] {};
-    bool Tried[Programs] {}, Ok[Programs] {};
-    double Ms[Programs] {};
-    std::string Errors[Programs];
-    // whether the worker built them in its own context (false: it couldn't make one current)
-    bool OnWorker = false;
-    // the worker's eglMakeCurrent error when OnWorker is false (Android)
-    int WorkerError = 0;
-    // emulator thread only: renders Compute's passes drew while it built
-    u32 Renders = 0;
-};
-
-// Builds the programs the cache didn't have in turn, stopping at a failure or a dropped job; touches nothing but the job.
-static void RunFuseJob(FuseBuildJob& job)
-{
-    for (int i = 0; i < FuseBuildJob::Programs; i++)
-    {
-        if (!job.InJob[i] || job.Cached[i])
-            continue;
-        if (job.State.load(std::memory_order_relaxed) == FuseBuildJob::Abandoned)
-            return;
-        const s64 start = SteadyNowNs();
-        job.Tried[i] = true;
-        job.Ok[i] = OpenGL::BuildRetrievableComputeProgram(job.Results[i], job.Sources[i], job.ShaderNames[i], job.Errors[i]);
-        job.Ms[i] = (SteadyNowNs() - start) / 1e6;
-        if (!job.Ok[i])
-            return;
-    }
-}
-
-#ifdef __ANDROID__
-// The worker thread: builds in its own context, then marks the job done or, if the renderer dropped it, deletes its programs.
-static void RunFuseWorker(FuseBuildJob& job, EGLDisplay display, EGLSurface surface, EGLContext context)
-{
-    // perf logs count its time apart from the emulator thread's
-    (void)pthread_setname_np(pthread_self(), "FuseBuild");
-    job.OnWorker = eglMakeCurrent(display, surface, surface, context) == EGL_TRUE;
-    if (!job.OnWorker)
-        job.WorkerError = eglGetError();
-    if (job.OnWorker)
-    {
-        RunFuseJob(job);
-        // the programs are complete before the renderer's context uses them
-        glFinish();
-    }
-    int expected = FuseBuildJob::Building;
-    if (!job.State.compare_exchange_strong(expected, FuseBuildJob::Done, std::memory_order_acq_rel) && job.OnWorker)
-    {
-        for (GLuint program : job.Results)
-        {
-            if (program)
-                glDeleteProgram(program);
-        }
-    }
-    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    eglDestroyContext(display, context);
-    eglDestroySurface(display, surface);
-    // the thread ends here, so EGL and the driver can free what they keep for it
-    eglReleaseThread();
-}
-
-// Starts a worker with a context in the current one's share group (the app's pbuffer config); false if none could be made.
-static bool StartFuseWorker(const std::shared_ptr<FuseBuildJob>& job)
-{
-    // the error is read before any cleanup call, which would reset it
-    auto fail = [](const char* what, EGLint error = eglGetError())
-    {
-        Platform::Log(Platform::LogLevel::Warn, "FUSE no worker context (%s, EGL 0x%x), building on the emulator thread\n",
-            what, error);
-        return false;
-    };
-    EGLDisplay display = eglGetCurrentDisplay();
-    EGLContext shared = eglGetCurrentContext();
-    EGLint configId = 0;
-    if (display == EGL_NO_DISPLAY || shared == EGL_NO_CONTEXT || !eglQueryContext(display, shared, EGL_CONFIG_ID, &configId))
-        return fail("current context");
-    const EGLint configAttribs[] = { EGL_CONFIG_ID, configId, EGL_NONE };
-    EGLConfig config {};
-    EGLint numConfigs = 0;
-    if (!eglChooseConfig(display, configAttribs, &config, 1, &numConfigs) || numConfigs < 1)
-        return fail("config");
-    const EGLint surfaceAttribs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
-    EGLSurface surface = eglCreatePbufferSurface(display, config, surfaceAttribs);
-    if (surface == EGL_NO_SURFACE)
-        return fail("surface");
-    const EGLint contextAttribs[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
-    EGLContext context = eglCreateContext(display, config, shared, contextAttribs);
-    if (context == EGL_NO_CONTEXT)
-    {
-        const EGLint error = eglGetError();
-        eglDestroySurface(display, surface);
-        return fail("context", error);
-    }
-    try
-    {
-        std::thread([job, display, surface, context] { RunFuseWorker(*job, display, surface, context); }).detach();
-    }
-    catch (const std::system_error&)
-    {
-        eglDestroyContext(display, context);
-        eglDestroySurface(display, surface);
-        return fail("thread");
-    }
-    return true;
-}
-#else
-// the desktop builds on the emulator thread, as before
-static bool StartFuseWorker(const std::shared_ptr<FuseBuildJob>&)
-{
-    return false;
-}
-#endif
-
-// GPU::ComputeFuse 0 (or 4, off with forced cuts) drops the programs and the session fallback, as GPU::SporkGL 0 does SporkGL's; -1 is 1 or 0 by FuseAuto.
-void ComputeRenderer::UpdateFuseMode(const GPU& gpu) noexcept
-{
-    FuseWanted = gpu.ComputeFuse < 0 ? (FuseAuto ? 1 : 0) : std::min(gpu.ComputeFuse, 7);
-    if ((FuseWanted & 3) == 0 && (ShaderFuseBin || FuseJob || FuseFailed))
-    {
-        DeleteFusePrograms();
-        FuseFailed = false;
-    }
-}
-
-void ComputeRenderer::StubTileMemory() noexcept
-{
-    for (GLuint buffer : TileMemory)
-    {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
-    }
-    TileLayersAlloc = 0;
-    WorkTileRoom = 0;
-}
-
-void ComputeRenderer::DeleteFusePrograms() noexcept
-{
-    // An open build is dropped without waiting: the worker deletes its programs, or they are here if it was already done.
-    if (FuseJob)
-    {
-        int expected = FuseBuildJob::Building;
-        if (!FuseJob->State.compare_exchange_strong(expected, FuseBuildJob::Abandoned, std::memory_order_acq_rel))
-        {
-            for (GLuint program : FuseJob->Results)
-            {
-                if (program)
-                    glDeleteProgram(program);
-            }
-        }
-        else
-            AbandonedFuseJob = FuseJob;
-        FuseJob.reset();
-    }
-    for (GLuint* program : { &ShaderFuseBin, &ShaderFused[0][0], &ShaderFused[0][1], &ShaderFused[1][0], &ShaderFused[1][1],
-        &ShaderFuseCheck })
-    {
-        if (*program)
-            glDeleteProgram(*program);
-        *program = 0;
-    }
-    FuseCheckFailed = false;
-}
-
-// The variant's programs not ready yet: cache hits load here, a worker builds the rest (Android), else this thread does.
-void ComputeRenderer::BuildFusePrograms(bool wbuffer, bool highlight)
-{
-    glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &FuseOffsetAlign);
-    // a chunk's variant range starts at a multiple of 4096 bytes
-    if (FuseUnits < 1 || FuseOffsetAlign <= 0 || (int)sizeof(FuseVariantData[0]) % FuseOffsetAlign != 0)
-    {
-        Platform::Log(Platform::LogLevel::Warn, "FUSE unavailable: units=%d ssbo alignment=%d. Drawing with Compute\n",
-            FuseUnits, FuseOffsetAlign);
-        FuseFailed = true;
-        return;
-    }
-    auto job = std::make_shared<FuseBuildJob>();
-    job->StartNs = SteadyNowNs();
-    static const char* const variantNames[2][2] = { { "Z_toon", "Z_highlight" }, { "W_toon", "W_highlight" } };
-    job->Variant = variantNames[wbuffer][highlight];
-    job->InJob[0] = !ShaderFuseBin;
-    job->InJob[1 + 2 * wbuffer + highlight] = !ShaderFused[wbuffer][highlight];
-    const std::string units = "FuseUnits " + std::to_string(FuseUnits);
-    int count = 0;
-    auto add = [this, &job, &count](const std::string& source, std::initializer_list<const char*> defines, const char* name)
-    {
-        if (job->InJob[count])
-            job->Sources[count] = FullShaderSource(source, defines, job->ShaderNames[count]);
-        job->Names[count] = name;
-        count++;
-    };
-    using ComputeRendererShaders::FusedTile;
-    add(ComputeRendererShaders::BinCombined, {"BinCombined", "FuseBin"}, "FuseBin");
-    add(FusedTile, {"FusedTile", "Rasterise", "ZBuffer", units.c_str()}, "FusedTile_Z_toon");
-    add(FusedTile, {"FusedTile", "Rasterise", "ZBuffer", units.c_str(), "FuseHighlight"}, "FusedTile_Z_highlight");
-    add(FusedTile, {"FusedTile", "Rasterise", "WBuffer", units.c_str()}, "FusedTile_W_toon");
-    add(FusedTile, {"FusedTile", "Rasterise", "WBuffer", units.c_str(), "FuseHighlight"}, "FusedTile_W_highlight");
-
-    GLuint* programs[] = { &ShaderFuseBin, &ShaderFused[0][0], &ShaderFused[0][1], &ShaderFused[1][0], &ShaderFused[1][1] };
-    OpenGL::ShaderCacheStats cache;
-    bool missing = false;
-    for (int i = 0; i < FuseBuildJob::Programs; i++)
-    {
-        if (!job->InJob[i])
-            continue;
-        const s64 start = SteadyNowNs();
-        job->Cached[i] = UseShaderCache
-            && OpenGL::LoadCachedComputeProgram(*programs[i], job->Sources[i], job->ShaderNames[i], cache);
-        job->Ms[i] = (SteadyNowNs() - start) / 1e6;
-        missing |= !job->Cached[i];
-    }
-    FuseJob = job;
-    if (missing && StartFuseWorker(job))
-    {
-        // the binaries don't stay in memory through the build: pickup reads the file again to store the new ones
-        if (UseShaderCache)
-        {
-            OpenGL::SaveShaderCache(cache);
-            OpenGL::ReleaseShaderCache();
-        }
-        return;
-    }
-    RunFuseJob(*job);
-    FinishFuseBuild(false);
-}
-
-// Puts the built programs in place, or turns fused mode off if one didn't build; then caches the new binaries and logs.
-void ComputeRenderer::FinishFuseBuild(bool background)
-{
-    std::shared_ptr<FuseBuildJob> job = std::move(FuseJob);
-    // a worker that couldn't make its context current built nothing, so build here as without one
-    if (background && !job->OnWorker)
-    {
-        Platform::Log(Platform::LogLevel::Warn, "FUSE no worker context (make current, EGL 0x%x), building on the emulator thread\n",
-            job->WorkerError);
-        RunFuseJob(*job);
-    }
-    GLuint* programs[] = { &ShaderFuseBin, &ShaderFused[0][0], &ShaderFused[0][1], &ShaderFused[1][0], &ShaderFused[1][1] };
-    OpenGL::ShaderCacheStats cache;
-    bool ok = true;
-    for (int i = 0; i < FuseBuildJob::Programs; i++)
-    {
-        // not in this job, or not tried after an earlier one failed
-        if (!job->InJob[i] || (!job->Cached[i] && !job->Tried[i]))
-            continue;
-        if (!job->Cached[i])
-        {
-            *programs[i] = job->Results[i];
-            if (job->Ok[i] && UseShaderCache)
-                OpenGL::StoreComputeProgram(job->Results[i], job->Sources[i], job->ShaderNames[i], cache);
-        }
-        const bool built = job->Cached[i] || job->Ok[i];
-        Platform::Log(built ? Platform::LogLevel::Info : Platform::LogLevel::Warn,
-            "FUSEPROG %s ok=%d ms=%.1f cached=%d bg=%d scale=%d tile=%d units=%d\n", job->Names[i], built ? 1 : 0, job->Ms[i],
-            job->Cached[i] ? 1 : 0, !job->Cached[i] && job->OnWorker ? 1 : 0, ScaleFactor, TileSize, FuseUnits);
-        if (!built)
-        {
-            std::string error = job->Errors[i];
-            for (char& ch : error)
-                if (ch == '\n' || ch == '\r')
-                    ch = ' ';
-            Platform::Log(Platform::LogLevel::Warn, "FUSE unavailable: %s didn't build: %s. Drawing with Compute\n",
-                job->Names[i], error.c_str());
-            ok = false;
-        }
-    }
-    // one cache write for the programs that were compiled, then the binaries leave memory, as after Compute's batch
-    if (UseShaderCache)
-    {
-        OpenGL::SaveShaderCache(cache);
-        OpenGL::ReleaseShaderCache();
-    }
-    if (background)
-        Platform::Log(Platform::LogLevel::Info, "FUSEREADY variant=%s ms=%.1f renders=%u bg=%d\n", job->Variant,
-            (SteadyNowNs() - job->StartNs) / 1e6, job->Renders, job->OnWorker ? 1 : 0);
-    if (!ok)
-    {
-        DeleteFusePrograms();
-        FuseFailed = true;
-        return;
-    }
-    // mode 1: the tile memory Compute's passes grew (while waiting, or for an earlier fallback) goes back to the placeholder
-    if (FuseSkipsTileMemory() && WorkTileRoom > 0)
-        StubTileMemory();
-}
-
-// Whether FusedTile can draw (or check) this render, else why Compute's passes draw it; counted for the FUSE line.
-int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPolygons, int numYSpans, u32 numVariants,
-    const Variant* variants)
-{
-    // the worker's build, without waiting: acquire, so its programs and results are complete once it is done
-    if (FuseJob && FuseJob->State.load(std::memory_order_acquire) == FuseBuildJob::Done)
-        FinishFuseBuild(true);
-    bool debug = gpu.ComputeCheck > 0 || gpu.ComputeDepthStats;
-#ifdef MELONADE_DEBUG_TOOLS
-    debug = debug || DepthStatsOn;
-#endif
-    // the FusedTile variant this render needs, as DrawFused and DrawCompute choose it
-    const bool wbuffer = numYSpans > 0 && gpu.GPU3D.RenderPolygonRAM[0]->WBuffer;
-    const bool highlight = gpu.GPU3D.RenderDispCnt & (1<<1);
-    int why = FuseWhy_Draw;
-    if (FuseFailed)
-        why = FuseWhy_Unavailable;
-    else if (gpu.GPU3D.RenderDispCnt & (1<<14))
-        why = FuseWhy_ClearBitmap;
-    else if (debug)
-        why = FuseWhy_Debug;
-    // Chunks are planned before a build, so a render that can't draw fused never starts one; only drawn renders count.
-    const bool ready = ShaderFuseBin && ShaderFused[wbuffer][highlight];
-    if (why == FuseWhy_Draw && !PlanFuseChunks(numPolygons, numVariants, variants, highlight, ready))
-        why = FuseWhy_Chunks;
-    else if (why == FuseWhy_Draw && !ready)
-    {
-        // a render without polygons would always ask for the Z variant, and waiting for a dropped job's worker keeps resizes from stacking workers
-        if (!FuseJob && numYSpans > 0 && AbandonedFuseJob.expired())
-            BuildFusePrograms(wbuffer, highlight);
-        else if (!FuseJob)
-            why = FuseWhy_Building;
-        if (FuseFailed)
-            why = FuseWhy_Unavailable;
-        else if (FuseJob)
-            why = FuseWhy_Building;
-        // built at once (cache hits, or no worker): this render draws, so its plan counts
-        else if (why == FuseWhy_Draw)
-            PlanFuseChunks(numPolygons, numVariants, variants, highlight, true);
-    }
-    if (FuseJob && why != FuseWhy_Draw)
-        FuseJob->Renders++;
-    FuseLog.Renders[why]++;
-    // Past the bound Compute's binning may cut polygons at MaxWorkTiles (BinCombined); FuseBin doesn't, so all are drawn.
-    if (why == FuseWhy_Draw && totalTileBound > (u32)MaxWorkTiles)
-        FuseLog.Overbound++;
-    return why;
-}
-
-// Polygons must stay in order, so a new chunk starts where the texture and sampler pairs run out of units.
-bool ComputeRenderer::PlanFuseChunks(int numPolygons, u32 numVariants, const Variant* variants, bool highlight, bool count)
-{
-    const bool forcedCuts = (FuseWanted & 4) != 0;
-    // InvTextureSize as DrawCompute sets it
-    const float texcoordScale = (OptMask & ComputeOpt_Small) ? 1.f / 16.f : 1.f;
-    u32 base[MaxVariants][4];
-    int pairs = 0;
-    for (u32 v = 0; v < numVariants; v++)
-    {
-        const int kind = SporkKindOf(variants[v].Texture, variants[v].BlendMode, highlight);
-        const float invWidth = texcoordScale / variants[v].Width, invHeight = texcoordScale / variants[v].Height;
-        base[v][0] = (u32)kind;
-        base[v][1] = 0;
-        memcpy(&base[v][2], &invWidth, 4);
-        memcpy(&base[v][3], &invHeight, 4);
-        // the render's distinct pairs, for the FUSE line
-        if (SporkKindTextured(kind))
-        {
-            bool seen = false;
-            for (u32 w = 0; w < v && !seen; w++)
-                seen = SporkKindTextured((int)base[w][0]) && variants[w].Texture == variants[v].Texture
-                    && variants[w].Sampler == variants[v].Sampler;
-            pairs += !seen;
-        }
-    }
-
-    int chunks = 0, unitChunks = 1;
-    u32 kinds = 0;
-    auto startChunk = [&](int first)
-    {
-        FuseChunkFirst[chunks] = (u16)first;
-        FuseChunkUnits[chunks] = 0;
-        memcpy(FuseVariantData[chunks], base, numVariants * sizeof(base[0]));
-        chunks++;
-    };
-    startChunk(0);
-    for (int p = 0; p < numPolygons; p++)
-    {
-        if (forcedCuts && p > 0 && p % FuseCutEvery == 0)
-            startChunk(p);
-        const u32 v = RenderPolygons[p].Variant;
-        const int kind = (int)base[v][0];
-        kinds |= 1u << kind;
-        if (!SporkKindTextured(kind))
-            continue;
-        int c = chunks - 1;
-        int used = FuseChunkUnits[c], unit = 0;
-        while (unit < used && (FuseChunkPairs[c][unit][0] != variants[v].Texture || FuseChunkPairs[c][unit][1] != variants[v].Sampler))
-            unit++;
-        if (unit == used)
-        {
-            if (used == FuseUnits)
-            {
-                if (++unitChunks > MaxFuseUnitChunks || chunks == MaxFuseChunks)
-                    return false;
-                startChunk(p);
-                c = chunks - 1;
-                unit = 0;
-            }
-            FuseChunkPairs[c][unit][0] = variants[v].Texture;
-            FuseChunkPairs[c][unit][1] = variants[v].Sampler;
-            FuseChunkUnits[c] = (u8)(unit + 1);
-        }
-        FuseVariantData[c][v][1] = (u32)unit;
-    }
-    FuseChunkFirst[chunks] = (u16)numPolygons;
-    FuseChunks = chunks;
-    if (!count)
-        return true;
-
-    FuseLog.Chunks += chunks;
-    FuseLog.MaxChunks = std::max(FuseLog.MaxChunks, chunks);
-    FuseLog.MaxPairs = std::max(FuseLog.MaxPairs, pairs);
-    FuseLog.Kinds |= kinds;
-    return true;
-}
-
-// Mode 1's passes in place of DrawCompute's: the coarse mask clear, InterpSpans, FuseBin, then the chunks.
-bool ComputeRenderer::DrawFused(GPU& gpu, int numPolygons, int numSetupIndices, int numYSpans)
-{
-    BeginGPUTimer(ComputePass::Clear);
-    UseProgram(ShaderClearCoarseBinMask);
-    glDispatchCompute(TilesPerLine*TileLines/ClearCoarseBinMaskLocalSize, 1, 1);
-
-    bool wbuffer = false;
-    if (numYSpans > 0)
-    {
-        wbuffer = gpu.GPU3D.RenderPolygonRAM[0]->WBuffer;
-
-        BeginGPUTimer(ComputePass::Interp);
-        glBindImageTexture(0, YSpanIndicesTexture, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16UI);
-        if (SetupSSBO)
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, YSpanIndicesTextureMemory);
-        UseProgram(ShaderInterpXSpans[wbuffer]);
-        glDispatchCompute((numSetupIndices + 31) / 32, 1, 1);
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-        BeginGPUTimer(ComputePass::Bin);
-        UseProgram(ShaderFuseBin);
-        glDispatchCompute(((numPolygons + 31) / 32), ScreenWidth/CoarseTileW, ScreenHeight/CoarseTileH);
-    }
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    SLOW_LAP(Bin);
-
-    BeginGPUTimer(ComputePass::Depth);
-    RunFuseChunks(wbuffer, gpu.GPU3D.RenderDispCnt & (1<<1), FinalTileMemory);
-    SLOW_LAP(Rast);
-    return wbuffer;
-}
-
-// One FusedTile dispatch per chunk into [result] at binding 5, with the chunk's variant range and texture units.
-void ComputeRenderer::RunFuseChunks(bool wbuffer, bool highlight, GLuint result)
-{
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, result);
-    if (FuseChunks > 1)
-    {
-        // the state a chunk leaves the next, made at the first render with two chunks
-        const s64 need = (s64)ScreenWidth * ScreenHeight * 4;
-        if (!FuseStateBuffer)
-            glGenBuffers(1, &FuseStateBuffer);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, FuseStateBuffer);
-        if (FuseStateBytes != need)
-        {
-            glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)need, nullptr, GL_DYNAMIC_DRAW);
-            FuseStateBytes = need;
-        }
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, FuseStateBuffer);
-    }
-    if (!FuseVariantBuffer)
-        glGenBuffers(1, &FuseVariantBuffer);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, FuseVariantBuffer);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(FuseChunks * sizeof(FuseVariantData[0])), FuseVariantData, GL_STREAM_DRAW);
-
-    UseProgram(ShaderFused[wbuffer][highlight]);
-    glUniform1ui(3, ColorDither ? 1 : 0);
-    // the texture and sampler on each unit so far this render
-    GLuint bound[32][2] {};
-    int unitsUsed = 0;
-    for (int c = 0; c < FuseChunks; c++)
-    {
-        glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 3, FuseVariantBuffer, (GLintptr)(c * sizeof(FuseVariantData[0])),
-            (GLsizeiptr)sizeof(FuseVariantData[0]));
-        for (int unit = 0; unit < FuseChunkUnits[c]; unit++)
-        {
-            const GLuint texture = FuseChunkPairs[c][unit][0], sampler = FuseChunkPairs[c][unit][1];
-            if (bound[unit][0] != texture)
-            {
-                glActiveTexture(GL_TEXTURE0 + unit);
-                glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
-                bound[unit][0] = texture;
-            }
-            if (bound[unit][1] != sampler)
-            {
-                glBindSampler(unit, sampler);
-                bound[unit][1] = sampler;
-            }
-        }
-        unitsUsed = std::max(unitsUsed, (int)FuseChunkUnits[c]);
-        glUniform1ui(0, FuseChunkFirst[c]);
-        glUniform1ui(1, FuseChunkFirst[c + 1]);
-        glUniform1ui(2, (c == 0 ? 1u : 0u) | (c == FuseChunks - 1 ? 2u : 0u));
-        glDispatchCompute(ScreenWidth/TileSize, ScreenHeight/TileSize, 1);
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    }
-    for (int unit = 0; unit < unitsUsed; unit++)
-        glBindSampler(unit, 0);
-    glActiveTexture(GL_TEXTURE0);
-}
-
-// Check mode: after Compute's passes, the masks and the chunks again into a copy of ResultValue, compared word by word.
-void ComputeRenderer::CheckFused(const GPU& gpu, int numPolygons, int numYSpans, bool wbuffer)
-{
-    // FuseCheckOut: 6 counts, the first pixel, the pixels counted, 8 slots of 13
-    constexpr int maxSlots = 8, slotWords = 13, headWords = 8;
-    if (!ShaderFuseCheck && !FuseCheckFailed)
-    {
-        const char* defines[] = {"FuseCheck"};
-        std::string fileName = "shader_", name;
-        std::string source = ShaderPrelude(ComputeRendererShaders::FuseCheck, defines, 1, false, false, fileName, name)
-            + ComputeRendererShaders::FuseCheck;
-        if (!OpenGL::CompileComputeProgram(ShaderFuseCheck, source, name, nullptr))
-        {
-            FuseCheckFailed = true;
-            Platform::Log(Platform::LogLevel::Warn, "FUSECHECK: the compare program didn't build, nothing is compared\n");
-        }
-    }
-    if (!ShaderFuseCheck)
-        return;
-    const s64 need = ComputeWorkBytes().FinalTile;
-    if (!FuseCheckBuffer)
-        glGenBuffers(1, &FuseCheckBuffer);
-    if (FuseCheckBytes != need)
-    {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, FuseCheckBuffer);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)need, nullptr, GL_DYNAMIC_DRAW);
-        FuseCheckBytes = need;
-    }
-    if (!FuseCheckOut)
-    {
-        glGenBuffers(1, &FuseCheckOut);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, FuseCheckOut);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, (headWords + maxSlots * slotWords) * sizeof(u32), nullptr, GL_DYNAMIC_READ);
-    }
-
-    // the masks again without the cut, as mode 1 makes them
-    UseProgram(ShaderClearCoarseBinMask);
-    glDispatchCompute(TilesPerLine*TileLines/ClearCoarseBinMaskLocalSize, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    if (numYSpans > 0)
-    {
-        UseProgram(ShaderFuseBin);
-        glDispatchCompute(((numPolygons + 31) / 32), ScreenWidth/CoarseTileW, ScreenHeight/CoarseTileH);
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    }
-    const u32 dispCnt = gpu.GPU3D.RenderDispCnt;
-    RunFuseChunks(wbuffer, dispCnt & (1<<1), FuseCheckBuffer);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, FinalTileMemory);
-
-    // the slots are only read as far as the count says, so they aren't cleared
-    const u32 start[headWords] = {0, 0, 0, 0, 0, 0, 0xFFFFFFFF, 0};
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, FuseCheckOut);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(start), start);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, FuseCheckBuffer);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, FuseCheckOut);
-    // the words the final pass reads: CheckSpork's mask
-    bool secondAlways = !(OptMask & (1 << 2));
-    bool antiAliasing = dispCnt & (1<<4), fog = dispCnt & (1<<7);
-    u32 words = 0x7 | ((secondAlways || antiAliasing) ? 0x8 : 0) | ((secondAlways || (antiAliasing && fog)) ? 0x30 : 0);
-    UseProgram(ShaderFuseCheck);
-    glUniform1ui(0, words);
-    glDispatchCompute(ScreenWidth/32, ScreenHeight, 1);
-    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-
-    FuseCheckLog.Renders++;
-    u32 result[headWords + maxSlots * slotWords];
-    glBindBuffer(GL_COPY_READ_BUFFER, FuseCheckOut);
-    const void* mapped = glMapBufferRange(GL_COPY_READ_BUFFER, 0, sizeof(result), GL_MAP_READ_BIT);
-    if (mapped)
-    {
-        memcpy(result, mapped, sizeof(result));
-        glUnmapBuffer(GL_COPY_READ_BUFFER);
-    }
-    // past MaxWorkTiles Compute's binning dropped polygons, and without polygons VariantWorkCount[0].w is the last render's count
-    u32 wanted = 0;
-    if (mapped && numYSpans > 0)
-    {
-        glBindBuffer(GL_COPY_READ_BUFFER, BinResultMemory);
-        const u32* counts = (const u32*)glMapBufferRange(GL_COPY_READ_BUFFER, offsetof(BinResultHeader, VariantWorkCount),
-            4 * sizeof(u32), GL_MAP_READ_BIT);
-        if (counts)
-        {
-            wanted = counts[3];
-            glUnmapBuffer(GL_COPY_READ_BUFFER);
-        }
-    }
-    glBindBuffer(GL_COPY_READ_BUFFER, 0);
-    if (!mapped)
-    {
-        FuseCheckLog.ReadFailed++;
-        return;
-    }
-    const bool cut = wanted > (u32)MaxWorkTiles;
-    FuseCheckLog.Cut += cut ? 1 : 0;
-
-    bool mismatch = false;
-    for (int i = 0; i < 6; i++)
-        mismatch = mismatch || result[i] != 0;
-    if (!mismatch)
-        return;
-    // Compute drew fewer polygons than the fused pass, so the words differ by design: counted apart, no FUSEDIFF
-    if (cut)
-    {
-        FuseCheckLog.CutMismatched++;
-        return;
-    }
-    for (int i = 0; i < 6; i++)
-        FuseCheckLog.Words[i] += result[i];
-    FuseCheckLog.Mismatched++;
-    if (FuseCheckLog.FirstX < 0)
-    {
-        FuseCheckLog.FirstX = (s32)(result[6] % (u32)ScreenWidth);
-        FuseCheckLog.FirstY = (s32)(result[6] / (u32)ScreenWidth);
-    }
-    // numbered like HASH3DF (GPU3D::VCount215); attr holds the DS polygon ID (bits 24-29)
-    const u32 frame = gpu.GetHashFrame() + 1;
-    int slots = (int)std::min(result[7], (u32)maxSlots);
-    for (int k = 0; k < slots; k++)
-    {
-        const u32* slot = &result[headWords + k * slotWords];
-        const u32* fusedWords = slot + 1;
-        const u32* compute = slot + 7;
-        Platform::Log(Platform::LogLevel::Info, "FUSEDIFF frame=%u x=%u y=%u pixels=%u chunks=%d "
-            "fused=%08x,%08x,%08x,%08x,%08x,%08x compute=%08x,%08x,%08x,%08x,%08x,%08x polyid=%u,%u/%u,%u\n",
-            frame, slot[0] % (u32)ScreenWidth, slot[0] / (u32)ScreenWidth, result[7], FuseChunks,
-            fusedWords[0], fusedWords[1], fusedWords[2], fusedWords[3], fusedWords[4], fusedWords[5],
-            compute[0], compute[1], compute[2], compute[3], compute[4], compute[5],
-            (fusedWords[2] >> 24) & 0x3F, (fusedWords[5] >> 24) & 0x3F, (compute[2] >> 24) & 0x3F, (compute[5] >> 24) & 0x3F);
-    }
-}
-
-// The FUSE line once a second (every build), and FUSECHECK in check mode; [now] logs what there is at once.
-void ComputeRenderer::LogFuse(bool now) noexcept
-{
-    const s64 nowNs = SteadyNowNs();
-    if (FuseLog.StartNs == 0)
-        FuseLog.StartNs = nowNs;
-    if (!now && nowNs - FuseLog.StartNs < 1000000000)
-        return;
-
-    const u32* n = FuseLog.Renders;
-    u32 fallback = 0;
-    for (int i = FuseWhy_Draw + 1; i < FuseWhy_Count; i++)
-        fallback += n[i];
-    if (now && n[FuseWhy_Draw] + fallback == 0)
-        return;
-    const s64 tileBytes = WorkTileRoom > 0 ? TileLayerBytes(WorkTileRoom) * TileLayersAlloc : 0;
-    Platform::Log(Platform::LogLevel::Info, "FUSE mode=%d renders=%u overbound=%u fallback=%u clearbitmap=%u chunks=%u debug=%u "
-        "unavailable=%u building=%u rchunks=%.2f maxchunks=%d pairs=%d units=%d kinds=0x%02x tilemem=%lld\n", FuseWanted,
-        n[FuseWhy_Draw], FuseLog.Overbound, fallback, n[FuseWhy_ClearBitmap], n[FuseWhy_Chunks], n[FuseWhy_Debug],
-        n[FuseWhy_Unavailable], n[FuseWhy_Building], n[FuseWhy_Draw] ? (double)FuseLog.Chunks / n[FuseWhy_Draw] : 0.0,
-        FuseLog.MaxChunks, FuseLog.MaxPairs, FuseUnits, FuseLog.Kinds, (long long)tileBytes);
-    if (FuseMode() == 2)
-    {
-        const auto& c = FuseCheckLog;
-        Platform::Log(Platform::LogLevel::Info, "FUSECHECK renders=%u mismatched=%u color0=%u depth0=%u attr0=%u color1=%u depth1=%u "
-            "attr1=%u first=%d,%d readfailed=%u cut=%u cutmismatched=%u\n", c.Renders, c.Mismatched, c.Words[0], c.Words[1],
-            c.Words[2], c.Words[3], c.Words[4], c.Words[5], c.FirstX, c.FirstY, c.ReadFailed, c.Cut, c.CutMismatched);
-    }
-    FuseLog = {};
-    FuseLog.StartNs = nowNs;
-    FuseCheckLog = {};
 }
 
 }

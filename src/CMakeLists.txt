@@ -36,11 +36,15 @@ add_library(core STATIC
     GBACart.cpp
     GBACartMotionPak.cpp
     GPU.cpp
+    GPU_VRAM.cpp
+    GPU_Threaded2D.cpp
+    GPU_Threaded2D.h
     GPU2D.cpp
     GPU2D_Soft.cpp
     GPU_Shadow2D.cpp
     GPU_Shadow2D.h
     GPU3D.cpp
+    GPU3D_Savestate.cpp
     GPU3D_Soft.cpp
     GPU3D_Texcache.cpp
     GPU3D_Texcache.h
@@ -100,12 +104,36 @@ endif()
 if (ENABLE_OGLRENDERER)
     target_sources(core PRIVATE
         GPU_OpenGL.cpp
+        GPU_OpenGL_OutputCap.cpp
+        GPU_OpenGL_Wide.cpp
+        GPU_OpenGL_Comp1x.cpp
+        GPU_OpenGL_Filter2D.cpp
+        GPU_OpenGL_HiresCapture.cpp
+        GPU_OpenGL_Shadow2D.cpp
+        GPU_OpenGL_Depth.cpp
         GPU_OpenGL_shaders.h
+        GPU_OpenGL_HiresCaptureShaders.h
+        GPU_OpenGL_Filter2DShaders.h
+        GPU_OpenGL_Shadow2DShaders.h
+        GPU_OpenGL_DepthShaders.h
+        GPU_Pace.h
         GPU3D_OpenGL.cpp
+        GPU3D_OpenGL_Internal.h
+        GPU3D_OpenGL_Programs.cpp
+        GPU3D_OpenGL_TexSets.cpp
+        GPU3D_OpenGL_Sun.cpp
+        GPU3D_OpenGL_Seams.cpp
+        GPU3D_OpenGL_TexClass.cpp
+        GPU3D_OpenGL_Debug.cpp
+        GPU3D_OpenGL_Present.cpp
         GPU3D_OpenGLTexHeap.cpp
         GPU3D_OpenGLTexHeap.h
         GPU3D_Compute.cpp
+        GPU3D_Compute_Debug.cpp
+        GPU3D_Compute_Fuse.cpp
+        GPU3D_Compute_Programs.cpp
         GPU3D_Compute_Spork.cpp
+        GPU3D_Compute_WorkBuffers.cpp
         GPU3D_ComputeRooms.cpp
         GPU3D_TexcacheOpenGL.cpp
         GPU3D_TexcacheOpenGL.h

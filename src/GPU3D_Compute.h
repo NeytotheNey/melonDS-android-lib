@@ -32,6 +32,7 @@
 
 #include "OpenGLSupport.h"
 #include "GPU_OpenGL.h"
+#include "GPU_Pace.h"
 
 #include "GPU3D_TexcacheOpenGL.h"
 #include "GPU3D_ComputeStats.h"
@@ -44,7 +45,7 @@
 namespace melonDS
 {
 
-// computefuse's programs while a worker thread builds them (GPU3D_Compute.cpp)
+// computefuse's programs while a worker thread builds them (GPU3D_Compute_Fuse.cpp)
 struct FuseBuildJob;
 
 class ComputeRenderer : public Renderer3D
@@ -303,6 +304,19 @@ private:
         }
     };
 
+    // What SetupPolygons leaves for the rest of a render: the polygons, spans and variants it set up and their tile bounds.
+    struct PolygonSetup
+    {
+        int NumPolygons = 0;
+        int NumYSpans = 0;
+        int NumSetupIndices = 0;
+        u32 NumVariants = 0;
+        u32 TotalTileBound = 0;
+        Variant Variants[MaxVariants];
+        // Upper bound of tiles each variant's polygons could bin to, from bounding boxes; sizes the work groups.
+        u32 VariantTileBound[MaxVariants];
+    };
+
     struct MetaUniform
     {
         u32 NumPolygons;
@@ -488,10 +502,8 @@ private:
     u32 CheckRenders = 0;
     void RunCheck(int numPolygons, u32 numVariants, int numSetupIndices, u32 totalTileBound);
 
-    // ComputePace fences for unfinished renders, oldest first; the oldest is forgotten past the room.
-    static constexpr int MaxPaceFences = 8;
-    GLsync PaceFences[MaxPaceFences] {};
-    int PaceFenceCount = 0;
+    // ComputePace fences for unfinished renders, flushed when they are made, so none goes stale.
+    PaceFenceQueue PaceFences;
     // The last render was left out, so the image is older than the scene and the next render is not skipped.
     bool PaceStale = false;
     bool PaceRedraw = false;
@@ -509,8 +521,6 @@ private:
     } PaceLog;
 
     void ResetPace() noexcept;
-    void DropPaceFences() noexcept;
-    void PopPaceFences(int count) noexcept;
     void UpdatePace(const GPU& gpu) noexcept;
     void WaitForPace() noexcept;
     bool CanSkipForPace(const GPU& gpu, bool keep, bool captured) const noexcept;
@@ -590,6 +600,14 @@ private:
 #endif
     std::string ShaderPrelude(const std::string& source, const char* const* defines, size_t numDefines, bool fetch,
         bool interpolatesZ, std::string& fileName, std::string& name) const;
+    // RenderFrame's steps, in its order
+    void ReadSwitchesAndResize(GPU& gpu, bool& keep);
+    [[nodiscard]] bool DecideRender(GPU& gpu, bool keep, bool captured, u8& clrBitmapDirty);
+    void UploadClearBitmap(GPU& gpu, u8 clrBitmapDirty);
+    void SetupPolygons(GPU& gpu, PolygonSetup& setup);
+    [[nodiscard]] bool EnsureWorkBuffers(const GPU& gpu, const PolygonSetup& setup, bool computePasses, bool fused);
+    void UploadRenderInputs(int numPolygons, int numYSpans, int numSetupIndices);
+    void FillMetaUniform(const GPU& gpu, int numPolygons, u32 numVariants, MetaUniform& meta) const;
     // The passes from the clears to DepthBlend plus the final pass; DrawCompute returns whether W-buffered.
     bool DrawCompute(GPU& gpu, int numPolygons, u32 numVariants, int numSetupIndices, int numYSpans,
         const Variant* variants, const u32* variantTileBound, u32 totalTileBound);

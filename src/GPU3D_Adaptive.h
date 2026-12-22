@@ -50,6 +50,27 @@ struct Adaptive3DStats
     }
 };
 
+// The guards both renderers share, as AdaptiveWhy_* bits; each renderer adds its own, and only a mask of 0 lets a render be left out.
+inline u32 AdaptiveSharedWhy(int vcount, bool redraw, bool keep, bool captured, u32 captureCnt, bool halfCamIdle, s64 renderAgeNs) noexcept
+{
+    // DISPCAPCNT: a capture is on and its source is not B alone, so it can read the 3D
+    bool captureArmed = (captureCnt & (1u << 31)) && ((captureCnt >> 29) & 0x3) != 1;
+    u32 why = 0;
+    if (vcount != 215 || redraw)
+        why |= 1u << AdaptiveWhy_Line;
+    if (keep)
+        why |= 1u << AdaptiveWhy_Keep;
+    if (captured)
+        why |= 1u << AdaptiveWhy_Captured;
+    if (captureArmed)
+        why |= 1u << AdaptiveWhy_CaptureArmed;
+    if (!halfCamIdle)
+        why |= 1u << AdaptiveWhy_HalfCam;
+    if (renderAgeNs >= 500000000)
+        why |= 1u << AdaptiveWhy_Old;
+    return why;
+}
+
 // GPU::Adaptive3D draws one of every N changed scenes and keeps the last 3D image up for the rest.
 class AdaptiveCadence
 {

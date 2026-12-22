@@ -23,6 +23,7 @@
 #include "GPU3D_Adaptive.h"
 #include "NonStupidBitfield.h"
 #include "GPU_OpenGL.h"
+#include "GPU_Pace.h"
 #include "OpenGLSupport.h"
 #include "GPU3D_GLStats.h"
 #include "GPU3D_Hash3D.h"
@@ -182,6 +183,7 @@ private:
     void ResolveDepth(const GPU3D& gpu3d) noexcept;
     void FreeDepthOut() noexcept;
     void ReadBackCaptureFrame(GLuint pixelBuffer) noexcept;
+    void BlitNativeToDownscale() noexcept;
     void BuildPolygons(RendererPolygon* polygons, int npolys);
     struct SunFrame;
     struct SunClipVertex;
@@ -206,7 +208,23 @@ private:
     int BeginShadowLogQuery();
     void LogShadowPolygon(char type, int i, int query);
     void FlushShadowLog();
+    static GLboolean TransTagMask(GLboolean tagmask, u32 polyattr);
+    void NeedsDraws(int i, bool needopaque, bool redrawn, bool& drawopaque, bool& drawtrans) const;
+    void RenderOpaquePass(bool wbuffer, GLboolean fogenable, GLboolean tagmask);
+    void RenderClear0Pass(const GPU3D& gpu3d, bool wbuffer, GLboolean fogenable, GLboolean tagmask);
+    void RenderTranslucentPass(bool wbuffer, GLboolean fogenable, GLboolean tagmask, bool pass2);
+    void RenderEdgeFogPass(const GPU3D& gpu3d, bool wbuffer);
     void RenderSceneChunk(const GPU3D& gpu3d, int y, int h);
+    void SyncTextureMemory(GPU& gpu, NonStupidBitField<512*1024 / 512>& textureDirty, NonStupidBitField<128*1024 / 512>& texPalDirty,
+                           bool& textureChanged, bool& texPalChanged);
+    bool DecideDraw(GPU& gpu, bool keep, bool captured, const NonStupidBitField<512*1024 / 512>& textureDirty,
+                    const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged);
+    void FillShaderConfig(GPU& gpu);
+    void UploadTextureMemory(const GPU& gpu, const NonStupidBitField<512*1024 / 512>& textureDirty,
+                             const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged);
+    void DrawClearPlane(const GPU& gpu);
+    int CollectPolygons(const GPU& gpu, bool texturing, bool& anyOpaqueDraw);
+    void UploadGeometry();
 
     enum
     {
@@ -493,7 +511,7 @@ private:
     // The frontend's sun shadows and the last drawn state, so a change redraws an otherwise identical frame.
     SunShadows Sun {};
     SunShadows SunDrawn {};
-    // The frontend's hidden textures; RenderFrame leaves their polygons out of PolygonList entirely.
+    // The frontend's hidden textures; CollectPolygons leaves their polygons out of PolygonList entirely.
     std::array<u32, MaxHiddenTextures> HiddenTextures {};
     u32 NumHiddenTextures = 0;
     bool HiddenTexturesChanged = false;
@@ -507,7 +525,7 @@ private:
     u32 NumUiTextures = 0;
     bool UiTexturesChanged = false;
     static constexpr u32 VtxAttr_Ui = 1u << 10;
-    // Focus textures: RenderFrame keeps the scene's biggest such polygon in SceneFocus.
+    // Focus textures: CollectPolygons keeps the scene's biggest such polygon in SceneFocus.
     std::array<u32, MaxFocusTextures> FocusTextures {};
     u32 NumFocusTextures = 0;
     bool FocusTexturesChanged = false;
@@ -555,11 +573,8 @@ private:
     GLuint MainFramebuffer {}, DownscaleFramebuffer {};
     u32 Framebuffer[256*192] {};
 
-    // GLPace: a fence per unfinished Blit, oldest first; the oldest is forgotten past the room.
-    static constexpr int MaxPaceFences = 8;
-    GLsync PaceFences[MaxPaceFences] {};
-    s64 PaceFenceNs[MaxPaceFences] {};
-    int PaceFenceCount = 0;
+    // GLPace: a fence per unfinished Blit, stale after 500 ms and flushed by the first wait, as Blit does not flush it.
+    PaceFenceQueue PaceFences {500000000, GL_SYNC_FLUSH_COMMANDS_BIT};
     // the GLPACE log, zeroed with every line
     struct
     {
@@ -568,8 +583,6 @@ private:
         int MaxPending = 0;
     } PaceLog;
 
-    void DropPaceFences() noexcept;
-    void PopPaceFences(int count) noexcept;
     void UpdatePace(const GPU& gpu) noexcept;
     void WaitForPace() noexcept;
 
@@ -613,6 +626,7 @@ private:
     void CountOpaqueR1(const GPU& gpu);
     u8 OpaqueTextureClass(const u8* vram, u32 texparam);
     void UpdateDebugStats(const GPU& gpu);
+    void UpdateDebugStatsObjects(const GPU& gpu);
     void SetupFragCount();
     void SetFragPass(int pass);
     void CountCoveredPixels();
