@@ -512,6 +512,8 @@ void ComputeRenderer::SetViewMargin(int margin) noexcept
 
 void ComputeRenderer::SetRenderSettings(const GPU& gpu, int scale, bool highResolutionCoordinates)
 {
+    // first, as what fits goes by it, and so do the programs
+    WideList = WantsWideList(gpu);
     scale = FitScale(scale);
     ViewWidth = ResolveViewWidth(RequestedViewWidth, scale);
     ViewMargin = ResolveViewMargin(RequestedViewMargin, ViewWidth, scale);
@@ -1256,8 +1258,7 @@ void ComputeRenderer::ReadSwitchesAndResize(GPU& gpu, bool& keep)
         optChanged = true;
     // ComputeOpt_SwapSkip: GPU3D compares each swap's scene with the last one from the next VBlank on.
     gpu.GPU3D.SceneRepeatCheck = (OptMask & ComputeOpt_SwapSkip) != 0;
-    // Polygon list size goes by the target and the latched scene's wide list, not WidePolys, which reaches a scene at its swap.
-    WideList = gpu.GPU3D.RenderWideList;
+    WideList = WantsWideList(gpu);
     // Read GPU::SporkGL first: the resize and the batch's first step go by it.
     UpdateSporkMode(gpu);
     UpdateFuseMode(gpu);
@@ -2246,7 +2247,7 @@ int ComputeRenderer::FrameTargetMargin(const GPU& gpu, int targetWidth) const no
 bool ComputeRenderer::KeepFrameForBlit(const GPU& gpu)
 {
     // as RenderFrame will see it, which TileSizeFor goes by too
-    WideList = gpu.GPU3D.RenderWideList;
+    WideList = WantsWideList(gpu);
     int targetWidth = FrameTargetWidth(gpu);
     int targetMargin = FrameTargetMargin(gpu, targetWidth);
     if (targetWidth != TargetWidth || targetMargin != TargetMargin

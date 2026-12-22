@@ -250,8 +250,11 @@ private:
 
     // Polygons a frame can have: PolygonRAMSize, or WideMelon's wide list on a wide target; a shader define.
     int MaxPolygons = NativePolygonRAMSize;
-    // GPU3D::RenderWideList as RenderFrame (or KeepFrameForBlit) last saw it
+    // whether a wide target gets the wide list's programs and buffers, as WantsWideList last said
     bool WideList = false;
+    // On with WidePolys, before the first scene that has the wide list, so a start or a wide switch builds the programs once.
+    // The latched scene's keeps it on for one built, or loaded from a state, with the wide list after WidePolys went off.
+    [[nodiscard]] static bool WantsWideList(const GPU& gpu) noexcept { return gpu.WidePolys || gpu.GPU3D.RenderWideList; }
     [[nodiscard]] static int MaxPolygonsFor(int targetWidth, bool wideList) noexcept
     {
         return (targetWidth != WideMelon::NativeWidth && wideList) ? (int)PolygonRAMSize : (int)NativePolygonRAMSize;
