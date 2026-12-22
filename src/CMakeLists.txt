@@ -100,6 +100,7 @@ endif()
 if (ENABLE_OGLRENDERER)
     target_sources(core PRIVATE
         GPU_OpenGL.cpp
+        GPU_OpenGL_OutputCap.cpp
         GPU_OpenGL_shaders.h
         GPU_OpenGL_HiresCaptureShaders.h
         GPU_OpenGL_Filter2DShaders.h
