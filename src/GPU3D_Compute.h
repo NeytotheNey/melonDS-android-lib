@@ -761,7 +761,7 @@ private:
     GLuint ShaderFused[2][2] {};
     // the one build a worker runs (Android), until FuseFallback picks it up; renders needing its programs are drawn by Compute
     std::shared_ptr<FuseBuildJob> FuseJob;
-    // a dropped job whose worker still runs (its thread holds the last reference); no new build starts until it ends, so it outlives the renderer
+    // a dropped job whose worker still runs (its thread holds the last reference); no other worker starts until it ends, so it outlives the renderer
     static inline std::weak_ptr<FuseBuildJob> AbandonedFuseJob;
     // a program didn't build: Compute draws until GPU::ComputeFuse goes to 0
     bool FuseFailed = false;
@@ -804,6 +804,7 @@ private:
     } FuseCheckLog;
     void UpdateFuseMode(const GPU& gpu) noexcept;
     void BuildFusePrograms(bool wbuffer, bool highlight);
+    void StartFuseBuild();
     void FinishFuseBuild(bool background);
     void DeleteFusePrograms() noexcept;
     // mode 1: 4 bytes in each tile memory buffer, so a fallback render never binds one without storage

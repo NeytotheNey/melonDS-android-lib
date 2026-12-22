@@ -69,6 +69,8 @@ struct FuseBuildJob
     int WorkerError = 0;
     // emulator thread only: renders Compute's passes drew while it built
     u32 Renders = 0;
+    // emulator thread only: whether its worker started; false while it waits for a dropped job's worker
+    bool Started = false;
 };
 
 // Builds the programs the cache didn't have in turn, stopping at a failure or a dropped job; touches nothing but the job.
@@ -197,7 +199,7 @@ void ComputeRenderer::StubTileMemory() noexcept
 void ComputeRenderer::DeleteFusePrograms() noexcept
 {
     // An open build is dropped without waiting: the worker deletes its programs, or they are here if it was already done.
-    if (FuseJob)
+    if (FuseJob && FuseJob->Started)
     {
         int expected = FuseBuildJob::Building;
         if (!FuseJob->State.compare_exchange_strong(expected, FuseBuildJob::Abandoned, std::memory_order_acq_rel))
@@ -210,8 +212,8 @@ void ComputeRenderer::DeleteFusePrograms() noexcept
         }
         else
             AbandonedFuseJob = FuseJob;
-        FuseJob.reset();
     }
+    FuseJob.reset();
     for (GLuint* program : { &ShaderFuseBin, &ShaderFused[0][0], &ShaderFused[0][1], &ShaderFused[1][0], &ShaderFused[1][1],
         &ShaderFuseCheck })
     {
@@ -270,17 +272,27 @@ void ComputeRenderer::BuildFusePrograms(bool wbuffer, bool highlight)
         missing |= !job->Cached[i];
     }
     FuseJob = job;
-    if (missing && StartFuseWorker(job))
+    if (missing)
+        StartFuseBuild();
+    else
+        FinishFuseBuild(false);
+    // the binaries don't stay in memory through the build: pickup reads the file again to store the new ones
+    if (FuseJob && UseShaderCache)
     {
-        // the binaries don't stay in memory through the build: pickup reads the file again to store the new ones
-        if (UseShaderCache)
-        {
-            OpenGL::SaveShaderCache(cache);
-            OpenGL::ReleaseShaderCache();
-        }
-        return;
+        OpenGL::SaveShaderCache(cache);
+        OpenGL::ReleaseShaderCache();
     }
-    RunFuseJob(*job);
+}
+
+// Starts the open job's worker, or builds here if there can be none; the job stays open and waits while a dropped one's worker runs.
+void ComputeRenderer::StartFuseBuild()
+{
+    if (!AbandonedFuseJob.expired())
+        return;
+    FuseJob->Started = StartFuseWorker(FuseJob);
+    if (FuseJob->Started)
+        return;
+    RunFuseJob(*FuseJob);
     FinishFuseBuild(false);
 }
 
@@ -349,7 +361,9 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
     const Variant* variants)
 {
     // the worker's build, without waiting: acquire, so its programs and results are complete once it is done
-    if (FuseJob && FuseJob->State.load(std::memory_order_acquire) == FuseBuildJob::Done)
+    if (FuseJob && !FuseJob->Started)
+        StartFuseBuild();
+    else if (FuseJob && FuseJob->State.load(std::memory_order_acquire) == FuseBuildJob::Done)
         FinishFuseBuild(true);
     bool debug = gpu.ComputeCheck > 0 || gpu.ComputeDepthStats;
 #ifdef MELONADE_DEBUG_TOOLS
@@ -371,8 +385,8 @@ int ComputeRenderer::FuseFallback(const GPU& gpu, u32 totalTileBound, int numPol
         why = FuseWhy_Chunks;
     else if (why == FuseWhy_Draw && !ready)
     {
-        // a render without polygons would always ask for the Z variant, and waiting for a dropped job's worker keeps resizes from stacking workers
-        if (!FuseJob && numYSpans > 0 && AbandonedFuseJob.expired())
+        // a render without polygons would always ask for the Z variant
+        if (!FuseJob && numYSpans > 0)
             BuildFusePrograms(wbuffer, highlight);
         else if (!FuseJob)
             why = FuseWhy_Building;
