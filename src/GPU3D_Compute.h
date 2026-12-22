@@ -56,7 +56,7 @@ public:
 
     void Reset(GPU& gpu) override;
 
-    // gpu: its SporkGL, which new targets and their first batch go by
+    // gpu: its SporkGL, fused pass and wide list switches, which new targets and their first batch go by
     void SetRenderSettings(const GPU& gpu, int scale, bool highResolutionCoordinates);
     // The scale in use, below the requested one when that does not fit the GPU (FitScale).
     [[nodiscard]] int GetScaleFactor() const noexcept { return ScaleFactor; }
