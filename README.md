@@ -1,10 +1,10 @@
 # melonadeDS core
 
-Android port of the DS emulator, melonDS.
+Android port forked from https://github.com/rafaelvcaetano/melonDS-android-lib <3
 
 Heavily modified core using AI, I just paid for the tokens.
 
-This is just the core library with the appropriate changes required to make melonDS build for Android. The frontend that
+This is just the core library with the appropriate changes required to make melonadeDS build for Android. The frontend that
 uses it is in the [melonadeDS](https://github.com/NeytotheNey/melonadeDS) repository.
 
 <p align="center"><img src="https://raw.githubusercontent.com/NeytotheNey/melonadeDS/material3/app/src/main/ic_launcher-web.png" width="128" height="128"></p>
