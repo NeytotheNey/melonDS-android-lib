@@ -48,6 +48,12 @@ namespace melonDS
 #define TRANS_SKIPPED(field) do {} while (0)
 #endif
 
+// A 5-bit DS color channel of c, from bit shift up, as the float the clear, fog, toon and edge colors take; same bits as v / 31.0f.
+static float ColorChannel5(u32 c, int shift)
+{
+    return (float)((c >> shift) & 0x1F) / 31.0;
+}
+
 void SetupDefaultTexParams(GLuint tex)
 {
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -1788,12 +1794,7 @@ void GLRenderer::RenderEdgeFogPass(const GPU3D& gpu3d, bool wbuffer)
 
             {
                 u32 c = gpu3d.RenderFogColor;
-                u32 r = c & 0x1F;
-                u32 g = (c >> 5) & 0x1F;
-                u32 b = (c >> 10) & 0x1F;
-                u32 a = (c >> 16) & 0x1F;
-
-                glBlendColor((float)b/31.0, (float)g/31.0, (float)r/31.0, (float)a/31.0);
+                glBlendColor(ColorChannel5(c, 10), ColorChannel5(c, 5), ColorChannel5(c, 0), ColorChannel5(c, 16));
             }
 
             glDrawArrays(GL_TRIANGLES, 0, 2*3);
@@ -2074,38 +2075,25 @@ void GLRenderer::FillShaderConfig(GPU& gpu)
     for (int i = 0; i < 32; i++)
     {
         u16 c = gpu.GPU3D.RenderToonTable[i];
-        u32 r = c & 0x1F;
-        u32 g = (c >> 5) & 0x1F;
-        u32 b = (c >> 10) & 0x1F;
-
-        ShaderConfig.uToonColors[i][0] = (float)r / 31.0;
-        ShaderConfig.uToonColors[i][1] = (float)g / 31.0;
-        ShaderConfig.uToonColors[i][2] = (float)b / 31.0;
+        ShaderConfig.uToonColors[i][0] = ColorChannel5(c, 0);
+        ShaderConfig.uToonColors[i][1] = ColorChannel5(c, 5);
+        ShaderConfig.uToonColors[i][2] = ColorChannel5(c, 10);
     }
 
     for (int i = 0; i < 8; i++)
     {
         u16 c = gpu.GPU3D.RenderEdgeTable[i];
-        u32 r = c & 0x1F;
-        u32 g = (c >> 5) & 0x1F;
-        u32 b = (c >> 10) & 0x1F;
-
-        ShaderConfig.uEdgeColors[i][0] = (float)r / 31.0;
-        ShaderConfig.uEdgeColors[i][1] = (float)g / 31.0;
-        ShaderConfig.uEdgeColors[i][2] = (float)b / 31.0;
+        ShaderConfig.uEdgeColors[i][0] = ColorChannel5(c, 0);
+        ShaderConfig.uEdgeColors[i][1] = ColorChannel5(c, 5);
+        ShaderConfig.uEdgeColors[i][2] = ColorChannel5(c, 10);
     }
 
     {
         u32 c = gpu.GPU3D.RenderFogColor;
-        u32 r = c & 0x1F;
-        u32 g = (c >> 5) & 0x1F;
-        u32 b = (c >> 10) & 0x1F;
-        u32 a = (c >> 16) & 0x1F;
-
-        ShaderConfig.uFogColor[0] = (float)r / 31.0;
-        ShaderConfig.uFogColor[1] = (float)g / 31.0;
-        ShaderConfig.uFogColor[2] = (float)b / 31.0;
-        ShaderConfig.uFogColor[3] = (float)a / 31.0;
+        ShaderConfig.uFogColor[0] = ColorChannel5(c, 0);
+        ShaderConfig.uFogColor[1] = ColorChannel5(c, 5);
+        ShaderConfig.uFogColor[2] = ColorChannel5(c, 10);
+        ShaderConfig.uFogColor[3] = ColorChannel5(c, 16);
     }
 
     for (int i = 0; i < 34; i++)
@@ -2227,14 +2215,11 @@ void GLRenderer::DrawClearPlane(const GPU& gpu)
         else if (ClearFast & 1)
         {
             // GLClearFast bit 0 (D1): the quad writes the same values as the shader outputs, so the bytes match.
-            u32 r = gpu.GPU3D.RenderClearAttr1 & 0x1F;
-            u32 g = (gpu.GPU3D.RenderClearAttr1 >> 5) & 0x1F;
-            u32 b = (gpu.GPU3D.RenderClearAttr1 >> 10) & 0x1F;
             u32 fog = (gpu.GPU3D.RenderClearAttr1 >> 15) & 0x1;
-            u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
             u32 z = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
 
-            const GLfloat color[4] = {(float)b / 31.0f, (float)g / 31.0f, (float)r / 31.0f, (float)a / 31.0f};
+            const GLfloat color[4] = {ColorChannel5(gpu.GPU3D.RenderClearAttr1, 10), ColorChannel5(gpu.GPU3D.RenderClearAttr1, 5),
+                                      ColorChannel5(gpu.GPU3D.RenderClearAttr1, 0), ColorChannel5(gpu.GPU3D.RenderClearAttr1, 16)};
             const GLfloat attr[4] = {(float)polyid / 63.0f, 0.0f, (float)fog, 0.0f};
             glClearBufferfv(GL_COLOR, 0, color);
             glClearBufferfv(GL_COLOR, 1, attr);
