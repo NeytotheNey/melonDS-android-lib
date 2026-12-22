@@ -213,6 +213,7 @@ private:
     void RenderOpaquePass(bool wbuffer, GLboolean fogenable, GLboolean tagmask);
     void RenderClear0Pass(const GPU3D& gpu3d, bool wbuffer, GLboolean fogenable, GLboolean tagmask);
     void RenderTranslucentPass(bool wbuffer, GLboolean fogenable, GLboolean tagmask, bool pass2);
+    void RenderEdgeFogPass(const GPU3D& gpu3d, bool wbuffer);
     void RenderSceneChunk(const GPU3D& gpu3d, int y, int h);
     void SyncTextureMemory(GPU& gpu, NonStupidBitField<512*1024 / 512>& textureDirty, NonStupidBitField<128*1024 / 512>& texPalDirty,
                            bool& textureChanged, bool& texPalChanged);

@@ -1703,62 +1703,9 @@ void GLRenderer::RenderTranslucentPass(bool wbuffer, GLboolean fogenable, GLbool
     }
 }
 
-void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
+// The edge marking and fog passes, with the depth/stencil texture detached while they read it as a texture.
+void GLRenderer::RenderEdgeFogPass(const GPU3D& gpu3d, bool wbuffer)
 {
-    bool wbuffer = gpu3d.RenderPolygonRAM[0]->WBuffer;
-
-    if (h != 192) glScissor(0, y*ScaleFactor, ScreenW, h*ScaleFactor);
-
-    GLboolean fogenable = (gpu3d.RenderDispCnt & (1<<7)) ? GL_TRUE : GL_FALSE;
-    // Attr A, the other-camera tag, is written by every depth-writing draw while the frontend wants depth.
-    const GLboolean tagmask = DepthWanted ? GL_TRUE : GL_FALSE;
-
-    // TODO: proper 'equal' depth test!
-    // (has margin of +-0x200 in Z-buffer mode, +-0xFF in W-buffer mode)
-    // for now we're using GL_LEQUAL to make it work to some extent
-
-    RenderOpaquePass(wbuffer, fogenable, tagmask);
-
-    // GLEdgeMark 1: opaque draws set attr G; translucent ones mask it off, keeping the opaque pixel's flag and ID like software.
-
-    glEnable(GL_BLEND);
-    glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
-
-    if (gpu3d.RenderDispCnt & (1<<3))
-        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
-    else
-        glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ONE);
-    // The attr target takes its source as is, so the tag keeps the fog bit where the tag is 0.
-    glBlendEquationSeparatei(1, GL_FUNC_ADD, GL_FUNC_ADD);
-    glBlendFuncSeparatei(1, GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
-
-    glLineWidth(1.0);
-
-    if (NumOpaqueFinalPolys > -1)
-    {
-        bool clear0 = (gpu3d.RenderClearAttr1 & 0x001F0000) == 0;
-
-        bool pass2 = clear0 && !FetchClear0;
-#ifdef MELONADE_DEBUG_TOOLS
-        if (TransStats && clear0)
-        {
-            TransStats->Sec.Clear0Frames++;
-            TransStats->Sec.FetchFrames += FetchClear0;
-        }
-#endif
-
-        if (pass2)
-            RenderClear0Pass(gpu3d, wbuffer, fogenable, tagmask);
-
-        RenderTranslucentPass(wbuffer, fogenable, tagmask, pass2);
-    }
-
-#ifdef MELONADE_DEBUG_TOOLS
-    // SCENEFRAGS' covered count with a clear alpha of 0 goes by color alpha before fog changes it.
-    if (FragCounter && (gpu3d.RenderClearAttr1 & 0x001F0000) == 0)
-        CountCoveredByAlpha();
-#endif
-
     // GLEdgeSkip: the edge draw cannot change a pixel when nothing set the edge flag this frame.
     bool edgepass = (gpu3d.RenderDispCnt & (1<<5)) && (EdgeMark != 0 || !EdgeSkip);
     bool fogpass = (gpu3d.RenderDispCnt & (1<<7)) != 0;
@@ -1854,6 +1801,65 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 
         glFramebufferTexture(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, DepthBufferTex, 0);
     }
+}
+
+void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
+{
+    bool wbuffer = gpu3d.RenderPolygonRAM[0]->WBuffer;
+
+    if (h != 192) glScissor(0, y*ScaleFactor, ScreenW, h*ScaleFactor);
+
+    GLboolean fogenable = (gpu3d.RenderDispCnt & (1<<7)) ? GL_TRUE : GL_FALSE;
+    // Attr A, the other-camera tag, is written by every depth-writing draw while the frontend wants depth.
+    const GLboolean tagmask = DepthWanted ? GL_TRUE : GL_FALSE;
+
+    // TODO: proper 'equal' depth test!
+    // (has margin of +-0x200 in Z-buffer mode, +-0xFF in W-buffer mode)
+    // for now we're using GL_LEQUAL to make it work to some extent
+
+    RenderOpaquePass(wbuffer, fogenable, tagmask);
+
+    // GLEdgeMark 1: opaque draws set attr G; translucent ones mask it off, keeping the opaque pixel's flag and ID like software.
+
+    glEnable(GL_BLEND);
+    glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
+
+    if (gpu3d.RenderDispCnt & (1<<3))
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE);
+    else
+        glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ONE);
+    // The attr target takes its source as is, so the tag keeps the fog bit where the tag is 0.
+    glBlendEquationSeparatei(1, GL_FUNC_ADD, GL_FUNC_ADD);
+    glBlendFuncSeparatei(1, GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
+
+    glLineWidth(1.0);
+
+    if (NumOpaqueFinalPolys > -1)
+    {
+        bool clear0 = (gpu3d.RenderClearAttr1 & 0x001F0000) == 0;
+
+        bool pass2 = clear0 && !FetchClear0;
+#ifdef MELONADE_DEBUG_TOOLS
+        if (TransStats && clear0)
+        {
+            TransStats->Sec.Clear0Frames++;
+            TransStats->Sec.FetchFrames += FetchClear0;
+        }
+#endif
+
+        if (pass2)
+            RenderClear0Pass(gpu3d, wbuffer, fogenable, tagmask);
+
+        RenderTranslucentPass(wbuffer, fogenable, tagmask, pass2);
+    }
+
+#ifdef MELONADE_DEBUG_TOOLS
+    // SCENEFRAGS' covered count with a clear alpha of 0 goes by color alpha before fog changes it.
+    if (FragCounter && (gpu3d.RenderClearAttr1 & 0x001F0000) == 0)
+        CountCoveredByAlpha();
+#endif
+
+    RenderEdgeFogPass(gpu3d, wbuffer);
 }
 
 
