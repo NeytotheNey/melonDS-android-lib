@@ -119,6 +119,7 @@ if (ENABLE_OGLRENDERER)
         GPU3D_Compute_Fuse.cpp
         GPU3D_Compute_Programs.cpp
         GPU3D_Compute_Spork.cpp
+        GPU3D_Compute_WorkBuffers.cpp
         GPU3D_ComputeRooms.cpp
         GPU3D_TexcacheOpenGL.cpp
         GPU3D_TexcacheOpenGL.h
