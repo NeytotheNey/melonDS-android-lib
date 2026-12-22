@@ -606,6 +606,8 @@ private:
     void UploadClearBitmap(GPU& gpu, u8 clrBitmapDirty);
     void SetupPolygons(GPU& gpu, PolygonSetup& setup);
     [[nodiscard]] bool EnsureWorkBuffers(const GPU& gpu, const PolygonSetup& setup, bool computePasses, bool fused);
+    void UploadRenderInputs(int numPolygons, int numYSpans, int numSetupIndices);
+    void FillMetaUniform(const GPU& gpu, int numPolygons, u32 numVariants, MetaUniform& meta) const;
     // The passes from the clears to DepthBlend plus the final pass; DrawCompute returns whether W-buffered.
     bool DrawCompute(GPU& gpu, int numPolygons, u32 numVariants, int numSetupIndices, int numYSpans,
         const Variant* variants, const u32* variantTileBound, u32 totalTileBound);

@@ -1788,6 +1788,104 @@ bool ComputeRenderer::EnsureWorkBuffers(const GPU& gpu, const PolygonSetup& setu
         || (numYSpans > 0 && (std::min(tileBound, (u32)MaxWorkTiles) > (u32)WorkTileRoom || numSetupIndices > XSpanRoom)));
 }
 
+// The y-spans, setup indices and polygons to their buffers, and the storage buffers bound to the passes' slots.
+void ComputeRenderer::UploadRenderInputs(int numPolygons, int numYSpans, int numSetupIndices)
+{
+    if (numYSpans > 0)
+    {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, YSpanSetupMemory);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(SpanSetupY)*numYSpans, YSpanSetups);
+
+        glBindBuffer(GL_TEXTURE_BUFFER, YSpanIndicesTextureMemory);
+        glBufferSubData(GL_TEXTURE_BUFFER, 0, numSetupIndices*4*2, YSpanIndices.data());
+
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, RenderPolygonMemory);
+        // new storage, else Adreno lets this overwrite what the last render's SporkGL draws still read (code-notes.md)
+        if (SporkReady)
+            glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(RenderPolygon)*RenderPolygonCapacity, nullptr, GL_DYNAMIC_DRAW);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, numPolygons*sizeof(RenderPolygon), RenderPolygons);
+        if (SporkReady)
+        {
+            glBindTexture(GL_TEXTURE_BUFFER, SporkPolygonTex);
+            glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, RenderPolygonMemory);
+            glBindTexture(GL_TEXTURE_BUFFER, 0);
+        }
+        // we haven't accessed image data yet, so we don't need to invalidate anything
+    }
+
+    //printf("found via %d %d %d of %d\n", foundviatexcache, foundviaprev, numslow, RenderNumPolygons);
+
+    // bind everything
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, RenderPolygonMemory);
+
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, XSpanSetupMemory);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, YSpanSetupMemory);
+
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, FinalTileMemory);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, BinResultMemory);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, WorkDescMemory);
+}
+
+// The render's uniform block: counts, DISP3DCNT, alpha test, clear, toon, fog and edge values, the colors as the programs read them.
+void ComputeRenderer::FillMetaUniform(const GPU& gpu, int numPolygons, u32 numVariants, MetaUniform& meta) const
+{
+    meta.DispCnt = gpu.GPU3D.RenderDispCnt;
+    meta.NumPolygons = numPolygons;
+    meta.NumVariants = numVariants;
+    meta.AlphaRef = gpu.GPU3D.RenderAlphaRef;
+    {
+        u32 r = (gpu.GPU3D.RenderClearAttr1 << 1) & 0x3E; if (r) r++;
+        u32 g = (gpu.GPU3D.RenderClearAttr1 >> 4) & 0x3E; if (g) g++;
+        u32 b = (gpu.GPU3D.RenderClearAttr1 >> 9) & 0x3E; if (b) b++;
+        u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
+        meta.ClearColor = r | (g << 8) | (b << 16) | (a << 24);
+        meta.ClearDepth = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
+        meta.ClearAttr = gpu.GPU3D.RenderClearAttr1 & 0x3F008000;
+
+        // Native pixels wrapping at 256 across the target, x=0 at the centre 256 columns of a wide one.
+        int xorigin = (TargetWidth - WideMelon::NativeWidth) / 2;
+        meta.ClearBitmapOffset[0] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 16) & 0xFF) - xorigin) & 0xFF;
+        meta.ClearBitmapOffset[1] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 24) & 0xFF) - TargetMargin) & 0xFF;
+    }
+    for (u32 i = 0; i < 32; i++)
+    {
+        u32 color = gpu.GPU3D.RenderToonTable[i];
+        u32 r = (color << 1) & 0x3E;
+        u32 g = (color >> 4) & 0x3E;
+        u32 b = (color >> 9) & 0x3E;
+        if (r) r++;
+        if (g) g++;
+        if (b) b++;
+
+        meta.ToonTable[i*4+0] = r | (g << 8) | (b << 16);
+    }
+    for (u32 i = 0; i < 34; i++)
+    {
+        meta.ToonTable[i*4+1] = gpu.GPU3D.RenderFogDensityTable[i];
+    }
+    for (u32 i = 0; i < 8; i++)
+    {
+        u32 color = gpu.GPU3D.RenderEdgeTable[i];
+        u32 r = (color << 1) & 0x3E;
+        u32 g = (color >> 4) & 0x3E;
+        u32 b = (color >> 9) & 0x3E;
+        if (r) r++;
+        if (g) g++;
+        if (b) b++;
+
+        meta.ToonTable[i*4+2] = r | (g << 8) | (b << 16);
+    }
+    meta.FogOffset = gpu.GPU3D.RenderFogOffset;
+    meta.FogShift = gpu.GPU3D.RenderFogShift;
+    {
+        u32 fogR = (gpu.GPU3D.RenderFogColor << 1) & 0x3E; if (fogR) fogR++;
+        u32 fogG = (gpu.GPU3D.RenderFogColor >> 4) & 0x3E; if (fogG) fogG++;
+        u32 fogB = (gpu.GPU3D.RenderFogColor >> 9) & 0x3E; if (fogB) fogB++;
+        u32 fogA = (gpu.GPU3D.RenderFogColor >> 16) & 0x1F;
+        meta.FogColor = fogR | (fogG << 8) | (fogB << 16) | (fogA << 24);
+    }
+}
+
 void ComputeRenderer::RenderFrame(GPU& gpu)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -1967,96 +2065,10 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     SporkLastDrawn = spork;
 #endif
 
-    if (numYSpans > 0)
-    {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, YSpanSetupMemory);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(SpanSetupY)*numYSpans, YSpanSetups);
-
-        glBindBuffer(GL_TEXTURE_BUFFER, YSpanIndicesTextureMemory);
-        glBufferSubData(GL_TEXTURE_BUFFER, 0, numSetupIndices*4*2, YSpanIndices.data());
-
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, RenderPolygonMemory);
-        // new storage, else Adreno lets this overwrite what the last render's SporkGL draws still read (code-notes.md)
-        if (SporkReady)
-            glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(RenderPolygon)*RenderPolygonCapacity, nullptr, GL_DYNAMIC_DRAW);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, numPolygons*sizeof(RenderPolygon), RenderPolygons);
-        if (SporkReady)
-        {
-            glBindTexture(GL_TEXTURE_BUFFER, SporkPolygonTex);
-            glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, RenderPolygonMemory);
-            glBindTexture(GL_TEXTURE_BUFFER, 0);
-        }
-        // we haven't accessed image data yet, so we don't need to invalidate anything
-    }
-
-    //printf("found via %d %d %d of %d\n", foundviatexcache, foundviaprev, numslow, RenderNumPolygons);
-
-    // bind everything
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, RenderPolygonMemory);
-
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, XSpanSetupMemory);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, YSpanSetupMemory);
-
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, FinalTileMemory);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, BinResultMemory);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, WorkDescMemory);
+    UploadRenderInputs(numPolygons, numYSpans, numSetupIndices);
 
     MetaUniform meta;
-    meta.DispCnt = gpu.GPU3D.RenderDispCnt;
-    meta.NumPolygons = numPolygons;
-    meta.NumVariants = numVariants;
-    meta.AlphaRef = gpu.GPU3D.RenderAlphaRef;
-    {
-        u32 r = (gpu.GPU3D.RenderClearAttr1 << 1) & 0x3E; if (r) r++;
-        u32 g = (gpu.GPU3D.RenderClearAttr1 >> 4) & 0x3E; if (g) g++;
-        u32 b = (gpu.GPU3D.RenderClearAttr1 >> 9) & 0x3E; if (b) b++;
-        u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
-        meta.ClearColor = r | (g << 8) | (b << 16) | (a << 24);
-        meta.ClearDepth = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
-        meta.ClearAttr = gpu.GPU3D.RenderClearAttr1 & 0x3F008000;
-
-        // Native pixels wrapping at 256 across the target, x=0 at the centre 256 columns of a wide one.
-        int xorigin = (TargetWidth - WideMelon::NativeWidth) / 2;
-        meta.ClearBitmapOffset[0] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 16) & 0xFF) - xorigin) & 0xFF;
-        meta.ClearBitmapOffset[1] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 24) & 0xFF) - TargetMargin) & 0xFF;
-    }
-    for (u32 i = 0; i < 32; i++)
-    {
-        u32 color = gpu.GPU3D.RenderToonTable[i];
-        u32 r = (color << 1) & 0x3E;
-        u32 g = (color >> 4) & 0x3E;
-        u32 b = (color >> 9) & 0x3E;
-        if (r) r++;
-        if (g) g++;
-        if (b) b++;
-
-        meta.ToonTable[i*4+0] = r | (g << 8) | (b << 16);
-    }
-    for (u32 i = 0; i < 34; i++)
-    {
-        meta.ToonTable[i*4+1] = gpu.GPU3D.RenderFogDensityTable[i];
-    }
-    for (u32 i = 0; i < 8; i++)
-    {
-        u32 color = gpu.GPU3D.RenderEdgeTable[i];
-        u32 r = (color << 1) & 0x3E;
-        u32 g = (color >> 4) & 0x3E;
-        u32 b = (color >> 9) & 0x3E;
-        if (r) r++;
-        if (g) g++;
-        if (b) b++;
-
-        meta.ToonTable[i*4+2] = r | (g << 8) | (b << 16);
-    }
-    meta.FogOffset = gpu.GPU3D.RenderFogOffset;
-    meta.FogShift = gpu.GPU3D.RenderFogShift;
-    {
-        u32 fogR = (gpu.GPU3D.RenderFogColor << 1) & 0x3E; if (fogR) fogR++;
-        u32 fogG = (gpu.GPU3D.RenderFogColor >> 4) & 0x3E; if (fogG) fogG++;
-        u32 fogB = (gpu.GPU3D.RenderFogColor >> 9) & 0x3E; if (fogB) fogB++;
-        u32 fogA = (gpu.GPU3D.RenderFogColor >> 16) & 0x1F;
-        meta.FogColor = fogR | (fogG << 8) | (fogB << 16) | (fogA << 24);
-    }
+    FillMetaUniform(gpu, numPolygons, numVariants, meta);
 
     glBindBuffer(GL_UNIFORM_BUFFER, MetaUniformMemory);
     glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(MetaUniform), &meta);
