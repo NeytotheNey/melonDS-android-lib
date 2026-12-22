@@ -208,6 +208,8 @@ private:
     int BeginShadowLogQuery();
     void LogShadowPolygon(char type, int i, int query);
     void FlushShadowLog();
+    static GLboolean TransTagMask(GLboolean tagmask, u32 polyattr);
+    void NeedsDraws(int i, bool needopaque, bool redrawn, bool& drawopaque, bool& drawtrans) const;
     void RenderSceneChunk(const GPU3D& gpu3d, int y, int h);
     void SyncTextureMemory(GPU& gpu, NonStupidBitField<512*1024 / 512>& textureDirty, NonStupidBitField<128*1024 / 512>& texPalDirty,
                            bool& textureChanged, bool& texPalChanged);

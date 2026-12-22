@@ -1273,6 +1273,34 @@ void GLRenderer::SetPolygonDepthBias(u32 polyattr)
     SetDepthBias(bias);
 }
 
+// the tag mask of a translucent draw: the tag goes with depth, which it writes only with polygon attr bit 11
+GLboolean GLRenderer::TransTagMask(GLboolean tagmask, u32 polyattr)
+{
+    return (polyattr & (1<<11)) ? tagmask : GL_FALSE;
+}
+
+// redrawn: bit 0 already leaves the opaque draw out
+void GLRenderer::NeedsDraws(int i, bool needopaque, bool redrawn, bool& drawopaque, bool& drawtrans) const
+{
+    // GLTransSkip bit 1: skip a need-opaque draw that would discard every fragment; shadows keep their stencil draws.
+    bool alphaClasses = (GLTransSkip & 2) != 0;
+    drawopaque = needopaque && !redrawn;
+    drawtrans = true;
+    if (!needopaque || !alphaClasses) return;
+
+    u8 value = TransAlphaClass[i];
+    if (drawopaque && !(value & AlphaClass_Full))
+    {
+        drawopaque = false;
+        TRANS_SKIPPED(Skip1Opaque);
+    }
+    if (!(value & AlphaClass_Partial) && !PolygonList[i].PolyData->IsShadow)
+    {
+        drawtrans = false;
+        TRANS_SKIPPED(Skip1Trans);
+    }
+}
+
 void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 {
     bool wbuffer = gpu3d.RenderPolygonRAM[0]->WBuffer;
@@ -1282,7 +1310,6 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
     GLboolean fogenable = (gpu3d.RenderDispCnt & (1<<7)) ? GL_TRUE : GL_FALSE;
     // Attr A, the other-camera tag, is written by every depth-writing draw while the frontend wants depth.
     const GLboolean tagmask = DepthWanted ? GL_TRUE : GL_FALSE;
-    auto transtagmask = [tagmask](u32 polyattr) { return (polyattr & (1<<11)) ? tagmask : GL_FALSE; };
 
     // TODO: proper 'equal' depth test!
     // (has margin of +-0x200 in Z-buffer mode, +-0xFF in W-buffer mode)
@@ -1372,28 +1399,6 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 
     glLineWidth(1.0);
 
-    // GLTransSkip bit 1: skip a need-opaque draw that would discard every fragment; shadows keep their stencil draws.
-    bool alphaClasses = (GLTransSkip & 2) != 0;
-    // redrawn: bit 0 already leaves the opaque draw out
-    auto needsDraws = [&](int i, bool needopaque, bool redrawn, bool& drawopaque, bool& drawtrans)
-    {
-        drawopaque = needopaque && !redrawn;
-        drawtrans = true;
-        if (!needopaque || !alphaClasses) return;
-
-        u8 value = TransAlphaClass[i];
-        if (drawopaque && !(value & AlphaClass_Full))
-        {
-            drawopaque = false;
-            TRANS_SKIPPED(Skip1Opaque);
-        }
-        if (!(value & AlphaClass_Partial) && !PolygonList[i].PolyData->IsShadow)
-        {
-            drawtrans = false;
-            TRANS_SKIPPED(Skip1Trans);
-        }
-    };
-
     if (NumOpaqueFinalPolys > -1)
     {
         bool clear0 = (gpu3d.RenderClearAttr1 & 0x001F0000) == 0;
@@ -1453,7 +1458,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
                         glDepthFunc(GL_LESS);
 
                     bool drawopaque, drawtrans;
-                    needsDraws(i, needopaque, false, drawopaque, drawtrans);
+                    NeedsDraws(i, needopaque, false, drawopaque, drawtrans);
 
                     if (drawopaque)
                     {
@@ -1495,7 +1500,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 
                         glEnable(GL_BLEND);
                         glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                        glColorMaski(1, GL_FALSE, GL_FALSE, transfog, transtagmask(polyattr));
+                        glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
 
                         glStencilFunc(GL_EQUAL, 0xFE, 0xFF);
                         glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
@@ -1510,7 +1515,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
                     else
                     {
                         glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                        glColorMaski(1, GL_FALSE, GL_FALSE, transfog, transtagmask(polyattr));
+                        glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
 
                         glStencilFunc(GL_EQUAL, 0xFF, 0xFE);
                         glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
@@ -1637,7 +1642,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
                     TRANS_SKIPPED(Skip0);
 
                 bool drawopaque, drawtrans;
-                needsDraws(i, needopaque, redrawn, drawopaque, drawtrans);
+                NeedsDraws(i, needopaque, redrawn, drawopaque, drawtrans);
 
                 if (drawopaque)
                 {
@@ -1689,7 +1694,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 
                     glEnable(GL_BLEND);
                     glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                    glColorMaski(1, GL_FALSE, GL_FALSE, transfog, transtagmask(polyattr));
+                    glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
 
                     glStencilFunc(GL_EQUAL, 0xC0|polyid, 0x80);
                     glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
@@ -1711,7 +1716,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
                     if (fetch) glDisable(GL_BLEND);
                     else       glEnable(GL_BLEND);
                     glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                    glColorMaski(1, GL_FALSE, GL_FALSE, transfog, transtagmask(polyattr));
+                    glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
 
                     glStencilFunc(GL_NOTEQUAL, 0x40|polyid, 0x7F);
                     glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
