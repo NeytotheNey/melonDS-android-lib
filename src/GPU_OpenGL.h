@@ -21,6 +21,7 @@
 #include "OpenGLSupport.h"
 // DepthCamera, which the depth pass keeps with each buffer
 #include "GPU3D.h"
+#include "WideMelon.h"
 
 #include <array>
 #include <optional>
@@ -587,5 +588,13 @@ private:
     void UploadFrameInputs(const GPU& gpu, int backbuf, bool hasFramebuffers, bool hiresDisplay, bool ctrlCopied,
                            int filterPasses, int shadowLines, int drawHalves, GLint weatherLoc) noexcept;
 };
+
+// The view width a renderer uses: the native width when the asked width does not fit its targets or the compositor cannot prepare it.
+inline int ResolveWideViewWidth(int width, bool fits, GLCompositor& compositor) noexcept
+{
+    if (width == WideMelon::NativeWidth || !fits || !compositor.PrepareWide())
+        return WideMelon::NativeWidth;
+    return width;
+}
 
 }

@@ -460,22 +460,14 @@ bool ComputeRenderer::BuffersFit(int width, int margin, int scale) const noexcep
     return MaxBufferSize <= 0 || largestBuffer <= MaxBufferSize;
 }
 
+// TargetFits is true for the native width, so only a wide width that does not fit is logged.
 int ComputeRenderer::ResolveViewWidth(int width, int scale) noexcept
 {
-    if (width == WideMelon::NativeWidth)
-        return width;
-
-    if (!TargetFits(width, scale))
-    {
+    bool fits = TargetFits(width, scale);
+    if (!fits)
         Platform::Log(Platform::LogLevel::Warn, "WideMelon: %dx%d does not fit in %d or its buffers in %lld bytes, using native width\n",
             width, scale, MaxTargetWidth, (long long)MaxBufferSize);
-        return WideMelon::NativeWidth;
-    }
-
-    if (!CurGLCompositor.PrepareWide())
-        return WideMelon::NativeWidth;
-
-    return width;
+    return ResolveWideViewWidth(width, fits, CurGLCompositor);
 }
 
 int ComputeRenderer::ResolveViewMargin(int margin, int width, int scale) noexcept
