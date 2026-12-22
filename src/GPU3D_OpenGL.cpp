@@ -1922,6 +1922,72 @@ void GLRenderer::SyncTextureMemory(GPU& gpu, NonStupidBitField<512*1024 / 512>& 
         TexHashes->Invalidate(textureChanged ? &TextureDirtyPrefix : nullptr, texPalChanged ? &TexPalettePrefix : nullptr);
 }
 
+// false: the identical-frame or adaptive 3D skip, which keeps MainFramebuffer and stores a left-out render's dirty chunks
+bool GLRenderer::DecideDraw(GPU& gpu, bool keep, bool captured, const NonStupidBitField<512*1024 / 512>& textureDirty,
+                            const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged)
+{
+    // A GLSeams change forces a redraw even for a still scene, so the toggle shows.
+    bool seamsChanged = gpu.GLSeams != SeamsDrawn;
+    SeamsDrawn = gpu.GLSeams;
+
+    // Nothing changed, so MainFramebuffer still holds the frame; draw again if the frontend wants depth GLClearFast dropped.
+    bool needsDepth = DepthWanted && !DepthOutValid && !DepthResolveFailed;
+    // and the sun shadows go into the depth's flags, so new ones need the frame drawn again
+    bool sunChanged = DepthWanted && Sun != SunDrawn;
+    // and new hidden textures change what's drawn, new light and UI textures the depth's flags, and new focus textures its focus
+    bool mustDraw = TargetsChanged || seamsChanged || needsDepth || sunChanged || HiddenTexturesChanged || LightTexturesChanged
+        || UiTexturesChanged || FocusTexturesChanged;
+    bool changed = mustDraw || textureChanged || texPalChanged || !gpu.GPU3D.RenderFrameIdentical;
+    // nor when the render before was left out by adaptive 3D, as MainFramebuffer is older than the scene
+    if (!changed && !AdaptiveStale)
+    {
+#ifdef MELONADE_DEBUG_TOOLS
+        if (Timers)
+            Timers->Sec.Skipped++;
+#endif
+        if (gpu.VCount == 215)
+            Cadence.NoteIdentical();
+        return false;
+    }
+
+    // Adaptive3D: a left-out frame returns like an identical one, keeping MainFramebuffer; a divisor of 1 always draws.
+    if (gpu.VCount == 215 && !AdaptiveRedraw)
+    {
+        int divisor = std::clamp(gpu.Adaptive3D, 1, AdaptiveCadence::MaxDivisor);
+        // mustDraw's terms, told apart for the refusal counts
+        u32 drawWhy = (TargetsChanged ? 1u << AdaptiveWhy_Targets : 0) | (seamsChanged ? 1u << AdaptiveWhy_Seams : 0)
+            | (needsDepth ? 1u << AdaptiveWhy_NeedsDepth : 0) | (sunChanged ? 1u << AdaptiveWhy_Sun : 0)
+            | (HiddenTexturesChanged || LightTexturesChanged || UiTexturesChanged || FocusTexturesChanged
+                ? 1u << AdaptiveWhy_Textures : 0);
+        u32 why = divisor > 1 ? AdaptiveSkipGuards(gpu, keep, captured, drawWhy) : 0;
+        bool canSkip = divisor > 1 && why == 0;
+        u32 refusedBefore = gpu.Adaptive3DCount.Refused;
+        bool draw = Cadence.Decide(divisor, changed, AdaptiveStale, canSkip, gpu.Adaptive3DCount);
+        if (gpu.Adaptive3DCount.Refused != refusedBefore)
+            gpu.Adaptive3DCount.CountWhy(why);
+        if (!draw)
+        {
+            if (textureChanged)
+            {
+                SkippedTextureDirty |= textureDirty;
+                SkippedTextureChanged = true;
+            }
+            if (texPalChanged)
+            {
+                SkippedTexPalDirty |= texPalDirty;
+                SkippedTexPalChanged = true;
+            }
+            AdaptiveStale = true;
+#ifdef MELONADE_DEBUG_TOOLS
+            if (Timers)
+                Timers->Sec.Skipped++;
+#endif
+            return false;
+        }
+    }
+    return true;
+}
+
 // the dirty rows of TexMem, TexPalMem and TexPalLinear, from the flat VRAM copies; units 0 and 1 hold TexMem and TexPalMem
 void GLRenderer::UploadTextureMemory(const GPU& gpu, const NonStupidBitField<512*1024 / 512>& textureDirty,
                                      const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged)
@@ -2012,65 +2078,8 @@ void GLRenderer::RenderFrame(GPU& gpu)
     if (ResizeTargets(BetterPolygons, ScaleFactor, FrameTarget(gpu)))
         keep = false;
 
-    // A GLSeams change forces a redraw even for a still scene, so the toggle shows.
-    bool seamsChanged = gpu.GLSeams != SeamsDrawn;
-    SeamsDrawn = gpu.GLSeams;
-
-    // Nothing changed, so MainFramebuffer still holds the frame; draw again if the frontend wants depth GLClearFast dropped.
-    bool needsDepth = DepthWanted && !DepthOutValid && !DepthResolveFailed;
-    // and the sun shadows go into the depth's flags, so new ones need the frame drawn again
-    bool sunChanged = DepthWanted && Sun != SunDrawn;
-    // and new hidden textures change what's drawn, new light and UI textures the depth's flags, and new focus textures its focus
-    bool mustDraw = TargetsChanged || seamsChanged || needsDepth || sunChanged || HiddenTexturesChanged || LightTexturesChanged
-        || UiTexturesChanged || FocusTexturesChanged;
-    bool changed = mustDraw || textureChanged || texPalChanged || !gpu.GPU3D.RenderFrameIdentical;
-    // nor when the render before was left out by adaptive 3D, as MainFramebuffer is older than the scene
-    if (!changed && !AdaptiveStale)
-    {
-#ifdef MELONADE_DEBUG_TOOLS
-        if (Timers)
-            Timers->Sec.Skipped++;
-#endif
-        if (gpu.VCount == 215)
-            Cadence.NoteIdentical();
+    if (!DecideDraw(gpu, keep, captured, textureDirty, texPalDirty, textureChanged, texPalChanged))
         return;
-    }
-
-    // Adaptive3D: a left-out frame returns like an identical one, keeping MainFramebuffer; a divisor of 1 always draws.
-    if (gpu.VCount == 215 && !AdaptiveRedraw)
-    {
-        int divisor = std::clamp(gpu.Adaptive3D, 1, AdaptiveCadence::MaxDivisor);
-        // mustDraw's terms, told apart for the refusal counts
-        u32 drawWhy = (TargetsChanged ? 1u << AdaptiveWhy_Targets : 0) | (seamsChanged ? 1u << AdaptiveWhy_Seams : 0)
-            | (needsDepth ? 1u << AdaptiveWhy_NeedsDepth : 0) | (sunChanged ? 1u << AdaptiveWhy_Sun : 0)
-            | (HiddenTexturesChanged || LightTexturesChanged || UiTexturesChanged || FocusTexturesChanged
-                ? 1u << AdaptiveWhy_Textures : 0);
-        u32 why = divisor > 1 ? AdaptiveSkipGuards(gpu, keep, captured, drawWhy) : 0;
-        bool canSkip = divisor > 1 && why == 0;
-        u32 refusedBefore = gpu.Adaptive3DCount.Refused;
-        bool draw = Cadence.Decide(divisor, changed, AdaptiveStale, canSkip, gpu.Adaptive3DCount);
-        if (gpu.Adaptive3DCount.Refused != refusedBefore)
-            gpu.Adaptive3DCount.CountWhy(why);
-        if (!draw)
-        {
-            if (textureChanged)
-            {
-                SkippedTextureDirty |= textureDirty;
-                SkippedTextureChanged = true;
-            }
-            if (texPalChanged)
-            {
-                SkippedTexPalDirty |= texPalDirty;
-                SkippedTexPalChanged = true;
-            }
-            AdaptiveStale = true;
-#ifdef MELONADE_DEBUG_TOOLS
-            if (Timers)
-                Timers->Sec.Skipped++;
-#endif
-            return;
-        }
-    }
     AdaptiveStale = false;
     AdaptiveRenderNs = PaceNowNs();
     // the chunks of the renders left out before this one, uploaded with this frame's below
