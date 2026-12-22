@@ -1879,30 +1879,15 @@ void GLRenderer::UpdateDebugStatsObjects(const GPU& gpu)
 }
 #endif
 
-void GLRenderer::RenderFrame(GPU& gpu)
+void GLRenderer::SyncTextureMemory(GPU& gpu, NonStupidBitField<512*1024 / 512>& textureDirty, NonStupidBitField<128*1024 / 512>& texPalDirty,
+                                   bool& textureChanged, bool& texPalChanged)
 {
-#ifdef MELONADE_DEBUG_TOOLS
-    UpdateDebugStatsObjects(gpu);
-#endif
-    // whether line 0 of this frame read the 3D back, for AdaptiveSkipGuards
-    bool captured = CapturedSinceRender;
-    if (gpu.VCount == 215)
-        CapturedSinceRender = false;
-
-    bool keep = KeepRequested;
-    KeepRequested = false;
-    // an earlier readback is of the frame this replaces (a skipped one too, to keep it simple)
-    EarlyCapture = false;
-    // the frontend no longer asks for depth (a kept one is gone, as the Blit after its render ran)
-    if (!DepthWanted && (DepthOutTex || SpareDepthOutTex))
-        FreeDepthOut();
-
     // Same path as software and compute: DeriveState gathers dirty 512-byte chunks once per frame and only their rows upload.
-    auto textureDirty = gpu.VRAMDirty_Texture.DeriveState(gpu.VRAMMap_Texture, gpu);
-    auto texPalDirty = gpu.VRAMDirty_TexPal.DeriveState(gpu.VRAMMap_TexPal, gpu);
+    textureDirty = gpu.VRAMDirty_Texture.DeriveState(gpu.VRAMMap_Texture, gpu);
+    texPalDirty = gpu.VRAMDirty_TexPal.DeriveState(gpu.VRAMMap_TexPal, gpu);
 
-    bool textureChanged = gpu.MakeVRAMFlat_TextureCoherent(textureDirty);
-    bool texPalChanged = gpu.MakeVRAMFlat_TexPalCoherent(texPalDirty);
+    textureChanged = gpu.MakeVRAMFlat_TextureCoherent(textureDirty);
+    texPalChanged = gpu.MakeVRAMFlat_TexPalCoherent(texPalDirty);
 
     if (TexMemDirtyAll)
     {
@@ -1935,6 +1920,93 @@ void GLRenderer::RenderFrame(GPU& gpu)
     // the texture hashes read VRAMFlat_Texture and VRAMFlat_TexPal, which just changed in these chunks
     if (TexHashes && (textureChanged || texPalChanged))
         TexHashes->Invalidate(textureChanged ? &TextureDirtyPrefix : nullptr, texPalChanged ? &TexPalettePrefix : nullptr);
+}
+
+// the dirty rows of TexMem, TexPalMem and TexPalLinear, from the flat VRAM copies; units 0 and 1 hold TexMem and TexPalMem
+void GLRenderer::UploadTextureMemory(const GPU& gpu, const NonStupidBitField<512*1024 / 512>& textureDirty,
+                                     const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged)
+{
+    if (textureChanged)
+    {
+        // TexMem is 1024 texels wide: one row is two dirty chunks of a texture slot
+        constexpr u32 chunksPerRow = 1024 / VRAMDirtyGranularity;
+        constexpr u32 numRows = sizeof(gpu.VRAMFlat_Texture) / 1024;
+
+        glActiveTexture(GL_TEXTURE0);
+        for (u32 row = 0; row < numRows; )
+        {
+            if (!AnyDirty(textureDirty, row*chunksPerRow, chunksPerRow)) { row++; continue; }
+
+            u32 start = row;
+            while (row < numRows && AnyDirty(textureDirty, row*chunksPerRow, chunksPerRow)) row++;
+
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, start, 1024, row - start, GL_RED_INTEGER, GL_UNSIGNED_BYTE,
+                &gpu.VRAMFlat_Texture[start * 1024]);
+        }
+    }
+
+    if (texPalChanged)
+    {
+        // TexPalMem is 1024 texels wide: four dirty chunks a row, 8 rows per 16K slot, swizzled to RGB5_A1.
+        constexpr u32 chunksPerRow = 2048 / VRAMDirtyGranularity;
+        constexpr u32 numRows = 6 * 8;
+
+        glActiveTexture(GL_TEXTURE1);
+        for (u32 row = 0; row < numRows; )
+        {
+            if (!AnyDirty(texPalDirty, row*chunksPerRow, chunksPerRow)) { row++; continue; }
+
+            u32 start = row;
+            while (row < numRows && AnyDirty(texPalDirty, row*chunksPerRow, chunksPerRow)) row++;
+
+            const u16* src = (const u16*)&gpu.VRAMFlat_TexPal[start * 2048];
+            u16* dst = &TexPalConvBuffer[start * 1024];
+            for (u32 j = 0; j < (row - start) * 1024; j++)
+            {
+                u16 value = src[j];
+
+                u8 a = (value >> 15) & 0x1;
+                u8 b = (value >> 10) & 0x1F;
+                u8 g = (value >> 5) & 0x1F;
+                u8 r = (value >> 0) & 0x1F;
+
+                dst[j] = (r << 11) | (g << 6) | (b << 1) | a;
+            }
+
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, start, 1024, row - start, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, dst);
+            // GLTexCache: the same words into TexPalLinear, where a 1024-entry row is four 256-entry rows.
+            if (TexHeap)
+            {
+                glActiveTexture(GL_TEXTURE3);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 4 * start, 256, 4 * (row - start), GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, dst);
+                glActiveTexture(GL_TEXTURE1);
+            }
+        }
+    }
+}
+
+void GLRenderer::RenderFrame(GPU& gpu)
+{
+#ifdef MELONADE_DEBUG_TOOLS
+    UpdateDebugStatsObjects(gpu);
+#endif
+    // whether line 0 of this frame read the 3D back, for AdaptiveSkipGuards
+    bool captured = CapturedSinceRender;
+    if (gpu.VCount == 215)
+        CapturedSinceRender = false;
+
+    bool keep = KeepRequested;
+    KeepRequested = false;
+    // an earlier readback is of the frame this replaces (a skipped one too, to keep it simple)
+    EarlyCapture = false;
+    // the frontend no longer asks for depth (a kept one is gone, as the Blit after its render ran)
+    if (!DepthWanted && (DepthOutTex || SpareDepthOutTex))
+        FreeDepthOut();
+
+    NonStupidBitField<512*1024 / 512> textureDirty;
+    NonStupidBitField<128*1024 / 512> texPalDirty;
+    bool textureChanged, texPalChanged;
+    SyncTextureMemory(gpu, textureDirty, texPalDirty, textureChanged, texPalChanged);
 
     // Targets match the polygons drawn here; this runs after the frame's Blit, and only when targets stay with a kept Blit.
     if (ResizeTargets(BetterPolygons, ScaleFactor, FrameTarget(gpu)))
@@ -2179,63 +2251,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
         glActiveTexture(GL_TEXTURE1);
     }
 
-    if (textureChanged)
-    {
-        // TexMem is 1024 texels wide: one row is two dirty chunks of a texture slot
-        constexpr u32 chunksPerRow = 1024 / VRAMDirtyGranularity;
-        constexpr u32 numRows = sizeof(gpu.VRAMFlat_Texture) / 1024;
-
-        glActiveTexture(GL_TEXTURE0);
-        for (u32 row = 0; row < numRows; )
-        {
-            if (!AnyDirty(textureDirty, row*chunksPerRow, chunksPerRow)) { row++; continue; }
-
-            u32 start = row;
-            while (row < numRows && AnyDirty(textureDirty, row*chunksPerRow, chunksPerRow)) row++;
-
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, start, 1024, row - start, GL_RED_INTEGER, GL_UNSIGNED_BYTE,
-                &gpu.VRAMFlat_Texture[start * 1024]);
-        }
-    }
-
-    if (texPalChanged)
-    {
-        // TexPalMem is 1024 texels wide: four dirty chunks a row, 8 rows per 16K slot, swizzled to RGB5_A1.
-        constexpr u32 chunksPerRow = 2048 / VRAMDirtyGranularity;
-        constexpr u32 numRows = 6 * 8;
-
-        glActiveTexture(GL_TEXTURE1);
-        for (u32 row = 0; row < numRows; )
-        {
-            if (!AnyDirty(texPalDirty, row*chunksPerRow, chunksPerRow)) { row++; continue; }
-
-            u32 start = row;
-            while (row < numRows && AnyDirty(texPalDirty, row*chunksPerRow, chunksPerRow)) row++;
-
-            const u16* src = (const u16*)&gpu.VRAMFlat_TexPal[start * 2048];
-            u16* dst = &TexPalConvBuffer[start * 1024];
-            for (u32 j = 0; j < (row - start) * 1024; j++)
-            {
-                u16 value = src[j];
-
-                u8 a = (value >> 15) & 0x1;
-                u8 b = (value >> 10) & 0x1F;
-                u8 g = (value >> 5) & 0x1F;
-                u8 r = (value >> 0) & 0x1F;
-
-                dst[j] = (r << 11) | (g << 6) | (b << 1) | a;
-            }
-
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, start, 1024, row - start, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, dst);
-            // GLTexCache: the same words into TexPalLinear, where a 1024-entry row is four 256-entry rows.
-            if (TexHeap)
-            {
-                glActiveTexture(GL_TEXTURE3);
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 4 * start, 256, 4 * (row - start), GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, dst);
-                glActiveTexture(GL_TEXTURE1);
-            }
-        }
-    }
+    UploadTextureMemory(gpu, textureDirty, texPalDirty, textureChanged, texPalChanged);
 
     glDisable(GL_SCISSOR_TEST);
     glEnable(GL_DEPTH_TEST);

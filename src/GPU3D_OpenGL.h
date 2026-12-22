@@ -209,6 +209,10 @@ private:
     void LogShadowPolygon(char type, int i, int query);
     void FlushShadowLog();
     void RenderSceneChunk(const GPU3D& gpu3d, int y, int h);
+    void SyncTextureMemory(GPU& gpu, NonStupidBitField<512*1024 / 512>& textureDirty, NonStupidBitField<128*1024 / 512>& texPalDirty,
+                           bool& textureChanged, bool& texPalChanged);
+    void UploadTextureMemory(const GPU& gpu, const NonStupidBitField<512*1024 / 512>& textureDirty,
+                             const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged);
 
     enum
     {
