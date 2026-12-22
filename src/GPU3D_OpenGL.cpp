@@ -1374,6 +1374,130 @@ void GLRenderer::RenderOpaquePass(bool wbuffer, GLboolean fogenable, GLboolean t
     }
 }
 
+void GLRenderer::RenderClear0Pass(const GPU3D& gpu3d, bool wbuffer, GLboolean fogenable, GLboolean tagmask)
+{
+    // pass 2: if needed, render translucent pixels that are against background pixels
+    // when background alpha is zero, those need to be rendered with blending disabled
+    // With a clear bitmap this still tests the clear attribute's alpha, not the bitmap's; upstream's GL renderer has the same gap.
+
+    GL_TIMER(Clear0);
+    FRAG_PASS(Clear0);
+    glDisable(GL_BLEND);
+
+    for (int i = 0; i < NumFinalPolys; )
+    {
+        RendererPolygon* rp = &PolygonList[i];
+
+        if (rp->PolyData->IsShadowMask)
+        {
+            // draw actual shadow mask
+
+            UseRenderShader(wbuffer, RenderMode_ShadowMask);
+
+            glDisable(GL_BLEND);
+            glColorMaski(0, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDepthMask(GL_FALSE);
+
+            glDepthFunc(GL_LESS);
+            glStencilFunc(GL_EQUAL, 0xFF, 0xFF);
+            glStencilOp(GL_KEEP, GL_INVERT, GL_KEEP);
+            glStencilMask(0x01);
+
+            SetDepthBias(0.0f);
+            i += RenderPolygonBatch(i);
+        }
+        else if (rp->PolyData->Translucent)
+        {
+            bool needopaque = ((rp->PolyData->Attr & 0x001F0000) == 0x001F0000);
+
+            u32 polyattr = rp->PolyData->Attr;
+            u32 polyid = (polyattr >> 24) & 0x3F;
+
+            if (polyattr & (1<<14))
+                glDepthFunc(GL_LEQUAL);
+            else
+                glDepthFunc(GL_LESS);
+
+            bool drawopaque, drawtrans;
+            NeedsDraws(i, needopaque, false, drawopaque, drawtrans);
+
+            if (drawopaque)
+            {
+                UseRenderShader(wbuffer, RenderMode_Opaque, false, false, PolyFull(rp));
+
+                glDisable(GL_BLEND);
+                glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                glColorMaski(1, GL_TRUE, GL_TRUE, fogenable, tagmask);
+
+                glStencilFunc(GL_ALWAYS, polyid, 0xFF);
+                glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+                glStencilMask(0xFF);
+
+                glDepthMask(GL_TRUE);
+
+                SetPolygonDepthBias(polyattr);
+                RenderSinglePolygon(i);
+            }
+            else if (needopaque)
+            {
+                // Translucent draws of this pass keep the blend state they find, which a shadow before them can turn on.
+                glDisable(GL_BLEND);
+            }
+
+            // only a need-opaque polygon, which is drawn on its own
+            if (!drawtrans) { i++; continue; }
+
+            UseRenderShader(wbuffer, RenderMode_Translucent, false, false, PolyFull(rp));
+
+            GLboolean transfog;
+            if (!(polyattr & (1<<15))) transfog = fogenable;
+            else                       transfog = GL_FALSE;
+
+            if (rp->PolyData->IsShadow)
+            {
+                // shadow against clear-plane will only pass if its polyID matches that of the clear plane
+                u32 clrpolyid = (gpu3d.RenderClearAttr1 >> 24) & 0x3F;
+                if (polyid != clrpolyid) { i++; continue; }
+
+                glEnable(GL_BLEND);
+                glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
+
+                glStencilFunc(GL_EQUAL, 0xFE, 0xFF);
+                glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
+                glStencilMask(~(0x40|polyid)); // heheh
+
+                if (polyattr & (1<<11)) glDepthMask(GL_TRUE);
+                else                    glDepthMask(GL_FALSE);
+
+                SetPolygonDepthBias(polyattr);
+                i += needopaque ? RenderSinglePolygon(i) : RenderPolygonBatch(i);
+            }
+            else
+            {
+                glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
+
+                glStencilFunc(GL_EQUAL, 0xFF, 0xFE);
+                glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
+                glStencilMask(~(0x40|polyid)); // heheh
+
+                if (polyattr & (1<<11)) glDepthMask(GL_TRUE);
+                else                    glDepthMask(GL_FALSE);
+
+                SetPolygonDepthBias(polyattr);
+                i += needopaque ? RenderSinglePolygon(i) : RenderPolygonBatch(i);
+            }
+        }
+        else
+            i++;
+    }
+
+    glEnable(GL_BLEND);
+    glStencilMask(0xFF);
+}
+
 void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 {
     bool wbuffer = gpu3d.RenderPolygonRAM[0]->WBuffer;
@@ -1418,129 +1542,8 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
         }
 #endif
 
-        // pass 2: if needed, render translucent pixels that are against background pixels
-        // when background alpha is zero, those need to be rendered with blending disabled
-        // With a clear bitmap this still tests the clear attribute's alpha, not the bitmap's; upstream's GL renderer has the same gap.
-
         if (pass2)
-        {
-            GL_TIMER(Clear0);
-            FRAG_PASS(Clear0);
-            glDisable(GL_BLEND);
-
-            for (int i = 0; i < NumFinalPolys; )
-            {
-                RendererPolygon* rp = &PolygonList[i];
-
-                if (rp->PolyData->IsShadowMask)
-                {
-                    // draw actual shadow mask
-
-                    UseRenderShader(wbuffer, RenderMode_ShadowMask);
-
-                    glDisable(GL_BLEND);
-                    glColorMaski(0, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-                    glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-                    glDepthMask(GL_FALSE);
-
-                    glDepthFunc(GL_LESS);
-                    glStencilFunc(GL_EQUAL, 0xFF, 0xFF);
-                    glStencilOp(GL_KEEP, GL_INVERT, GL_KEEP);
-                    glStencilMask(0x01);
-
-                    SetDepthBias(0.0f);
-                    i += RenderPolygonBatch(i);
-                }
-                else if (rp->PolyData->Translucent)
-                {
-                    bool needopaque = ((rp->PolyData->Attr & 0x001F0000) == 0x001F0000);
-
-                    u32 polyattr = rp->PolyData->Attr;
-                    u32 polyid = (polyattr >> 24) & 0x3F;
-
-                    if (polyattr & (1<<14))
-                        glDepthFunc(GL_LEQUAL);
-                    else
-                        glDepthFunc(GL_LESS);
-
-                    bool drawopaque, drawtrans;
-                    NeedsDraws(i, needopaque, false, drawopaque, drawtrans);
-
-                    if (drawopaque)
-                    {
-                        UseRenderShader(wbuffer, RenderMode_Opaque, false, false, PolyFull(rp));
-
-                        glDisable(GL_BLEND);
-                        glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                        glColorMaski(1, GL_TRUE, GL_TRUE, fogenable, tagmask);
-
-                        glStencilFunc(GL_ALWAYS, polyid, 0xFF);
-                        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-                        glStencilMask(0xFF);
-
-                        glDepthMask(GL_TRUE);
-
-                        SetPolygonDepthBias(polyattr);
-                        RenderSinglePolygon(i);
-                    }
-                    else if (needopaque)
-                    {
-                        // Translucent draws of this pass keep the blend state they find, which a shadow before them can turn on.
-                        glDisable(GL_BLEND);
-                    }
-
-                    // only a need-opaque polygon, which is drawn on its own
-                    if (!drawtrans) { i++; continue; }
-
-                    UseRenderShader(wbuffer, RenderMode_Translucent, false, false, PolyFull(rp));
-
-                    GLboolean transfog;
-                    if (!(polyattr & (1<<15))) transfog = fogenable;
-                    else                       transfog = GL_FALSE;
-
-                    if (rp->PolyData->IsShadow)
-                    {
-                        // shadow against clear-plane will only pass if its polyID matches that of the clear plane
-                        u32 clrpolyid = (gpu3d.RenderClearAttr1 >> 24) & 0x3F;
-                        if (polyid != clrpolyid) { i++; continue; }
-
-                        glEnable(GL_BLEND);
-                        glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                        glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
-
-                        glStencilFunc(GL_EQUAL, 0xFE, 0xFF);
-                        glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
-                        glStencilMask(~(0x40|polyid)); // heheh
-
-                        if (polyattr & (1<<11)) glDepthMask(GL_TRUE);
-                        else                    glDepthMask(GL_FALSE);
-
-                        SetPolygonDepthBias(polyattr);
-                        i += needopaque ? RenderSinglePolygon(i) : RenderPolygonBatch(i);
-                    }
-                    else
-                    {
-                        glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                        glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
-
-                        glStencilFunc(GL_EQUAL, 0xFF, 0xFE);
-                        glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
-                        glStencilMask(~(0x40|polyid)); // heheh
-
-                        if (polyattr & (1<<11)) glDepthMask(GL_TRUE);
-                        else                    glDepthMask(GL_FALSE);
-
-                        SetPolygonDepthBias(polyattr);
-                        i += needopaque ? RenderSinglePolygon(i) : RenderPolygonBatch(i);
-                    }
-                }
-                else
-                    i++;
-            }
-
-            glEnable(GL_BLEND);
-            glStencilMask(0xFF);
-        }
+            RenderClear0Pass(gpu3d, wbuffer, fogenable, tagmask);
 
         // pass 3: translucent pixels
 
