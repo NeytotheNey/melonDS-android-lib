@@ -102,6 +102,7 @@ if (ENABLE_OGLRENDERER)
         GPU_OpenGL.cpp
         GPU_OpenGL_OutputCap.cpp
         GPU_OpenGL_Wide.cpp
+        GPU_OpenGL_Comp1x.cpp
         GPU_OpenGL_shaders.h
         GPU_OpenGL_HiresCaptureShaders.h
         GPU_OpenGL_Filter2DShaders.h
