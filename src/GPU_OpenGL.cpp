@@ -38,6 +38,7 @@
 #include "OpenGLSupport.h"
 #include "Platform.h"
 #include "GPU_OpenGL_shaders.h"
+#include "GPU_OpenGL_Filter2DShaders.h"
 #include "GPU_OpenGL_Shadow2DShaders.h"
 #include "GPU_OpenGL_DepthShaders.h"
 
