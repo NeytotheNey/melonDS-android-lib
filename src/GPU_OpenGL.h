@@ -580,6 +580,9 @@ private:
     void PickComp1x(const GPU& gpu, int backbuf, bool hasFramebuffers, bool wingHold, bool hiresDisplay,
                     bool ctrlCopied, int filterPasses, bool capped, int shadowLines, int drawHalves,
                     const SmallHalfDraw& smallDraw, int& halvesAt1x, int& checkHalves) noexcept;
+    // the main draw's program (capped, filtered, middle only or wide) with its uniforms; returns its weather switch or -1
+    GLint BindMainProgram(const GPU& gpu, bool capped, int filterPasses, bool hiresDisplay,
+                          const Down3DProgram& capProgram, const Filter2DProgram& filterComp) noexcept;
 };
 
 }

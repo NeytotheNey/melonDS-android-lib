@@ -591,6 +591,75 @@ void GLCompositor::PickComp1x(const GPU& gpu, int backbuf, bool hasFramebuffers,
         FreeComp1xCheck();
 }
 
+GLint GLCompositor::BindMainProgram(const GPU& gpu, bool capped, int filterPasses, bool hiresDisplay,
+                                    const Down3DProgram& capProgram, const Filter2DProgram& filterComp) noexcept
+{
+    // GPU::SetWideWeather: the main draw's program's switch for the weather in its wings, set with the upload below
+    GLint weatherLoc = -1;
+    // TODO: select more shaders (filtering, etc)
+    if (capped)
+    {
+        // GPU::OutputCap: a capped output, with capProgram
+        glUseProgram(capProgram.Program);
+        glUniform1ui(capProgram.ScaleLoc, Scale);
+        int ratioP, ratioQ;
+        Down3DRatio(ratioP, ratioQ);
+        glUniform2i(capProgram.RatioLoc, ratioP, ratioQ);
+        glUniform1i(capProgram.HiresCapLoc, hiresDisplay);
+        if (ViewWidth != 256)
+        {
+            glUniform1f(capProgram.WideRatioLoc, ViewWidth / 256.0f);
+            glUniform1i(capProgram.WideOffsetLoc, WingLeft());
+            glUniform1i(capProgram.WideMarginLoc, Margin);
+            glUniform1i(capProgram.WideShiftLoc, ShiftX);
+            glUniform1i(capProgram.WideTopLoc, RowsAbove());
+            weatherLoc = capProgram.WideWeatherLoc;
+        }
+        if (filterPasses > 0)
+        {
+            glUniform1i(capProgram.MapScaleLoc, Filter2D.MapScale);
+            glUniform1i(capProgram.RowOffsetLoc, 0);
+        }
+    }
+    else if (filterPasses > 0)
+    {
+        glUseProgram(filterComp.Program);
+        glUniform1ui(filterComp.ScaleLoc, Scale);
+        glUniform1i(filterComp.HiresCapLoc, hiresDisplay);
+        glUniform1i(filterComp.MapScaleLoc, Filter2D.MapScale);
+        glUniform1i(filterComp.IdentityLoc, gpu.Filter2D == 3);
+        glUniform1i(filterComp.RowOffsetLoc, 0);
+        if (ViewWidth != 256)
+        {
+            glUniform1f(filterComp.RatioLoc, ViewWidth / 256.0f);
+            glUniform1i(filterComp.OffsetLoc, WingLeft());
+            glUniform1i(filterComp.MarginLoc, Margin);
+            glUniform1i(filterComp.ShiftLoc, ShiftX);
+            glUniform1i(filterComp.TopLoc, RowsAbove());
+            weatherLoc = filterComp.WideWeatherLoc;
+        }
+    }
+    else if (ViewWidth == 256)
+    {
+        glUseProgram(CompShader);
+        glUniform1ui(CompScaleLoc, Scale);
+        glUniform1i(CompHiresCapLoc, hiresDisplay);
+    }
+    else
+    {
+        glUseProgram(CompShaderWide);
+        glUniform1ui(CompWideScaleLoc, Scale);
+        glUniform1f(CompWideRatioLoc, ViewWidth / 256.0f);
+        glUniform1i(CompWideOffsetLoc, WingLeft());
+        glUniform1i(CompWideHiresCapLoc, hiresDisplay);
+        glUniform1i(CompWideMarginLoc, Margin);
+        glUniform1i(CompWideShiftLoc, ShiftX);
+        glUniform1i(CompWideTopLoc, RowsAbove());
+        weatherLoc = CompWideWeatherLoc;
+    }
+    return weatherLoc;
+}
+
 void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 {
     int backbuf = gpu.FrontBuffer ^ 1;
@@ -668,69 +737,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 
     glViewport(0, 0, ScreenW, ScreenH);
 
-    // GPU::SetWideWeather: the main draw's program's switch for the weather in its wings, set with the upload below
-    GLint weatherLoc = -1;
-    // TODO: select more shaders (filtering, etc)
-    if (capped)
-    {
-        // GPU::OutputCap: a capped output, with capProgram
-        glUseProgram(capProgram.Program);
-        glUniform1ui(capProgram.ScaleLoc, Scale);
-        int ratioP, ratioQ;
-        Down3DRatio(ratioP, ratioQ);
-        glUniform2i(capProgram.RatioLoc, ratioP, ratioQ);
-        glUniform1i(capProgram.HiresCapLoc, hiresDisplay);
-        if (ViewWidth != 256)
-        {
-            glUniform1f(capProgram.WideRatioLoc, ViewWidth / 256.0f);
-            glUniform1i(capProgram.WideOffsetLoc, WingLeft());
-            glUniform1i(capProgram.WideMarginLoc, Margin);
-            glUniform1i(capProgram.WideShiftLoc, ShiftX);
-            glUniform1i(capProgram.WideTopLoc, RowsAbove());
-            weatherLoc = capProgram.WideWeatherLoc;
-        }
-        if (filterPasses > 0)
-        {
-            glUniform1i(capProgram.MapScaleLoc, Filter2D.MapScale);
-            glUniform1i(capProgram.RowOffsetLoc, 0);
-        }
-    }
-    else if (filterPasses > 0)
-    {
-        glUseProgram(filterComp.Program);
-        glUniform1ui(filterComp.ScaleLoc, Scale);
-        glUniform1i(filterComp.HiresCapLoc, hiresDisplay);
-        glUniform1i(filterComp.MapScaleLoc, Filter2D.MapScale);
-        glUniform1i(filterComp.IdentityLoc, gpu.Filter2D == 3);
-        glUniform1i(filterComp.RowOffsetLoc, 0);
-        if (ViewWidth != 256)
-        {
-            glUniform1f(filterComp.RatioLoc, ViewWidth / 256.0f);
-            glUniform1i(filterComp.OffsetLoc, WingLeft());
-            glUniform1i(filterComp.MarginLoc, Margin);
-            glUniform1i(filterComp.ShiftLoc, ShiftX);
-            glUniform1i(filterComp.TopLoc, RowsAbove());
-            weatherLoc = filterComp.WideWeatherLoc;
-        }
-    }
-    else if (ViewWidth == 256)
-    {
-        glUseProgram(CompShader);
-        glUniform1ui(CompScaleLoc, Scale);
-        glUniform1i(CompHiresCapLoc, hiresDisplay);
-    }
-    else
-    {
-        glUseProgram(CompShaderWide);
-        glUniform1ui(CompWideScaleLoc, Scale);
-        glUniform1f(CompWideRatioLoc, ViewWidth / 256.0f);
-        glUniform1i(CompWideOffsetLoc, WingLeft());
-        glUniform1i(CompWideHiresCapLoc, hiresDisplay);
-        glUniform1i(CompWideMarginLoc, Margin);
-        glUniform1i(CompWideShiftLoc, ShiftX);
-        glUniform1i(CompWideTopLoc, RowsAbove());
-        weatherLoc = CompWideWeatherLoc;
-    }
+    GLint weatherLoc = BindMainProgram(gpu, capped, filterPasses, hiresDisplay, capProgram, filterComp);
 
     // the frame's wing planes, screen planes and control words
     int uploadHalves = (filterPasses > 0 || shadowLines > 0)
