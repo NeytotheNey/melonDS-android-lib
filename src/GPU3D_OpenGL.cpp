@@ -2167,6 +2167,82 @@ void GLRenderer::UploadTextureMemory(const GPU& gpu, const NonStupidBitField<512
     }
 }
 
+// The clear plane into color, attr, depth and stencil: a clear bitmap, glClearBuffer with GLClearFast bit 0, or the plain quad.
+void GLRenderer::DrawClearPlane(const GPU& gpu)
+{
+    // clear buffers
+    // TODO: check whether 'clear polygon ID' affects translucent polyID
+    // (for example when alpha is 1..30)
+    GL_TIMER(Clear);
+    {
+        u32 polyid = (gpu.GPU3D.RenderClearAttr1 >> 24) & 0x3F;
+
+        // FetchClear0 makes the clear stencil 0xBF so 0x7F is not read as translucent ID 63 in pass 3.
+        GLint clearstencil = FetchClear0 ? 0xBF : 0xFF;
+        glDepthFunc(GL_ALWAYS);
+        glStencilFunc(GL_ALWAYS, clearstencil, 0xFF);
+        glStencilOp(GL_REPLACE, GL_REPLACE, GL_REPLACE);
+
+        bool cleardraw = true;
+        if (gpu.GPU3D.RenderDispCnt & (1<<14))
+        {
+            // Clear bitmap: read from TexMem, tiled at native resolution, native x=0 at the native 256 columns of a wide target.
+            glUseProgram(ClearShaderBitmap);
+
+            int xorigin = TargetLeft();
+            int xoff = ((int)((gpu.GPU3D.RenderClearAttr2 >> 16) & 0xFF) - xorigin) & 0xFF;
+            // native y=0 at DS line 0, TargetTop() rows down a target with a margin
+            int yoff = ((int)((gpu.GPU3D.RenderClearAttr2 >> 24) & 0xFF) - TargetTop()) & 0xFF;
+
+            glUniform1i(ClearBitmapULoc[0], ScaleFactor);
+            glUniform2i(ClearBitmapULoc[1], xoff, yoff);
+            glUniform1ui(ClearBitmapULoc[2], polyid);
+        }
+        else if (ClearFast & 1)
+        {
+            // GLClearFast bit 0 (D1): the quad writes the same values as the shader outputs, so the bytes match.
+            u32 r = gpu.GPU3D.RenderClearAttr1 & 0x1F;
+            u32 g = (gpu.GPU3D.RenderClearAttr1 >> 5) & 0x1F;
+            u32 b = (gpu.GPU3D.RenderClearAttr1 >> 10) & 0x1F;
+            u32 fog = (gpu.GPU3D.RenderClearAttr1 >> 15) & 0x1;
+            u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
+            u32 z = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
+
+            const GLfloat color[4] = {(float)b / 31.0f, (float)g / 31.0f, (float)r / 31.0f, (float)a / 31.0f};
+            const GLfloat attr[4] = {(float)polyid / 63.0f, 0.0f, (float)fog, 0.0f};
+            glClearBufferfv(GL_COLOR, 0, color);
+            glClearBufferfv(GL_COLOR, 1, attr);
+            glClearBufferfi(GL_DEPTH_STENCIL, 0, (float)z / 16777216.0f, clearstencil);
+            cleardraw = false;
+        }
+        else
+        {
+            glUseProgram(ClearShaderPlain);
+
+            u32 r = gpu.GPU3D.RenderClearAttr1 & 0x1F;
+            u32 g = (gpu.GPU3D.RenderClearAttr1 >> 5) & 0x1F;
+            u32 b = (gpu.GPU3D.RenderClearAttr1 >> 10) & 0x1F;
+            u32 fog = (gpu.GPU3D.RenderClearAttr1 >> 15) & 0x1;
+            u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
+            u32 z = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
+
+
+            glUniform4ui(ClearUniformLoc[0], r, g, b, a);
+            glUniform1ui(ClearUniformLoc[1], z);
+            glUniform1ui(ClearUniformLoc[2], polyid);
+            glUniform1ui(ClearUniformLoc[3], fog);
+        }
+
+        if (cleardraw)
+        {
+            glBindBuffer(GL_ARRAY_BUFFER, ClearVertexBufferID);
+            glBindVertexArray(ClearVertexArrayID);
+            glDrawArrays(GL_TRIANGLES, 0, 2*3);
+        }
+    }
+    GL_TIMER_END();
+}
+
 void GLRenderer::RenderFrame(GPU& gpu)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -2280,77 +2356,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
     glDepthMask(GL_TRUE);
     glStencilMask(0xFF);
 
-    // clear buffers
-    // TODO: check whether 'clear polygon ID' affects translucent polyID
-    // (for example when alpha is 1..30)
-    GL_TIMER(Clear);
-    {
-        u32 polyid = (gpu.GPU3D.RenderClearAttr1 >> 24) & 0x3F;
-
-        // FetchClear0 makes the clear stencil 0xBF so 0x7F is not read as translucent ID 63 in pass 3.
-        GLint clearstencil = FetchClear0 ? 0xBF : 0xFF;
-        glDepthFunc(GL_ALWAYS);
-        glStencilFunc(GL_ALWAYS, clearstencil, 0xFF);
-        glStencilOp(GL_REPLACE, GL_REPLACE, GL_REPLACE);
-
-        bool cleardraw = true;
-        if (gpu.GPU3D.RenderDispCnt & (1<<14))
-        {
-            // Clear bitmap: read from TexMem, tiled at native resolution, native x=0 at the native 256 columns of a wide target.
-            glUseProgram(ClearShaderBitmap);
-
-            int xorigin = TargetLeft();
-            int xoff = ((int)((gpu.GPU3D.RenderClearAttr2 >> 16) & 0xFF) - xorigin) & 0xFF;
-            // native y=0 at DS line 0, TargetTop() rows down a target with a margin
-            int yoff = ((int)((gpu.GPU3D.RenderClearAttr2 >> 24) & 0xFF) - TargetTop()) & 0xFF;
-
-            glUniform1i(ClearBitmapULoc[0], ScaleFactor);
-            glUniform2i(ClearBitmapULoc[1], xoff, yoff);
-            glUniform1ui(ClearBitmapULoc[2], polyid);
-        }
-        else if (ClearFast & 1)
-        {
-            // GLClearFast bit 0 (D1): the quad writes the same values as the shader outputs, so the bytes match.
-            u32 r = gpu.GPU3D.RenderClearAttr1 & 0x1F;
-            u32 g = (gpu.GPU3D.RenderClearAttr1 >> 5) & 0x1F;
-            u32 b = (gpu.GPU3D.RenderClearAttr1 >> 10) & 0x1F;
-            u32 fog = (gpu.GPU3D.RenderClearAttr1 >> 15) & 0x1;
-            u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
-            u32 z = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
-
-            const GLfloat color[4] = {(float)b / 31.0f, (float)g / 31.0f, (float)r / 31.0f, (float)a / 31.0f};
-            const GLfloat attr[4] = {(float)polyid / 63.0f, 0.0f, (float)fog, 0.0f};
-            glClearBufferfv(GL_COLOR, 0, color);
-            glClearBufferfv(GL_COLOR, 1, attr);
-            glClearBufferfi(GL_DEPTH_STENCIL, 0, (float)z / 16777216.0f, clearstencil);
-            cleardraw = false;
-        }
-        else
-        {
-            glUseProgram(ClearShaderPlain);
-
-            u32 r = gpu.GPU3D.RenderClearAttr1 & 0x1F;
-            u32 g = (gpu.GPU3D.RenderClearAttr1 >> 5) & 0x1F;
-            u32 b = (gpu.GPU3D.RenderClearAttr1 >> 10) & 0x1F;
-            u32 fog = (gpu.GPU3D.RenderClearAttr1 >> 15) & 0x1;
-            u32 a = (gpu.GPU3D.RenderClearAttr1 >> 16) & 0x1F;
-            u32 z = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
-
-
-            glUniform4ui(ClearUniformLoc[0], r, g, b, a);
-            glUniform1ui(ClearUniformLoc[1], z);
-            glUniform1ui(ClearUniformLoc[2], polyid);
-            glUniform1ui(ClearUniformLoc[3], fog);
-        }
-
-        if (cleardraw)
-        {
-            glBindBuffer(GL_ARRAY_BUFFER, ClearVertexBufferID);
-            glBindVertexArray(ClearVertexArrayID);
-            glDrawArrays(GL_TRIANGLES, 0, 2*3);
-        }
-    }
-    GL_TIMER_END();
+    DrawClearPlane(gpu);
 
     if (gpu.GPU3D.RenderNumPolygons)
     {
