@@ -156,15 +156,7 @@ void GLRenderer::QueueHash3D(GPU& gpu, u32 frame)
     if (scissor)
         glDisable(GL_SCISSOR_TEST);
 
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, MainFramebuffer);
-    glReadBuffer(GL_COLOR_ATTACHMENT0);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, DownscaleFramebuffer);
-    GLenum bufferAttachment = GL_COLOR_ATTACHMENT0;
-    glDrawBuffers(1, &bufferAttachment);
-    int captureX = TargetLeft() * ScaleFactor;
-    int captureY = TargetTop() * ScaleFactor;
-    glBlitFramebuffer(captureX, captureY, captureX + WideMelon::NativeWidth * ScaleFactor, captureY + 192 * ScaleFactor,
-                      0, 0, 256, 192, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    BlitNativeToDownscale();
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, DownscaleFramebuffer);
     Hash3D->Queue(frame);

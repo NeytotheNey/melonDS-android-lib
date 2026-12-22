@@ -183,6 +183,7 @@ private:
     void ResolveDepth(const GPU3D& gpu3d) noexcept;
     void FreeDepthOut() noexcept;
     void ReadBackCaptureFrame(GLuint pixelBuffer) noexcept;
+    void BlitNativeToDownscale() noexcept;
     void BuildPolygons(RendererPolygon* polygons, int npolys);
     struct SunFrame;
     struct SunClipVertex;

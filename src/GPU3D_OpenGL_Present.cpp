@@ -43,16 +43,9 @@ void GLRenderer::PrepareCaptureFrame()
     ReadBackCaptureFrame(PixelbufferID);
 }
 
-// The downscale target is only read back, so the early readback writing it changes nothing a capture sees.
-void GLRenderer::ReadBackCaptureFrame(GLuint pixelBuffer) noexcept
+// Leaves MainFramebuffer bound for reading and DownscaleFramebuffer for drawing, with the downscaled 256x192 in it.
+void GLRenderer::BlitNativeToDownscale() noexcept
 {
-#ifdef MELONADE_DEBUG_TOOLS
-    if (Timers)
-    {
-        Timers->BeginSet(GLTimerStats::Set_Capture);
-        Timers->Begin(GLPass::Capture);
-    }
-#endif
     glBindFramebuffer(GL_READ_FRAMEBUFFER, MainFramebuffer);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, DownscaleFramebuffer);
@@ -63,6 +56,19 @@ void GLRenderer::ReadBackCaptureFrame(GLuint pixelBuffer) noexcept
     int captureY = TargetTop() * ScaleFactor;
     glBlitFramebuffer(captureX, captureY, captureX + WideMelon::NativeWidth * ScaleFactor, captureY + 192 * ScaleFactor,
                       0, 0, 256, 192, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+}
+
+// The downscale target is only read back, so the early readback writing it changes nothing a capture sees.
+void GLRenderer::ReadBackCaptureFrame(GLuint pixelBuffer) noexcept
+{
+#ifdef MELONADE_DEBUG_TOOLS
+    if (Timers)
+    {
+        Timers->BeginSet(GLTimerStats::Set_Capture);
+        Timers->Begin(GLPass::Capture);
+    }
+#endif
+    BlitNativeToDownscale();
 
     glBindBuffer(GL_PIXEL_PACK_BUFFER, pixelBuffer);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, DownscaleFramebuffer);
