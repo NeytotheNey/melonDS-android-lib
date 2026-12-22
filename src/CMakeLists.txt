@@ -41,6 +41,7 @@ add_library(core STATIC
     GPU_Shadow2D.cpp
     GPU_Shadow2D.h
     GPU3D.cpp
+    GPU3D_Savestate.cpp
     GPU3D_Soft.cpp
     GPU3D_Texcache.cpp
     GPU3D_Texcache.h
