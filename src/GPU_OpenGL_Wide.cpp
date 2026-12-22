@@ -163,7 +163,7 @@ int GLCompositor::PrepareWingHold(const GPU& gpu, int backbuf) noexcept
             WingHoldLines[half * 6 + i] = hold.CopyLines[i] & blackLines[half][i];
     }
 
-    // The shader reads the held flag from the control words, so RenderFrame uploads this copy over them; the bit is cleared elsewhere.
+    // The shader reads the held flag from the control words, so UploadFrameInputs uploads this copy over them; the bit is cleared elsewhere.
     for (int half = 0; half < 2; half++)
     {
         const u32* fb = gpu.Framebuffer[backbuf][half].get();
