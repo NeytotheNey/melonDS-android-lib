@@ -2289,6 +2289,50 @@ int GLRenderer::CollectPolygons(const GPU& gpu, bool texturing, bool& anyOpaqueD
     return npolys;
 }
 
+// The vertices, edge data and indices BuildPolygons made, into their buffers and EdgeTex; VertexArrayID stays bound.
+void GLRenderer::UploadGeometry()
+{
+    GL_TIMER(Upload);
+    glBindBuffer(GL_ARRAY_BUFFER, VertexBufferID);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, NumVertices*7*4, VertexBuffer);
+    if (EdgeMark != 0)
+    {
+        glBindBuffer(GL_ARRAY_BUFFER, EdgeInfoBufferID);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, NumVertices*4, EdgeInfoBuffer);
+    }
+    if (EdgeMark == 1 && EdgeSet == EdgeLineShader)
+    {
+        glBindBuffer(GL_ARRAY_BUFFER, EdgeLineBufferID);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, NumVertices*12*4, EdgeLineBuffer);
+    }
+    if (EdgeMark == 1)
+    {
+        // the outlines BuildPolygons made (BuildEdges), whole rows of EdgeTex
+        glActiveTexture(GL_TEXTURE5);
+        if (!EdgeTexID)
+        {
+            glGenTextures(1, &EdgeTexID);
+            glBindTexture(GL_TEXTURE_2D, EdgeTexID);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, EdgeTexWidth, MaxEdges / EdgeTexWidth, 0, GL_RGBA, GL_FLOAT, nullptr);
+        }
+        else
+            glBindTexture(GL_TEXTURE_2D, EdgeTexID);
+        u32 rows = (NumEdges + EdgeTexWidth - 1) / EdgeTexWidth;
+        if (rows)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, EdgeTexWidth, rows, GL_RGBA, GL_FLOAT, EdgeData);
+        glActiveTexture(GL_TEXTURE0);
+    }
+
+    // bind to access the index buffer
+    glBindVertexArray(VertexArrayID);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, NumIndices * 2, IndexBuffer);
+    GL_TIMER_END();
+}
+
 void GLRenderer::RenderFrame(GPU& gpu)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -2427,45 +2471,7 @@ void GLRenderer::RenderFrame(GPU& gpu)
         TagCamera = DepthWanted && gpu.GPU3D.RenderCamera.Valid ? gpu.GPU3D.RenderCamera.Index : GPU3D::NoSceneCamera;
         BuildPolygons(&PolygonList[0], npolys);
         BuildSunShadows(gpu, npolys);
-        GL_TIMER(Upload);
-        glBindBuffer(GL_ARRAY_BUFFER, VertexBufferID);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, NumVertices*7*4, VertexBuffer);
-        if (EdgeMark != 0)
-        {
-            glBindBuffer(GL_ARRAY_BUFFER, EdgeInfoBufferID);
-            glBufferSubData(GL_ARRAY_BUFFER, 0, NumVertices*4, EdgeInfoBuffer);
-        }
-        if (EdgeMark == 1 && EdgeSet == EdgeLineShader)
-        {
-            glBindBuffer(GL_ARRAY_BUFFER, EdgeLineBufferID);
-            glBufferSubData(GL_ARRAY_BUFFER, 0, NumVertices*12*4, EdgeLineBuffer);
-        }
-        if (EdgeMark == 1)
-        {
-            // the outlines BuildPolygons made (BuildEdges), whole rows of EdgeTex
-            glActiveTexture(GL_TEXTURE5);
-            if (!EdgeTexID)
-            {
-                glGenTextures(1, &EdgeTexID);
-                glBindTexture(GL_TEXTURE_2D, EdgeTexID);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, EdgeTexWidth, MaxEdges / EdgeTexWidth, 0, GL_RGBA, GL_FLOAT, nullptr);
-            }
-            else
-                glBindTexture(GL_TEXTURE_2D, EdgeTexID);
-            u32 rows = (NumEdges + EdgeTexWidth - 1) / EdgeTexWidth;
-            if (rows)
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, EdgeTexWidth, rows, GL_RGBA, GL_FLOAT, EdgeData);
-            glActiveTexture(GL_TEXTURE0);
-        }
-
-        // bind to access the index buffer
-        glBindVertexArray(VertexArrayID);
-        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, NumIndices * 2, IndexBuffer);
-        GL_TIMER_END();
+        UploadGeometry();
 
         // VRAMFlat_Texture is what TexMem was just brought up to date from
         bool classify = (GLTransSkip & 2) != 0;
