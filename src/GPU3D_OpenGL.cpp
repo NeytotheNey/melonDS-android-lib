@@ -2243,6 +2243,52 @@ void GLRenderer::DrawClearPlane(const GPU& gpu)
     GL_TIMER_END();
 }
 
+// PolygonList from the frame's polygons, less degenerate and hidden-texture ones; anyOpaqueDraw: one can set the edge flag.
+int GLRenderer::CollectPolygons(const GPU& gpu, bool texturing, bool& anyOpaqueDraw)
+{
+    int npolys = 0;
+    int firsttrans = -1;
+    if (TexList)
+        TexList->Entries.clear();
+    for (u32 i = 0; i < gpu.GPU3D.RenderNumPolygons; i++)
+    {
+        const Polygon* polygon = gpu.GPU3D.RenderPolygonRAM[i];
+        if (polygon->Degenerate) continue;
+        // Hidden textures' polygons are left out, light and UI ones marked, the focus one's biggest kept.
+        bool light = false, ui = false;
+        if (TexHashes) [[unlikely]]
+        {
+            u32 hash = texturing ? TexHashes->Hash(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, polygon->TexParam, polygon->TexPalette) : 0;
+            bool hidden = hash && HidesTexture(hash);
+            ui = hash && !hidden && UiTexture(hash);
+            light = hash && !hidden && !ui && LightsTexture(hash);
+            bool focus = hash && !hidden && !ui && FocusTexture(hash);
+            if (focus)
+                NoteFocus(polygon);
+            if (TexList && hash)
+                ListTexture(polygon, hash, hidden, light, ui, focus);
+            if (hidden)
+                continue;
+        }
+
+        SetupPolygon(&PolygonList[npolys], gpu.GPU3D.RenderPolygonRAM[i]);
+        PolygonList[npolys].Light = light;
+        PolygonList[npolys].Ui = ui;
+        if (NoDiscard && NoDiscardClass(polygon, texturing) == NoDiscard_Yes)
+            PolygonList[npolys].RenderKey |= RenderKey_NoDiscard;
+        if (firsttrans < 0 && polygon->Translucent)
+            firsttrans = npolys;
+        // GPU::GLEdgeMark: what can set the edge flag, opaque and need-opaque polygons
+        if (!polygon->IsShadowMask && (!polygon->Translucent || (polygon->Attr & 0x001F0000) == 0x001F0000))
+            anyOpaqueDraw = true;
+
+        npolys++;
+    }
+    NumFinalPolys = npolys;
+    NumOpaqueFinalPolys = firsttrans;
+    return npolys;
+}
+
 void GLRenderer::RenderFrame(GPU& gpu)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -2361,48 +2407,9 @@ void GLRenderer::RenderFrame(GPU& gpu)
     if (gpu.GPU3D.RenderNumPolygons)
     {
         // render shit here
-        int npolys = 0;
-        int firsttrans = -1;
         bool texturing = (gpu.GPU3D.RenderDispCnt & (1<<0)) != 0;
         bool anyOpaqueDraw = false;
-        if (TexList)
-            TexList->Entries.clear();
-        for (u32 i = 0; i < gpu.GPU3D.RenderNumPolygons; i++)
-        {
-            const Polygon* polygon = gpu.GPU3D.RenderPolygonRAM[i];
-            if (polygon->Degenerate) continue;
-            // Hidden textures' polygons are left out, light and UI ones marked, the focus one's biggest kept.
-            bool light = false, ui = false;
-            if (TexHashes) [[unlikely]]
-            {
-                u32 hash = texturing ? TexHashes->Hash(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, polygon->TexParam, polygon->TexPalette) : 0;
-                bool hidden = hash && HidesTexture(hash);
-                ui = hash && !hidden && UiTexture(hash);
-                light = hash && !hidden && !ui && LightsTexture(hash);
-                bool focus = hash && !hidden && !ui && FocusTexture(hash);
-                if (focus)
-                    NoteFocus(polygon);
-                if (TexList && hash)
-                    ListTexture(polygon, hash, hidden, light, ui, focus);
-                if (hidden)
-                    continue;
-            }
-
-            SetupPolygon(&PolygonList[npolys], gpu.GPU3D.RenderPolygonRAM[i]);
-            PolygonList[npolys].Light = light;
-            PolygonList[npolys].Ui = ui;
-            if (NoDiscard && NoDiscardClass(polygon, texturing) == NoDiscard_Yes)
-                PolygonList[npolys].RenderKey |= RenderKey_NoDiscard;
-            if (firsttrans < 0 && polygon->Translucent)
-                firsttrans = npolys;
-            // GPU::GLEdgeMark: what can set the edge flag, opaque and need-opaque polygons
-            if (!polygon->IsShadowMask && (!polygon->Translucent || (polygon->Attr & 0x001F0000) == 0x001F0000))
-                anyOpaqueDraw = true;
-
-            npolys++;
-        }
-        NumFinalPolys = npolys;
-        NumOpaqueFinalPolys = firsttrans;
+        int npolys = CollectPolygons(gpu, texturing, anyOpaqueDraw);
         // GPU::GLNoDiscard bit 1 (R1 step 2): the textures that need a scan
         if (NoDiscard && (gpu.GLNoDiscard & 2))
             MarkScannedNoDiscard(gpu, texturing);

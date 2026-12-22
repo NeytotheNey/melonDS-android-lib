@@ -217,6 +217,7 @@ private:
     void UploadTextureMemory(const GPU& gpu, const NonStupidBitField<512*1024 / 512>& textureDirty,
                              const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged);
     void DrawClearPlane(const GPU& gpu);
+    int CollectPolygons(const GPU& gpu, bool texturing, bool& anyOpaqueDraw);
 
     enum
     {
