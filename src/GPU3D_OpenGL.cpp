@@ -1498,6 +1498,211 @@ void GLRenderer::RenderClear0Pass(const GPU3D& gpu3d, bool wbuffer, GLboolean fo
     glStencilMask(0xFF);
 }
 
+// Pass 3 of RenderSceneChunk: shadow masks, shadows and translucent polygons in list order, after pass 2 (pass2) if it ran.
+void GLRenderer::RenderTranslucentPass(bool wbuffer, GLboolean fogenable, GLboolean tagmask, bool pass2)
+{
+    // pass 3: translucent pixels
+
+    GL_TIMER(Trans);
+    FRAG_PASS(Trans);
+
+    // ShadowMaskLineClear: clear shadow bits per line like software, unless the last polygon on the line was a mask.
+    bool lastWasMask[192] {};
+    int nextLinePoly = 0;
+    bool maskCleared = false;
+
+    // with fewer than two masks, the first one's full clear is all there is
+    bool trackLines = false;
+    if (ShadowMaskLineClear)
+    {
+        int nummasks = 0;
+        for (int i = 0; i < NumFinalPolys && nummasks < 2; i++)
+            if (PolygonList[i].PolyData->IsShadowMask) nummasks++;
+        trackLines = (nummasks >= 2);
+    }
+
+    for (int i = 0; i < NumFinalPolys; )
+    {
+        RendererPolygon* rp = &PolygonList[i];
+
+        if (trackLines)
+        {
+            for (; nextLinePoly < i; nextLinePoly++)
+            {
+                const Polygon* polygon = PolygonList[nextLinePoly].PolyData;
+                int ytop, ybottom;
+                GetPolygonLines(polygon, ytop, ybottom);
+                for (int y = ytop; y < ybottom; y++)
+                    lastWasMask[y] = polygon->IsShadowMask;
+            }
+        }
+
+        if (rp->PolyData->IsShadowMask)
+        {
+            // clear shadow bits in stencil buffer
+            // The first mask clears the whole screen, which also drops the bits left by the clear plane and pass 2.
+
+            glStencilMask(0x80);
+            if (!ShadowMaskLineClear || !maskCleared)
+            {
+                glClear(GL_STENCIL_BUFFER_BIT);
+                maskCleared = true;
+            }
+            else
+                ClearShadowMaskLines(rp->PolyData, lastWasMask);
+
+            // draw actual shadow mask
+
+            UseRenderShader(wbuffer, RenderMode_ShadowMask);
+
+            glDisable(GL_BLEND);
+            glColorMaski(0, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDepthMask(GL_FALSE);
+
+            glStencilFunc(GL_ALWAYS, 0x80, 0x80);
+            LogShadowPolygon('M', i, -1);
+
+            // one at a time, so each mask's clear comes right before it
+            if (ShadowMaskDepthTest && (rp->PolyData->Attr & (1<<14)))
+            {
+                // Depth-equal mask: the DS test passes within a margin, so mark more than that in front, then more than that behind.
+                float margin = wbuffer ? 255.0f : 512.0f;
+
+                glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+
+                glDepthFunc(GL_LESS);
+                SetDepthBias(margin);
+                if (ShadowMaskLineClear) RenderSinglePolygon(i);
+                else                     RenderPolygonBatch(i);
+
+                glDepthFunc(GL_GREATER);
+                SetDepthBias(-margin);
+                i += ShadowMaskLineClear ? RenderSinglePolygon(i) : RenderPolygonBatch(i);
+            }
+            else
+            {
+                glDepthFunc(GL_LESS);
+                glStencilOp(GL_KEEP, GL_REPLACE, GL_KEEP);
+
+                SetDepthBias(0.0f);
+                i += ShadowMaskLineClear ? RenderSinglePolygon(i) : RenderPolygonBatch(i);
+            }
+        }
+        else if (rp->PolyData->Translucent)
+        {
+            bool needopaque = ((rp->PolyData->Attr & 0x001F0000) == 0x001F0000);
+
+            u32 polyattr = rp->PolyData->Attr;
+            u32 polyid = (polyattr >> 24) & 0x3F;
+
+            if (polyattr & (1<<14))
+                glDepthFunc(GL_LEQUAL);
+            else
+                glDepthFunc(GL_LESS);
+
+            // GLTransSkip bit 0: pass 2 drew this opaque part, so GL_LESS fails and nothing is written; depth-equal still draws.
+            bool redrawn = needopaque && pass2 && (GLTransSkip & 1) && !(polyattr & (1<<14));
+            if (redrawn)
+                TRANS_SKIPPED(Skip0);
+
+            bool drawopaque, drawtrans;
+            NeedsDraws(i, needopaque, redrawn, drawopaque, drawtrans);
+
+            if (drawopaque)
+            {
+                UseRenderShader(wbuffer, RenderMode_Opaque, false, false, PolyFull(rp));
+
+                glDisable(GL_BLEND);
+                glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                glColorMaski(1, GL_TRUE, GL_TRUE, fogenable, tagmask);
+
+                glStencilFunc(GL_ALWAYS, polyid, 0xFF);
+                glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+                glStencilMask(0xFF);
+
+                glDepthMask(GL_TRUE);
+
+                SetPolygonDepthBias(polyattr);
+                RenderSinglePolygon(i);
+            }
+
+            // only a need-opaque polygon that isn't a shadow, which is drawn on its own
+            if (!drawtrans) { i++; continue; }
+
+            // bit 2: the framebuffer fetch program, for all but shadows
+            bool fetch = FetchClear0 && !rp->PolyData->IsShadow;
+            UseRenderShader(wbuffer, RenderMode_Translucent, fetch, false, PolyFull(rp));
+
+            GLboolean transfog;
+            if (!(polyattr & (1<<15))) transfog = fogenable;
+            else                       transfog = GL_FALSE;
+
+            if (rp->PolyData->IsShadow)
+            {
+                // Depth-equal shadow: test the polygon moved forward by the margin, only with maskdepth.
+                bool depthbias = (polyattr & (1<<14)) &&
+                    (EqualDepthMargin || (ShadowMaskDepthTest && !(polyattr & (1<<11))));
+                float bias = 0.0f;
+                if (depthbias) bias = wbuffer ? -255.0f : -512.0f;
+                SetDepthBias(bias);
+
+                glDisable(GL_BLEND);
+                glColorMaski(0, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                glDepthMask(GL_FALSE);
+                glStencilFunc(GL_EQUAL, polyid, 0x3F);
+                glStencilOp(GL_KEEP, GL_KEEP, GL_ZERO);
+                glStencilMask(0x80);
+
+                RenderSinglePolygon(i);
+
+                glEnable(GL_BLEND);
+                glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
+
+                glStencilFunc(GL_EQUAL, 0xC0|polyid, 0x80);
+                glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+                glStencilMask(0x7F);
+
+                if (polyattr & (1<<11)) glDepthMask(GL_TRUE);
+                else                    glDepthMask(GL_FALSE);
+
+                int query = BeginShadowLogQuery();
+                LogShadowPolygon('S', i, query);
+
+                i += RenderSinglePolygon(i);
+
+                if (query >= 0) glEndQuery(GL_ANY_SAMPLES_PASSED);
+            }
+            else
+            {
+                // the fetch program blends itself
+                if (fetch) glDisable(GL_BLEND);
+                else       glEnable(GL_BLEND);
+                glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
+
+                glStencilFunc(GL_NOTEQUAL, 0x40|polyid, 0x7F);
+                glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+                glStencilMask(0x7F);
+
+                if (polyattr & (1<<11)) glDepthMask(GL_TRUE);
+                else                    glDepthMask(GL_FALSE);
+
+                SetPolygonDepthBias(polyattr);
+                i += needopaque ? RenderSinglePolygon(i) : RenderPolygonBatch(i);
+            }
+        }
+        else
+        {
+            // opaque shadows were drawn in pass 1, without the mask
+            if (rp->PolyData->IsShadow) LogShadowPolygon('O', i, -1);
+            i++;
+        }
+    }
+}
+
 void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 {
     bool wbuffer = gpu3d.RenderPolygonRAM[0]->WBuffer;
@@ -1545,206 +1750,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
         if (pass2)
             RenderClear0Pass(gpu3d, wbuffer, fogenable, tagmask);
 
-        // pass 3: translucent pixels
-
-        GL_TIMER(Trans);
-        FRAG_PASS(Trans);
-
-        // ShadowMaskLineClear: clear shadow bits per line like software, unless the last polygon on the line was a mask.
-        bool lastWasMask[192] {};
-        int nextLinePoly = 0;
-        bool maskCleared = false;
-
-        // with fewer than two masks, the first one's full clear is all there is
-        bool trackLines = false;
-        if (ShadowMaskLineClear)
-        {
-            int nummasks = 0;
-            for (int i = 0; i < NumFinalPolys && nummasks < 2; i++)
-                if (PolygonList[i].PolyData->IsShadowMask) nummasks++;
-            trackLines = (nummasks >= 2);
-        }
-
-        for (int i = 0; i < NumFinalPolys; )
-        {
-            RendererPolygon* rp = &PolygonList[i];
-
-            if (trackLines)
-            {
-                for (; nextLinePoly < i; nextLinePoly++)
-                {
-                    const Polygon* polygon = PolygonList[nextLinePoly].PolyData;
-                    int ytop, ybottom;
-                    GetPolygonLines(polygon, ytop, ybottom);
-                    for (int y = ytop; y < ybottom; y++)
-                        lastWasMask[y] = polygon->IsShadowMask;
-                }
-            }
-
-            if (rp->PolyData->IsShadowMask)
-            {
-                // clear shadow bits in stencil buffer
-                // The first mask clears the whole screen, which also drops the bits left by the clear plane and pass 2.
-
-                glStencilMask(0x80);
-                if (!ShadowMaskLineClear || !maskCleared)
-                {
-                    glClear(GL_STENCIL_BUFFER_BIT);
-                    maskCleared = true;
-                }
-                else
-                    ClearShadowMaskLines(rp->PolyData, lastWasMask);
-
-                // draw actual shadow mask
-
-                UseRenderShader(wbuffer, RenderMode_ShadowMask);
-
-                glDisable(GL_BLEND);
-                glColorMaski(0, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-                glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-                glDepthMask(GL_FALSE);
-
-                glStencilFunc(GL_ALWAYS, 0x80, 0x80);
-                LogShadowPolygon('M', i, -1);
-
-                // one at a time, so each mask's clear comes right before it
-                if (ShadowMaskDepthTest && (rp->PolyData->Attr & (1<<14)))
-                {
-                    // Depth-equal mask: the DS test passes within a margin, so mark more than that in front, then more than that behind.
-                    float margin = wbuffer ? 255.0f : 512.0f;
-
-                    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-
-                    glDepthFunc(GL_LESS);
-                    SetDepthBias(margin);
-                    if (ShadowMaskLineClear) RenderSinglePolygon(i);
-                    else                     RenderPolygonBatch(i);
-
-                    glDepthFunc(GL_GREATER);
-                    SetDepthBias(-margin);
-                    i += ShadowMaskLineClear ? RenderSinglePolygon(i) : RenderPolygonBatch(i);
-                }
-                else
-                {
-                    glDepthFunc(GL_LESS);
-                    glStencilOp(GL_KEEP, GL_REPLACE, GL_KEEP);
-
-                    SetDepthBias(0.0f);
-                    i += ShadowMaskLineClear ? RenderSinglePolygon(i) : RenderPolygonBatch(i);
-                }
-            }
-            else if (rp->PolyData->Translucent)
-            {
-                bool needopaque = ((rp->PolyData->Attr & 0x001F0000) == 0x001F0000);
-
-                u32 polyattr = rp->PolyData->Attr;
-                u32 polyid = (polyattr >> 24) & 0x3F;
-
-                if (polyattr & (1<<14))
-                    glDepthFunc(GL_LEQUAL);
-                else
-                    glDepthFunc(GL_LESS);
-
-                // GLTransSkip bit 0: pass 2 drew this opaque part, so GL_LESS fails and nothing is written; depth-equal still draws.
-                bool redrawn = needopaque && pass2 && (GLTransSkip & 1) && !(polyattr & (1<<14));
-                if (redrawn)
-                    TRANS_SKIPPED(Skip0);
-
-                bool drawopaque, drawtrans;
-                NeedsDraws(i, needopaque, redrawn, drawopaque, drawtrans);
-
-                if (drawopaque)
-                {
-                    UseRenderShader(wbuffer, RenderMode_Opaque, false, false, PolyFull(rp));
-
-                    glDisable(GL_BLEND);
-                    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                    glColorMaski(1, GL_TRUE, GL_TRUE, fogenable, tagmask);
-
-                    glStencilFunc(GL_ALWAYS, polyid, 0xFF);
-                    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-                    glStencilMask(0xFF);
-
-                    glDepthMask(GL_TRUE);
-
-                    SetPolygonDepthBias(polyattr);
-                    RenderSinglePolygon(i);
-                }
-
-                // only a need-opaque polygon that isn't a shadow, which is drawn on its own
-                if (!drawtrans) { i++; continue; }
-
-                // bit 2: the framebuffer fetch program, for all but shadows
-                bool fetch = FetchClear0 && !rp->PolyData->IsShadow;
-                UseRenderShader(wbuffer, RenderMode_Translucent, fetch, false, PolyFull(rp));
-
-                GLboolean transfog;
-                if (!(polyattr & (1<<15))) transfog = fogenable;
-                else                       transfog = GL_FALSE;
-
-                if (rp->PolyData->IsShadow)
-                {
-                    // Depth-equal shadow: test the polygon moved forward by the margin, only with maskdepth.
-                    bool depthbias = (polyattr & (1<<14)) &&
-                        (EqualDepthMargin || (ShadowMaskDepthTest && !(polyattr & (1<<11))));
-                    float bias = 0.0f;
-                    if (depthbias) bias = wbuffer ? -255.0f : -512.0f;
-                    SetDepthBias(bias);
-
-                    glDisable(GL_BLEND);
-                    glColorMaski(0, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-                    glColorMaski(1, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-                    glDepthMask(GL_FALSE);
-                    glStencilFunc(GL_EQUAL, polyid, 0x3F);
-                    glStencilOp(GL_KEEP, GL_KEEP, GL_ZERO);
-                    glStencilMask(0x80);
-
-                    RenderSinglePolygon(i);
-
-                    glEnable(GL_BLEND);
-                    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                    glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
-
-                    glStencilFunc(GL_EQUAL, 0xC0|polyid, 0x80);
-                    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-                    glStencilMask(0x7F);
-
-                    if (polyattr & (1<<11)) glDepthMask(GL_TRUE);
-                    else                    glDepthMask(GL_FALSE);
-
-                    int query = BeginShadowLogQuery();
-                    LogShadowPolygon('S', i, query);
-
-                    i += RenderSinglePolygon(i);
-
-                    if (query >= 0) glEndQuery(GL_ANY_SAMPLES_PASSED);
-                }
-                else
-                {
-                    // the fetch program blends itself
-                    if (fetch) glDisable(GL_BLEND);
-                    else       glEnable(GL_BLEND);
-                    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                    glColorMaski(1, GL_FALSE, GL_FALSE, transfog, TransTagMask(tagmask, polyattr));
-
-                    glStencilFunc(GL_NOTEQUAL, 0x40|polyid, 0x7F);
-                    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-                    glStencilMask(0x7F);
-
-                    if (polyattr & (1<<11)) glDepthMask(GL_TRUE);
-                    else                    glDepthMask(GL_FALSE);
-
-                    SetPolygonDepthBias(polyattr);
-                    i += needopaque ? RenderSinglePolygon(i) : RenderPolygonBatch(i);
-                }
-            }
-            else
-            {
-                // opaque shadows were drawn in pass 1, without the mask
-                if (rp->PolyData->IsShadow) LogShadowPolygon('O', i, -1);
-                i++;
-            }
-        }
+        RenderTranslucentPass(wbuffer, fogenable, tagmask, pass2);
     }
 
 #ifdef MELONADE_DEBUG_TOOLS
