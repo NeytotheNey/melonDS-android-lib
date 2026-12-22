@@ -1740,6 +1740,54 @@ void ComputeRenderer::SetupPolygons(GPU& gpu, PolygonSetup& setup)
     }
 }
 
+// Storage and room in Compute's work buffers for this render; false when they are missing or too small, and it is not drawn.
+bool ComputeRenderer::EnsureWorkBuffers(const GPU& gpu, const PolygonSetup& setup, bool computePasses, bool fused)
+{
+    const int numYSpans = setup.NumYSpans;
+    const int numSetupIndices = setup.NumSetupIndices;
+    const int maxSetupIndices = (int)YSpanIndices.size();
+    const u32 totalTileBound = setup.TotalTileBound;
+    // Fused renders use Compute's work buffers too (final tile memory, bins), so SporkGL's empty ones are allocated for them.
+    const bool needsWork = computePasses || fused;
+    // Give Compute's work buffers storage if SporkGL left them empty, unless retries are paused (AllocRetryIn).
+    if (needsWork && !ComputeWorkAlloc)
+    {
+        if (AllocRetryIn > 0)
+            AllocRetryIn--;
+        else
+        {
+            s64 start = SteadyNowNs();
+            AllocComputeWork();
+            double allocMs = (SteadyNowNs() - start) / 1e6;
+            if (SporkWanted != 0)
+            {
+                SporkLog.Allocs++;
+                SporkLog.AllocMs += allocMs;
+            }
+#ifdef MELONADE_DEBUG_TOOLS
+            LogSporkMemory("alloc", allocMs);
+#endif
+            SLOW_LAP(Grow);
+        }
+    }
+    // the frame isn't drawn then (below), so nothing grows for it
+    const bool workMissing = needsWork && !ComputeWorkAlloc;
+    // SporkGL's draws only use the X spans of what grows
+    const u32 tileBound = computePasses ? totalTileBound : 0;
+    if (numYSpans > 0 && !workMissing)
+    {
+        // Make room in the tile memory and X spans for this frame; with ComputeGrow off take the most at first use.
+        if (gpu.ComputeGrow)
+            GrowWorkBuffers(tileBound, (u32)numSetupIndices);
+        else
+            GrowWorkBuffers(computePasses ? (u32)MaxWorkTiles : 0, (u32)maxSetupIndices);
+        SLOW_LAP(Grow);
+    }
+
+    return !(workMissing
+        || (numYSpans > 0 && (std::min(tileBound, (u32)MaxWorkTiles) > (u32)WorkTileRoom || numSetupIndices > XSpanRoom)));
+}
+
 void ComputeRenderer::RenderFrame(GPU& gpu)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -1834,7 +1882,6 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     const int numPolygons = setup.NumPolygons;
     const int numYSpans = setup.NumYSpans;
     const int numSetupIndices = setup.NumSetupIndices;
-    const int maxSetupIndices = (int)YSpanIndices.size();
     const u32 numVariants = setup.NumVariants;
     const Variant* variants = setup.Variants;
     const u32* variantTileBound = setup.VariantTileBound;
@@ -1885,46 +1932,8 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     SLOW_LAP(Setup);
     // Compute's passes draw this render: all in Compute mode, as a fallback in SporkGL, or both in check mode.
     const bool computePasses = (!spork || SporkWanted == 2) && !fused;
-    // Fused renders use Compute's work buffers too (final tile memory, bins), so SporkGL's empty ones are allocated for them.
-    const bool needsWork = computePasses || fused;
-    // Give Compute's work buffers storage if SporkGL left them empty, unless retries are paused (AllocRetryIn).
-    if (needsWork && !ComputeWorkAlloc)
-    {
-        if (AllocRetryIn > 0)
-            AllocRetryIn--;
-        else
-        {
-            s64 start = SteadyNowNs();
-            AllocComputeWork();
-            double allocMs = (SteadyNowNs() - start) / 1e6;
-            if (SporkWanted != 0)
-            {
-                SporkLog.Allocs++;
-                SporkLog.AllocMs += allocMs;
-            }
-#ifdef MELONADE_DEBUG_TOOLS
-            LogSporkMemory("alloc", allocMs);
-#endif
-            SLOW_LAP(Grow);
-        }
-    }
-    // the frame isn't drawn then (below), so nothing grows for it
-    const bool workMissing = needsWork && !ComputeWorkAlloc;
-    // SporkGL's draws only use the X spans of what grows
-    const u32 tileBound = computePasses ? totalTileBound : 0;
-    if (numYSpans > 0 && !workMissing)
-    {
-        // Make room in the tile memory and X spans for this frame; with ComputeGrow off take the most at first use.
-        if (gpu.ComputeGrow)
-            GrowWorkBuffers(tileBound, (u32)numSetupIndices);
-        else
-            GrowWorkBuffers(computePasses ? (u32)MaxWorkTiles : 0, (u32)maxSetupIndices);
-        SLOW_LAP(Grow);
-    }
-
     // After a failed grow the frame is not drawn and the image stays as the last render left it.
-    if (workMissing
-        || (numYSpans > 0 && (std::min(tileBound, (u32)MaxWorkTiles) > (u32)WorkTileRoom || numSetupIndices > XSpanRoom)))
+    if (!EnsureWorkBuffers(gpu, setup, computePasses, fused))
     {
         if (keep)
         {
