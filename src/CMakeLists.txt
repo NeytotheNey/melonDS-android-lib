@@ -101,6 +101,7 @@ if (ENABLE_OGLRENDERER)
     target_sources(core PRIVATE
         GPU_OpenGL.cpp
         GPU_OpenGL_shaders.h
+        GPU_OpenGL_DepthShaders.h
         GPU3D_OpenGL.cpp
         GPU3D_OpenGLTexHeap.cpp
         GPU3D_OpenGLTexHeap.h
