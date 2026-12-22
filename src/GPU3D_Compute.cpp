@@ -1218,6 +1218,68 @@ void ComputeRenderer::RunFinalPass(const GPU& gpu, bool spork)
     SLOW_LAP(Final);
 }
 
+// The switches the targets and programs are built for; a change resizes the targets, which drops the kept frame, and compiles.
+void ComputeRenderer::ReadSwitchesAndResize(GPU& gpu, bool& keep)
+{
+    // Targets match the polygons drawn here; shaders for a new width compile right here.
+    ForcedTileSize = ForcedTileSizeOf(gpu);
+    // ComputeOpt bits are shader defines, so a change recompiles like a new target; bit 8 needs bit 7.
+    int optMask = gpu.ComputeOpt & ComputeOpt_All;
+    if (!(optMask & ComputeOpt_PackAttr))
+        optMask &= ~ComputeOpt_OneTileBuffer;
+    bool optChanged = ((optMask ^ OptMask) & ComputeOpt_Shaders) != 0 || TileLayersFor(optMask) != TileLayers;
+    OptMask = optMask;
+    // ComputeBin, ComputeSSBO, ComputeCalc and ComputeFlat are shader defines and recompile the same way.
+    int binMode = std::clamp(gpu.ComputeBin, 0, 3);
+    int calcMode = std::clamp(gpu.ComputeCalc, 0, 1);
+    int flatMode = std::clamp(gpu.ComputeFlat, 0, 1);
+    if (binMode != BinMode || gpu.ComputeSSBO != SetupSSBO || calcMode != CalcMode || flatMode != FlatMode)
+    {
+        BinMode = binMode;
+        SetupSSBO = gpu.ComputeSSBO;
+        CalcMode = calcMode;
+        FlatMode = flatMode;
+        optChanged = true;
+    }
+    // PreciseDepth is read here, not from the polygons, so a loaded state does not compile twice.
+    PreciseZWanted = gpu.PreciseDepth;
+    if (PreciseZWanted != PreciseZ)
+        optChanged = true;
+    // ComputeOpt_SwapSkip: GPU3D compares each swap's scene with the last one from the next VBlank on.
+    gpu.GPU3D.SceneRepeatCheck = (OptMask & ComputeOpt_SwapSkip) != 0;
+    // Polygon list size goes by the target and the latched scene's wide list, not WidePolys, which reaches a scene at its swap.
+    WideList = gpu.GPU3D.RenderWideList;
+    // Read GPU::SporkGL first: the resize and the batch's first step go by it.
+    UpdateSporkMode(gpu);
+    UpdateFuseMode(gpu);
+    // SporkGL on: drop Compute's work buffers before SporkGL's targets exist so both are not held at once.
+    if (ComputeWorkFreeAsked)
+    {
+        ComputeWorkFreeAsked = false;
+        if (DefersComputeWork() && ComputeWorkAlloc)
+            FreeComputeWork();
+    }
+    int targetWidth = FrameTargetWidth(gpu);
+    int targetMargin = FrameTargetMargin(gpu, targetWidth);
+    if (targetWidth != TargetWidth || targetMargin != TargetMargin
+        || TileSizeFor(targetWidth, targetMargin, ScaleFactor, ForcedTileSize) != TileSize || optChanged
+        || MaxPolygonsFor(targetWidth, WideList) != MaxPolygons)
+    {
+        keep = false;
+        ResizeTargets(ScaleFactor, HiresCoordinates, targetWidth, targetMargin);
+        int current, count;
+        while (NeedsShaderCompile())
+            ShaderCompileStep(current, count);
+    }
+    if (NeedsShaderCompile())
+    {
+        int current, count;
+        while (NeedsShaderCompile())
+            ShaderCompileStep(current, count);
+    }
+    SLOW_LAP(Resize);
+}
+
 void ComputeRenderer::RenderFrame(GPU& gpu)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -1254,65 +1316,9 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     // an earlier readback is of the frame this replaces (a skipped one too, to keep it simple)
     DropEarlyCapture();
 
-    // Targets match the polygons drawn here; shaders for a new width compile right here.
-    ForcedTileSize = ForcedTileSizeOf(gpu);
-    // ComputeOpt bits are shader defines, so a change recompiles like a new target; bit 8 needs bit 7.
-    int optMask = gpu.ComputeOpt & ComputeOpt_All;
-    if (!(optMask & ComputeOpt_PackAttr))
-        optMask &= ~ComputeOpt_OneTileBuffer;
-    bool optChanged = ((optMask ^ OptMask) & ComputeOpt_Shaders) != 0 || TileLayersFor(optMask) != TileLayers;
-    OptMask = optMask;
-    // ComputeBin, ComputeSSBO, ComputeCalc and ComputeFlat are shader defines and recompile the same way.
-    int binMode = std::clamp(gpu.ComputeBin, 0, 3);
-    int calcMode = std::clamp(gpu.ComputeCalc, 0, 1);
-    int flatMode = std::clamp(gpu.ComputeFlat, 0, 1);
-    if (binMode != BinMode || gpu.ComputeSSBO != SetupSSBO || calcMode != CalcMode || flatMode != FlatMode)
-    {
-        BinMode = binMode;
-        SetupSSBO = gpu.ComputeSSBO;
-        CalcMode = calcMode;
-        FlatMode = flatMode;
-        optChanged = true;
-    }
-    // PreciseDepth is read here, not from the polygons, so a loaded state does not compile twice.
-    PreciseZWanted = gpu.PreciseDepth;
-    if (PreciseZWanted != PreciseZ)
-        optChanged = true;
-    // ComputeOpt_SwapSkip: GPU3D compares each swap's scene with the last one from the next VBlank on.
-    gpu.GPU3D.SceneRepeatCheck = (OptMask & ComputeOpt_SwapSkip) != 0;
+    ReadSwitchesAndResize(gpu, keep);
     bool identical = gpu.GPU3D.RenderFrameIdentical
         || ((OptMask & ComputeOpt_SwapSkip) && gpu.GPU3D.RenderSceneRepeated);
-    // Polygon list size goes by the target and the latched scene's wide list, not WidePolys, which reaches a scene at its swap.
-    WideList = gpu.GPU3D.RenderWideList;
-    // Read GPU::SporkGL first: the resize and the batch's first step go by it.
-    UpdateSporkMode(gpu);
-    UpdateFuseMode(gpu);
-    // SporkGL on: drop Compute's work buffers before SporkGL's targets exist so both are not held at once.
-    if (ComputeWorkFreeAsked)
-    {
-        ComputeWorkFreeAsked = false;
-        if (DefersComputeWork() && ComputeWorkAlloc)
-            FreeComputeWork();
-    }
-    int targetWidth = FrameTargetWidth(gpu);
-    int targetMargin = FrameTargetMargin(gpu, targetWidth);
-    if (targetWidth != TargetWidth || targetMargin != TargetMargin
-        || TileSizeFor(targetWidth, targetMargin, ScaleFactor, ForcedTileSize) != TileSize || optChanged
-        || MaxPolygonsFor(targetWidth, WideList) != MaxPolygons)
-    {
-        keep = false;
-        ResizeTargets(ScaleFactor, HiresCoordinates, targetWidth, targetMargin);
-        int current, count;
-        while (NeedsShaderCompile())
-            ShaderCompileStep(current, count);
-    }
-    if (NeedsShaderCompile())
-    {
-        int current, count;
-        while (NeedsShaderCompile())
-            ShaderCompileStep(current, count);
-    }
-    SLOW_LAP(Resize);
 #ifdef MELONADE_DEBUG_TOOLS
     // after the compile above, which builds DepthBlend with the counters too while they're on
     if (gpu.ComputeDepthStats || DepthStatsOn || DepthCounter)
