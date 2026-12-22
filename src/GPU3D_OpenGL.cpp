@@ -1301,20 +1301,9 @@ void GLRenderer::NeedsDraws(int i, bool needopaque, bool redrawn, bool& drawopaq
     }
 }
 
-void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
+// Pass 1 of RenderSceneChunk, then the GLSeams skirts; it leaves depth writes on and VertexArrayID bound.
+void GLRenderer::RenderOpaquePass(bool wbuffer, GLboolean fogenable, GLboolean tagmask)
 {
-    bool wbuffer = gpu3d.RenderPolygonRAM[0]->WBuffer;
-
-    if (h != 192) glScissor(0, y*ScaleFactor, ScreenW, h*ScaleFactor);
-
-    GLboolean fogenable = (gpu3d.RenderDispCnt & (1<<7)) ? GL_TRUE : GL_FALSE;
-    // Attr A, the other-camera tag, is written by every depth-writing draw while the frontend wants depth.
-    const GLboolean tagmask = DepthWanted ? GL_TRUE : GL_FALSE;
-
-    // TODO: proper 'equal' depth test!
-    // (has margin of +-0x200 in Z-buffer mode, +-0xFF in W-buffer mode)
-    // for now we're using GL_LEQUAL to make it work to some extent
-
     // pass 1: opaque pixels
 
     GL_TIMER(Opaque);
@@ -1383,6 +1372,23 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
             i += RenderSkirtBatch(i);
         }
     }
+}
+
+void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
+{
+    bool wbuffer = gpu3d.RenderPolygonRAM[0]->WBuffer;
+
+    if (h != 192) glScissor(0, y*ScaleFactor, ScreenW, h*ScaleFactor);
+
+    GLboolean fogenable = (gpu3d.RenderDispCnt & (1<<7)) ? GL_TRUE : GL_FALSE;
+    // Attr A, the other-camera tag, is written by every depth-writing draw while the frontend wants depth.
+    const GLboolean tagmask = DepthWanted ? GL_TRUE : GL_FALSE;
+
+    // TODO: proper 'equal' depth test!
+    // (has margin of +-0x200 in Z-buffer mode, +-0xFF in W-buffer mode)
+    // for now we're using GL_LEQUAL to make it work to some extent
+
+    RenderOpaquePass(wbuffer, fogenable, tagmask);
 
     // GLEdgeMark 1: opaque draws set attr G; translucent ones mask it off, keeping the opaque pixel's flag and ID like software.
 
