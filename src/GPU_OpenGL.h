@@ -583,6 +583,9 @@ private:
     // the main draw's program (capped, filtered, middle only or wide) with its uniforms; returns its weather switch or -1
     GLint BindMainProgram(const GPU& gpu, bool capped, int filterPasses, bool hiresDisplay,
                           const Down3DProgram& capProgram, const Filter2DProgram& filterComp) noexcept;
+    // the main draw's texture units and the frame's planes and control words; leaves unit 0 active with the input bound
+    void UploadFrameInputs(const GPU& gpu, int backbuf, bool hasFramebuffers, bool hiresDisplay, bool ctrlCopied,
+                           int filterPasses, int shadowLines, int drawHalves, GLint weatherLoc) noexcept;
 };
 
 }

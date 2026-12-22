@@ -413,7 +413,7 @@ void GLCompositor::PrepareOutput(int buf) noexcept
     if (OutputExternal[buf] || (OutputTexW[buf] == ScreenW && OutputTexH[buf] == ScreenH))
         return;
 
-    // unit 0 is bound again before anything is drawn (RenderFrame)
+    // unit 0 is bound again before anything is drawn (UploadFrameInputs)
     glActiveTexture(GL_TEXTURE0);
     if (!CompScreenOutputTex[buf])
     {
@@ -660,6 +660,80 @@ GLint GLCompositor::BindMainProgram(const GPU& gpu, bool capped, int filterPasse
     return weatherLoc;
 }
 
+void GLCompositor::UploadFrameInputs(const GPU& gpu, int backbuf, bool hasFramebuffers, bool hiresDisplay,
+                                     bool ctrlCopied, int filterPasses, int shadowLines, int drawHalves,
+                                     GLint weatherLoc) noexcept
+{
+    // the frame's wing planes, screen planes and control words
+    int uploadHalves = (filterPasses > 0 || shadowLines > 0)
+        ? 3
+        : (drawHalves | (DepthOut.Tex[backbuf] != 0 ? 1 : 0));
+
+    if (hasFramebuffers)
+        BeginGPUTimer(ComputePass::CompUpload);
+
+    if (ViewWidth != 256)
+    {
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, HeldWingsTex);
+
+        // the frame's wing planes, which come after each screen's lines in its buffer
+        glActiveTexture(GL_TEXTURE0 + WingPlanesUnit);
+        glBindTexture(GL_TEXTURE_2D, WingPlanesTex);
+        if (hasFramebuffers)
+        {
+            for (int half = 0; half < 2; half++)
+            {
+                if (uploadHalves & (1 << half))
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, half * 192, GPU2D::WingPlanesWords, 192, GL_RGBA_INTEGER,
+                                    GL_UNSIGNED_BYTE, &gpu.Framebuffer[backbuf][half][GPU2D::AccelWingPlanesStart]);
+            }
+        }
+    }
+    // and the weather layer, in frames that have it
+    WideWeatherShown = ViewWidth != 256 && hasFramebuffers && PrepareWideWeather(gpu, backbuf);
+    glUniform1i(weatherLoc, WideWeatherShown);
+
+    if (hiresDisplay && HiresCap.ShowBank >= 0)
+    {
+        glActiveTexture(GL_TEXTURE0 + HiresBankUnit);
+        glBindTexture(GL_TEXTURE_2D, HiresCap.BankTex[HiresCap.ShowBank]);
+    }
+    if (hiresDisplay && HiresCap.StreamSource >= 0)
+    {
+        glActiveTexture(GL_TEXTURE0 + HiresStreamUnit);
+        glBindTexture(GL_TEXTURE_2D, HiresCap.StreamSource == HiresStreamScratch
+                                     ? HiresCap.ScratchTex : HiresCap.BankTex[HiresCap.StreamSource]);
+    }
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, CompScreenInputTex);
+
+    // The control words again, with held lines flagged and the hi-res capture flag only on lines that show an image.
+    if (hasFramebuffers)
+    {
+        if (uploadHalves & 1)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256*3 + 1, 192, GL_RGBA_INTEGER,
+                            GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][0].get());
+        if (uploadHalves & 2)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 192, 256*3 + 1, 192, GL_RGBA_INTEGER,
+                            GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][1].get());
+
+        if (ctrlCopied)
+        {
+            if (uploadHalves == 3)
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 0, 1, 384, GL_RGBA_INTEGER,
+                                GL_UNSIGNED_BYTE, CtrlWords.data());
+            else if (uploadHalves == 1)
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 0, 1, 192, GL_RGBA_INTEGER,
+                                GL_UNSIGNED_BYTE, CtrlWords.data());
+            else if (uploadHalves == 2)
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 192, 1, 192, GL_RGBA_INTEGER,
+                                GL_UNSIGNED_BYTE, CtrlWords.data() + 192);
+        }
+    }
+}
+
 void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 {
     int backbuf = gpu.FrontBuffer ^ 1;
@@ -739,74 +813,8 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
 
     GLint weatherLoc = BindMainProgram(gpu, capped, filterPasses, hiresDisplay, capProgram, filterComp);
 
-    // the frame's wing planes, screen planes and control words
-    int uploadHalves = (filterPasses > 0 || shadowLines > 0)
-        ? 3
-        : (drawHalves | (DepthOut.Tex[backbuf] != 0 ? 1 : 0));
-
-    if (hasFramebuffers)
-        BeginGPUTimer(ComputePass::CompUpload);
-
-    if (ViewWidth != 256)
-    {
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, HeldWingsTex);
-
-        // the frame's wing planes, which come after each screen's lines in its buffer
-        glActiveTexture(GL_TEXTURE0 + WingPlanesUnit);
-        glBindTexture(GL_TEXTURE_2D, WingPlanesTex);
-        if (hasFramebuffers)
-        {
-            for (int half = 0; half < 2; half++)
-            {
-                if (uploadHalves & (1 << half))
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, half * 192, GPU2D::WingPlanesWords, 192, GL_RGBA_INTEGER,
-                                    GL_UNSIGNED_BYTE, &gpu.Framebuffer[backbuf][half][GPU2D::AccelWingPlanesStart]);
-            }
-        }
-    }
-    // and the weather layer, in frames that have it
-    WideWeatherShown = ViewWidth != 256 && hasFramebuffers && PrepareWideWeather(gpu, backbuf);
-    glUniform1i(weatherLoc, WideWeatherShown);
-
-    if (hiresDisplay && HiresCap.ShowBank >= 0)
-    {
-        glActiveTexture(GL_TEXTURE0 + HiresBankUnit);
-        glBindTexture(GL_TEXTURE_2D, HiresCap.BankTex[HiresCap.ShowBank]);
-    }
-    if (hiresDisplay && HiresCap.StreamSource >= 0)
-    {
-        glActiveTexture(GL_TEXTURE0 + HiresStreamUnit);
-        glBindTexture(GL_TEXTURE_2D, HiresCap.StreamSource == HiresStreamScratch
-                                     ? HiresCap.ScratchTex : HiresCap.BankTex[HiresCap.StreamSource]);
-    }
-
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, CompScreenInputTex);
-
-    // The control words again, with held lines flagged and the hi-res capture flag only on lines that show an image.
-    if (hasFramebuffers)
-    {
-        if (uploadHalves & 1)
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256*3 + 1, 192, GL_RGBA_INTEGER,
-                            GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][0].get());
-        if (uploadHalves & 2)
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 192, 256*3 + 1, 192, GL_RGBA_INTEGER,
-                            GL_UNSIGNED_BYTE, gpu.Framebuffer[backbuf][1].get());
-
-        if (ctrlCopied)
-        {
-            if (uploadHalves == 3)
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 0, 1, 384, GL_RGBA_INTEGER,
-                                GL_UNSIGNED_BYTE, CtrlWords.data());
-            else if (uploadHalves == 1)
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 0, 1, 192, GL_RGBA_INTEGER,
-                                GL_UNSIGNED_BYTE, CtrlWords.data());
-            else if (uploadHalves == 2)
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 256*3, 192, 1, 192, GL_RGBA_INTEGER,
-                                GL_UNSIGNED_BYTE, CtrlWords.data() + 192);
-        }
-    }
+    UploadFrameInputs(gpu, backbuf, hasFramebuffers, hiresDisplay, ctrlCopied, filterPasses, shadowLines, drawHalves,
+                      weatherLoc);
 
     // after the upload: the pre-pass reads the frame's planes and the final control words
     if (filterPasses > 0)
