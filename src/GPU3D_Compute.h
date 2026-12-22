@@ -44,7 +44,7 @@
 namespace melonDS
 {
 
-// computefuse's programs while a worker thread builds them (GPU3D_Compute.cpp)
+// computefuse's programs while a worker thread builds them (GPU3D_Compute_Fuse.cpp)
 struct FuseBuildJob;
 
 class ComputeRenderer : public Renderer3D
