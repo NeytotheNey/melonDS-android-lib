@@ -590,6 +590,7 @@ private:
     // RenderFrame's steps, in its order
     void ReadSwitchesAndResize(GPU& gpu, bool& keep);
     [[nodiscard]] bool DecideRender(GPU& gpu, bool keep, bool captured, u8& clrBitmapDirty);
+    void UploadClearBitmap(GPU& gpu, u8 clrBitmapDirty);
     // The passes from the clears to DepthBlend plus the final pass; DrawCompute returns whether W-buffered.
     bool DrawCompute(GPU& gpu, int numPolygons, u32 numVariants, int numSetupIndices, int numYSpans,
         const Variant* variants, const u32* variantTileBound, u32 totalTileBound);

@@ -1406,6 +1406,52 @@ bool ComputeRenderer::DecideRender(GPU& gpu, bool keep, bool captured, u8& clrBi
     return true;
 }
 
+// The clear bitmap's color and depth textures, from VRAM slots 2 and 3, for the slots written since their last upload.
+void ComputeRenderer::UploadClearBitmap(GPU& gpu, u8 clrBitmapDirty)
+{
+    // if we're using a clear bitmap, set that up
+    ClearBitmapDirty |= clrBitmapDirty;
+    if (gpu.GPU3D.RenderDispCnt & (1<<14))
+    {
+        if (ClearBitmapDirty & (1<<0))
+        {
+            u16* vram = (u16*)&gpu.VRAMFlat_Texture[0x40000];
+            for (int i = 0; i < 256*256; i++)
+            {
+                u16 color = vram[i];
+                u32 r = (color << 1) & 0x3E; if (r) r++;
+                u32 g = (color >> 4) & 0x3E; if (g) g++;
+                u32 b = (color >> 9) & 0x3E; if (b) b++;
+                u32 a = (color & 0x8000) ? 31 : 0;
+
+                ClearBitmap[0][i] = r | (g << 8) | (b << 16) | (a << 24);
+            }
+
+            glBindTexture(GL_TEXTURE_2D, ClearBitmapTex[0]);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 256, GL_RED_INTEGER, GL_UNSIGNED_INT, ClearBitmap[0]);
+        }
+
+        if (ClearBitmapDirty & (1<<1))
+        {
+            u16* vram = (u16*)&gpu.VRAMFlat_Texture[0x60000];
+            for (int i = 0; i < 256*256; i++)
+            {
+                u16 val = vram[i];
+                u32 depth = ((val & 0x7FFF) * 0x200) + 0x1FF;
+                u32 fog = (val & 0x8000) << 9;
+
+                ClearBitmap[1][i] = depth | fog;
+            }
+
+            glBindTexture(GL_TEXTURE_2D, ClearBitmapTex[1]);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 256, GL_RED_INTEGER, GL_UNSIGNED_INT, ClearBitmap[1]);
+        }
+
+        ClearBitmapDirty = 0;
+    }
+    SLOW_LAP(ClearBitmap);
+}
+
 void ComputeRenderer::RenderFrame(GPU& gpu)
 {
 #ifdef MELONADE_DEBUG_TOOLS
@@ -1493,47 +1539,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     if (keep)
         KeepFramebuffer();
 
-    // if we're using a clear bitmap, set that up
-    ClearBitmapDirty |= clrBitmapDirty;
-    if (gpu.GPU3D.RenderDispCnt & (1<<14))
-    {
-        if (ClearBitmapDirty & (1<<0))
-        {
-            u16* vram = (u16*)&gpu.VRAMFlat_Texture[0x40000];
-            for (int i = 0; i < 256*256; i++)
-            {
-                u16 color = vram[i];
-                u32 r = (color << 1) & 0x3E; if (r) r++;
-                u32 g = (color >> 4) & 0x3E; if (g) g++;
-                u32 b = (color >> 9) & 0x3E; if (b) b++;
-                u32 a = (color & 0x8000) ? 31 : 0;
-
-                ClearBitmap[0][i] = r | (g << 8) | (b << 16) | (a << 24);
-            }
-
-            glBindTexture(GL_TEXTURE_2D, ClearBitmapTex[0]);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 256, GL_RED_INTEGER, GL_UNSIGNED_INT, ClearBitmap[0]);
-        }
-
-        if (ClearBitmapDirty & (1<<1))
-        {
-            u16* vram = (u16*)&gpu.VRAMFlat_Texture[0x60000];
-            for (int i = 0; i < 256*256; i++)
-            {
-                u16 val = vram[i];
-                u32 depth = ((val & 0x7FFF) * 0x200) + 0x1FF;
-                u32 fog = (val & 0x8000) << 9;
-
-                ClearBitmap[1][i] = depth | fog;
-            }
-
-            glBindTexture(GL_TEXTURE_2D, ClearBitmapTex[1]);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 256, GL_RED_INTEGER, GL_UNSIGNED_INT, ClearBitmap[1]);
-        }
-
-        ClearBitmapDirty = 0;
-    }
-    SLOW_LAP(ClearBitmap);
+    UploadClearBitmap(gpu, clrBitmapDirty);
 
     int numYSpans = 0;
     int numSetupIndices = 0;
