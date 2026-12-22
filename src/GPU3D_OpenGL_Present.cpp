@@ -121,26 +121,13 @@ void GLRenderer::WaitForPace() noexcept
     PaceLog.MaxWaitNs = std::max(PaceLog.MaxWaitNs, waited);
 }
 
-// Returns each failing guard as an AdaptiveWhy_* bit, 0 when the render can be left out; mirrors ComputeRenderer::CanSkipForPace.
+// Returns each failing guard as an AdaptiveWhy_* bit, 0 when the render can be left out: the shared guards, depth and drawWhy.
 u32 GLRenderer::AdaptiveSkipGuards(const GPU& gpu, bool keep, bool captured, u32 drawWhy) const noexcept
 {
-    u32 captureCnt = gpu.GPU2D_A.CaptureCnt;
-    bool captureArmed = (captureCnt & (1u << 31)) && ((captureCnt >> 29) & 0x3) != 1;
-    u32 why = drawWhy;
-    if (gpu.VCount != 215 || AdaptiveRedraw)
-        why |= 1u << AdaptiveWhy_Line;
+    u32 why = drawWhy | AdaptiveSharedWhy(gpu.VCount, AdaptiveRedraw, keep, captured, gpu.GPU2D_A.CaptureCnt,
+        gpu.GPU3D.CanHalfCameraSkipRender(), PaceNowNs() - AdaptiveRenderNs);
     if (DepthWanted)
         why |= 1u << AdaptiveWhy_DepthWanted;
-    if (keep)
-        why |= 1u << AdaptiveWhy_Keep;
-    if (captured)
-        why |= 1u << AdaptiveWhy_Captured;
-    if (captureArmed)
-        why |= 1u << AdaptiveWhy_CaptureArmed;
-    if (!gpu.GPU3D.CanHalfCameraSkipRender())
-        why |= 1u << AdaptiveWhy_HalfCam;
-    if (PaceNowNs() - AdaptiveRenderNs >= 500000000)
-        why |= 1u << AdaptiveWhy_Old;
     return why;
 }
 

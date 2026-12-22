@@ -990,36 +990,18 @@ void ComputeRenderer::WaitForPace() noexcept
 // A render cannot be left out if a capture may read it, targets or settings changed, HalfCamera needs it, or it is 0.5 s old.
 bool ComputeRenderer::CanSkipForPace(const GPU& gpu, bool keep, bool captured) const noexcept
 {
-    u32 captureCnt = gpu.GPU2D_A.CaptureCnt;
-    bool captureArmed = (captureCnt & (1u << 31)) && ((captureCnt >> 29) & 0x3) != 1;
-    bool halfCamIdle = gpu.GPU3D.GetHalfCamera() == 0
-        || ((OptMask & ComputeOpt_HalfCamPace) && gpu.GPU3D.CanHalfCameraSkipRender());
-    return gpu.VCount == 215 && !PaceRedraw && !ForceRender && !keep && !captured && !captureArmed
-        && halfCamIdle && SteadyNowNs() - PaceRenderNs < 500000000;
+    return AdaptiveSkipWhy(gpu, keep, captured) == 0;
 }
 
-// Adaptive3DCount guard bits; this mirrors CanSkipForPace term for term and must stay in step.
+// The failing guards of CanSkipForPace as AdaptiveWhy_* bits: the shared guards and ForceRender.
 u32 ComputeRenderer::AdaptiveSkipWhy(const GPU& gpu, bool keep, bool captured) const noexcept
 {
-    u32 captureCnt = gpu.GPU2D_A.CaptureCnt;
-    bool captureArmed = (captureCnt & (1u << 31)) && ((captureCnt >> 29) & 0x3) != 1;
     bool halfCamIdle = gpu.GPU3D.GetHalfCamera() == 0
         || ((OptMask & ComputeOpt_HalfCamPace) && gpu.GPU3D.CanHalfCameraSkipRender());
-    u32 why = 0;
-    if (gpu.VCount != 215 || PaceRedraw)
-        why |= 1u << AdaptiveWhy_Line;
+    u32 why = AdaptiveSharedWhy(gpu.VCount, PaceRedraw, keep, captured, gpu.GPU2D_A.CaptureCnt, halfCamIdle,
+        SteadyNowNs() - PaceRenderNs);
     if (ForceRender)
         why |= 1u << AdaptiveWhy_Force;
-    if (keep)
-        why |= 1u << AdaptiveWhy_Keep;
-    if (captured)
-        why |= 1u << AdaptiveWhy_Captured;
-    if (captureArmed)
-        why |= 1u << AdaptiveWhy_CaptureArmed;
-    if (!halfCamIdle)
-        why |= 1u << AdaptiveWhy_HalfCam;
-    if (SteadyNowNs() - PaceRenderNs >= 500000000)
-        why |= 1u << AdaptiveWhy_Old;
     return why;
 }
 
