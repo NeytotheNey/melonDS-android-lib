@@ -1,4 +1,4 @@
-# melonDS Android
+# melonadeDS core
 
 Android port of the DS emulator, melonDS.
 
@@ -7,8 +7,8 @@ Heavily modified core using AI, I just paid for the tokens.
 This is just the core library with the appropriate changes required to make melonDS build for Android. The frontend that
 uses it is in the [melonadeDS](https://github.com/NeytotheNey/melonadeDS) repository.
 
-<p align="center"><img src="https://raw.githubusercontent.com/Arisotura/melonDS/master/res/icon/melon_128x128.png"></p>
-<h2 align="center"><b>melonDS</b></h2>
+<p align="center"><img src="https://raw.githubusercontent.com/NeytotheNey/melonadeDS/material3/app/src/main/ic_launcher-web.png" width="128" height="128"></p>
+<h2 align="center"><b>melonadeDS</b></h2>
 DS emulator, changing things to my liking
 <hr>
 
