@@ -57,6 +57,7 @@ struct PaceFenceQueue
     // the oldest count fences are done with
     void Pop(int count) noexcept
     {
+        if (count <= 0) return;
         for (int i = 0; i < count; i++)
             glDeleteSync(Fences[i]);
         Count -= count;
