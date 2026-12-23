@@ -260,8 +260,10 @@ Problem LimitSize(const VulkanApi& vk, VkPhysicalDevice physical, VkFormat forma
     return {};
 }
 
-Problem ReadLimits(const VulkanApi& vk, VkPhysicalDevice physical, const VkPhysicalDeviceProperties& properties, VulkanCaps& caps)
+Problem ReadLimits(const VulkanApi& vk, VkPhysicalDevice physical, VulkanCaps& caps)
 {
+    VkPhysicalDeviceProperties properties {};
+    vk.vkGetPhysicalDeviceProperties(physical, &properties);
     memcpy(caps.Name, properties.deviceName, sizeof(caps.Name));
     caps.VendorID = properties.vendorID;
     caps.DeviceID = properties.deviceID;
@@ -312,14 +314,20 @@ bool FindQueueFamily(const VulkanApi& vk, VkPhysicalDevice physical, u32& family
     return false;
 }
 
+// Before any 1.1 function is called on a GPU, VulkanSharing's included.
+bool HasVulkan11(const VulkanApi& vk, VkPhysicalDevice physical)
+{
+    VkPhysicalDeviceProperties properties {};
+    vk.vkGetPhysicalDeviceProperties(physical, &properties);
+    return properties.apiVersion >= VK_API_VERSION_1_1;
+}
+
 // Everything the renderer needs of a GPU; fills gpu.
 Problem CheckGpu(const VulkanApi& vk, VkPhysicalDevice physical, bool share, Gpu& gpu)
 {
     gpu = {};
     gpu.Physical = physical;
-    VkPhysicalDeviceProperties2 properties {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-    vk.vkGetPhysicalDeviceProperties2(physical, &properties);
-    if (properties.properties.apiVersion < VK_API_VERSION_1_1)
+    if (!HasVulkan11(vk, physical))
         return Missing("a GPU with Vulkan 1.1");
     if (!FindQueueFamily(vk, physical, gpu.QueueFamily))
         return Missing("a graphics queue");
@@ -334,7 +342,7 @@ Problem CheckGpu(const VulkanApi& vk, VkPhysicalDevice physical, bool share, Gpu
     if (!problem.Where)
         problem = CheckFormats(vk, physical, gpu.Caps);
     if (!problem.Where)
-        problem = ReadLimits(vk, physical, properties.properties, gpu.Caps);
+        problem = ReadLimits(vk, physical, gpu.Caps);
     if (!problem.Where && share)
         problem = CheckSharing(vk, physical, extensions);
     return problem;
@@ -364,7 +372,7 @@ Problem PickGpu(const VulkanApi& vk, VkInstance instance, const VulkanDeviceOpti
     bool matched = false;
     for (u32 i = 0; i < count; i++)
     {
-        if (!VulkanSharing::MatchesGL(vk, gpus[i]))
+        if (!HasVulkan11(vk, gpus[i]) || !VulkanSharing::MatchesGL(vk, gpus[i]))
             continue;
         const Problem found = CheckGpu(vk, gpus[i], true, gpu);
         if (!found.Where)

@@ -6,14 +6,211 @@
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oAttr;
 
+int TexcoordWrap(int c, int maxc, int mode)
+{
+    if ((mode & (1<<0)) != 0)
+    {
+        if ((mode & (1<<2)) != 0 && (c & maxc) != 0)
+            return (maxc-1) - (c & (maxc-1));
+        else
+            return (c & (maxc-1));
+    }
+    else
+        return clamp(c, 0, maxc-1);
+}
+
+// A byte of texture memory.
+int TexByte(int addr)
+{
+    return int(texelFetch(TexMem, ivec2(addr & 0x3FF, addr >> 10), 0).r);
+}
+
+// A word of palette memory, as color.
+vec3 PalColor(int addr)
+{
+    return texelFetch(TexPalMem, ivec2(addr & 0x3FF, addr >> 10), 0).rgb;
+}
+
+// Format 5: blocks of 4x4 texels with 2 bits each, and a palette word per block in texture slot 1.
+vec4 TextureFetch_Compressed(int vramaddr, int paladdr, ivec2 st, int width)
+{
+    vramaddr += ((st.y & 0x3FC) * (width >> 2)) + (st.x & 0x3FC) + (st.y & 0x3);
+    int val = (TexByte(vramaddr) >> (2 * (st.x & 0x3))) & 0x3;
+
+    int slot1addr = 0x20000 + ((vramaddr & 0x1FFFC) >> 1);
+    if (vramaddr >= 0x40000) slot1addr += 0x10000;
+
+    int palinfo = TexByte(slot1addr) | (TexByte(slot1addr + 1) << 8);
+    paladdr = (paladdr << 3) + ((palinfo & 0x3FFF) << 1);
+    int mode = palinfo >> 14;
+
+    if (val == 3 && mode < 2)
+        return vec4(0.0);
+    // odd modes blend the third color, and mode 3 the fourth too, from the first two
+    if (val >= 2 && (mode & 1) != 0)
+    {
+        vec3 color0 = PalColor(paladdr);
+        vec3 color1 = PalColor(paladdr + 1);
+        if (mode == 1) return vec4((color0 + color1) / 2.0, 1.0);
+        if (val == 2)  return vec4((color0*5.0 + color1*3.0) / 8.0, 1.0);
+        return vec4((color0*3.0 + color1*5.0) / 8.0, 1.0);
+    }
+    return vec4(PalColor(paladdr + val), 1.0);
+}
+
+vec4 TextureLookup(vec2 texcoord)
+{
+    // TexParam's high half, with the palette's address above it
+    int attr = fPolygonAttr.z;
+    int vramaddr = fPolygonAttr.y << 3;
+    int paladdr = attr >> 16;
+    float alpha0 = (attr & (1<<13)) != 0 ? 0.0 : 1.0;
+
+    int width = 8 << ((attr >> 4) & 0x7);
+    int height = 8 << ((attr >> 7) & 0x7);
+    ivec2 st = ivec2(texcoord);
+    st.x = TexcoordWrap(st.x, width, attr);
+    st.y = TexcoordWrap(st.y, height, attr >> 1);
+    int texel = (st.y * width) + st.x;
+
+    int format = (attr >> 10) & 0x7;
+    if (format == 5)
+        return TextureFetch_Compressed(vramaddr, paladdr, st, width);
+    if (format == 2)
+    {
+        int index = (TexByte(vramaddr + (texel >> 2)) >> (2 * (st.x & 3))) & 0x3;
+        return vec4(PalColor((paladdr << 2) + index), index > 0 ? 1.0 : alpha0);
+    }
+    if (format == 3)
+    {
+        int index = (TexByte(vramaddr + (texel >> 1)) >> (4 * (st.x & 1))) & 0xF;
+        return vec4(PalColor((paladdr << 3) + index), index > 0 ? 1.0 : alpha0);
+    }
+    if (format == 4)
+    {
+        int index = TexByte(vramaddr + texel);
+        return vec4(PalColor((paladdr << 3) + index), index > 0 ? 1.0 : alpha0);
+    }
+    if (format == 1)
+    {
+        int data = TexByte(vramaddr + texel);
+        int alpha = ((data & 0xE0) >> 3) + ((data & 0xE0) >> 6);
+        return vec4(PalColor((paladdr << 3) + (data & 0x1F)), float(alpha) / 31.0);
+    }
+    if (format == 6)
+    {
+        int data = TexByte(vramaddr + texel);
+        return vec4(PalColor((paladdr << 3) + (data & 0x07)), float(data >> 3) / 31.0);
+    }
+    // 7, direct color; format 0 never gets here
+    int color = TexByte(vramaddr + (texel << 1)) | (TexByte(vramaddr + (texel << 1) + 1) << 8);
+    return vec4(vec3(color & 0x1F, (color >> 5) & 0x1F, (color >> 10) & 0x1F) / 31.0, float(color >> 15));
+}
+
+vec4 FinalColor()
+{
+    vec4 col;
+    vec4 vcol = fColor;
+    int blendmode = (fPolygonAttr.x >> 4) & 0x3;
+
+    if (blendmode == 2)
+    {
+        if ((uDispCnt & (1<<1)) == 0)
+        {
+            // toon
+            vcol.rgb = uToonColors[int(vcol.r * 31.0)].rgb;
+        }
+        else
+        {
+            // highlight
+            vcol.rgb = vcol.rrr;
+        }
+    }
+
+    if ((((fPolygonAttr.z >> 10) & 0x7) == 0) || ((uDispCnt & (1<<0)) == 0))
+    {
+        // no texture
+        col = vcol;
+    }
+    else
+    {
+        vec4 tcol = TextureLookup(fTexcoord);
+
+        if ((blendmode & 1) != 0)
+        {
+            // decal
+            col.rgb = (tcol.rgb * tcol.a) + (vcol.rgb * (1.0-tcol.a));
+            col.a = vcol.a;
+        }
+        else
+        {
+            // modulate
+            col = vcol * tcol;
+        }
+    }
+
+    if (blendmode == 2)
+    {
+        if ((uDispCnt & (1<<1)) != 0)
+        {
+            vec3 tooncolor = uToonColors[int(vcol.r * 31.0)].rgb;
+            col.rgb = min(col.rgb + tooncolor, 1.0);
+        }
+    }
+
+    // red and blue stay swapped, as the compositor expects
+    return col.bgra;
+}
+
+#ifdef EDGE_MARK
+// 1 for a fragment whose center is outside its polygon's outline, or if it has none
+float EdgeFlag()
+{
+    int count = int(fEdgeInfo >> 16);
+    if (count == 0) return 1.0;
+    int base = int(fEdgeInfo & 0xFFFFu);
+    for (int i = 0; i < count; i++)
+    {
+        vec3 edge = Edges[base + i].xyz;
+        if (dot(edge.xy, gl_FragCoord.xy) + edge.z < 0.0) return 1.0;
+    }
+    return 0.0;
+}
+#endif
+
 void main()
 {
-    oColor = uRenderMode == kShadowMask ? vec4(0.0) : fColor;
+    oColor = vec4(0.0, 0.0, 0.0, 1.0);
+    // a pipeline's write masks drop what its mode doesn't set
     oAttr = vec4(0.0);
+
+    if (uRenderMode != kShadowMask)
+    {
+        vec4 col = FinalColor();
+        if (uRenderMode == kOpaque)
+        {
+            // opaque pixels
+            if (col.a < 30.5/31.0) discard;
+
+            oAttr.r = float((fPolygonAttr.x >> 24) & 0x3F) / 63.0;
 #ifdef EDGE_MARK
-    oAttr.g = fEdgeInfo == 0u ? 1.0 : Edges[fEdgeInfo & 0xFFFFu].x;
+            // decoded by the edge pass
+            oAttr.g = (EdgeFlag() * 2.0 + (uDepthBias != 0.0 ? 1.0 : 0.0)) / 3.0;
 #endif
+            oAttr.b = float((fPolygonAttr.x >> 15) & 0x1);
+        }
+        else
+        {
+            // translucent pixels
+            if (col.a < 0.5/31.0) discard;
+            if (col.a >= 30.5/31.0) discard;
+        }
+
+        oColor = col;
+    }
+
 #ifdef WBUFFER
-    gl_FragDepth = fZ;
+    // Vulkan leaves a depth outside 0 to 1 undefined, where OpenGL clamps it
+    gl_FragDepth = clamp(fZ, 0.0, 1.0);
 #endif
 }
