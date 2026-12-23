@@ -7,7 +7,7 @@ Heavily modified core using AI, I just paid for the tokens.
 This is just the core library with the appropriate changes required to make melonadeDS build for Android. The frontend that
 uses it is in the [melonadeDS](https://github.com/NeytotheNey/melonadeDS) repository.
 
-<p align="center"><img src="https://raw.githubusercontent.com/NeytotheNey/melonadeDS/material3/app/src/main/ic_launcher-web.png" width="128" height="128"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/NeytotheNey/melonadeDS/main/.github/images/icon.png" width="128" height="128"></p>
 <h2 align="center"><b>melonadeDS</b></h2>
 DS emulator, changing things to my liking
 <hr>
