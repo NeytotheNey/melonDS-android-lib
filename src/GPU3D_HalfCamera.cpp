@@ -58,6 +58,8 @@ static constexpr double MaxPairY = 24.0 / 96.0;
 // Mode 4: what a walking object can do in one scene in native pixels; about a pixel per unit is assumed, not measured.
 static constexpr double MaxWalkX = 10.0 / 128.0;
 static constexpr double MaxWalkY = 8.0 / 96.0;
+// words a still load can be off by after CameraStep, as the camera's own words are rounded too
+static constexpr s64 MaxPlaceRounding = 8;
 // mode 4: pairs to consider per scene, as all of a scene's moving batches against the last one's
 static constexpr u32 MaxPairCandidates = 1u << 14;
 
@@ -129,7 +131,7 @@ static bool IsCameraLike(const s32* words, const s32* camera)
 }
 
 // Takes a view position from one scene's camera to where the other scene's camera sees the same place.
-struct HalfCamera::CameraStep
+struct CameraStep
 {
     double Rotation[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
     const s32* From;
@@ -757,22 +759,26 @@ bool HalfCamera::IsMultiplyNext(u32 index) const noexcept
     return index < NumRecords && Records[index].Command == 0x19;
 }
 
-// Whether a load ending at index goes into the stack before it's used, past the other matrices and a load that replaces it.
-bool HalfCamera::IsStoredNext(u32 index, u32 matrixMode) const noexcept
+// What a load ending at index is, given that NitroSystem only brings the projection back before it stores a skin matrix.
+HalfCamera::SkinLoad HalfCamera::FindSkinLoad(u32 index, u32 matrixMode) const noexcept
 {
+    SkinLoad skin = SkinLoad::Position;
     while (index < NumRecords)
     {
         const u8 command = Records[index].Command;
         const bool isPositionMode = matrixMode == 1 || matrixMode == 2;
+        const bool isProjectionReturn = matrixMode == 0 && (command == 0x12 || command == 0x14);
         if (command == 0x10)
             matrixMode = Records[index].Param & 0x3;
         else if (command == 0x13 && isPositionMode)
-            return true;
-        else if (command != 0x00 && !(command >= 0x11 && command <= 0x1C && !isPositionMode) && command != 0x17)
-            return false;
+            return skin;
+        else if (command == 0x17 && isPositionMode)
+            skin = SkinLoad::Normals;
+        else if (command != 0x00 && !isProjectionReturn)
+            return SkinLoad::None;
         index += std::max<u32>(GPU3D::NumCommandParams(command), 1);
     }
-    return false;
+    return SkinLoad::None;
 }
 
 // Mode 4: an object lasts from the first multiply on the bare camera, or a load of its own, until the camera is back.
@@ -852,7 +858,7 @@ void HalfCamera::FindObjects(SceneInfo& scene)
 
         // a node at the origin places nothing, and NitroSystem often starts with one
         const s32 offset = TranslationOffset(command);
-        if (hasPlace || offset < 0 || object.Vertices > 0 || Records[index].IsSkinLoad)
+        if (hasPlace || offset < 0 || object.Vertices > 0 || Records[index].Skin != SkinLoad::None)
             return;
         for (u32 j = 0; j < 3; j++)
         {
@@ -931,12 +937,14 @@ void HalfCamera::FindObjects(SceneInfo& scene)
             break;
 
         case 0x17:
+            if (isPositionMode && isOpen && isProjectionIdentity && !isReadbackLoad)
+                Records[i].Skin = FindSkinLoad(i + numWords, matrixMode);
+
             // a billboard's load is what was read back of the object's own matrix, so it stays part of it
             if (isPositionMode && isReadbackLoad)
                 object.ReadbackLoads++;
-            else if (isPositionMode && isOpen && isProjectionIdentity && IsStoredNext(i + numWords, matrixMode))
+            else if (Records[i].Skin != SkinLoad::None)
             {
-                Records[i].IsSkinLoad = true;
                 isBareCamera = false;
                 addMatrix(i, command, numWords);
             }
@@ -1139,7 +1147,7 @@ void HalfCamera::PatchCamera(const SceneInfo& current, const SceneInfo& previous
     {
         const SceneInfo::LoadUse& use = current.LoadUses[i];
         const SceneInfo::Load& load = current.Loads[use.Load];
-        if (!load.IsCameraLike || Records[use.Index].IsSkinLoad)
+        if (!load.IsCameraLike || Records[use.Index].Skin != SkinLoad::None)
             continue;
 
         if (use.Load != topIndex)
@@ -1164,10 +1172,6 @@ void HalfCamera::PatchCamera(const SceneInfo& current, const SceneInfo& previous
 
 bool HalfCamera::IsNearOnScreen(const s32* clip, const s32* translationA, const s32* translationB, double maxX, double maxY) const
 {
-    // a large model's root can be behind the camera while the rest of it shows
-    if (std::equal(translationA, translationA + 3, translationB))
-        return true;
-
     // Batch origins in clip space: the multiply's translation on top of the current clip matrix.
     auto project = [clip](const s32* translation, double& x, double& y)
     {
@@ -1264,15 +1268,17 @@ void HalfCamera::MatchMoving(const SceneInfo& current, const SceneInfo& previous
                 if (a.IsLoad)
                     cameraStep.Apply(&a.Words[9], place);
 
-                if (!IsNearOnScreen(BatchClips[i].data(), place, &b.Words[9], MaxWalkX, MaxWalkY))
+                s64 distance = 0;
+                for (u32 j = 0; j < 3; j++)
+                    distance = std::max(distance, WordDistance(place[j], b.Words[9 + j]));
+
+                // a large model's root can be behind the camera, where only standing still can be told
+                if (distance > MaxPlaceRounding && !IsNearOnScreen(BatchClips[i].data(), place, &b.Words[9], MaxWalkX, MaxWalkY))
                 {
                     PartnerTooFar[i] = true;
                     continue;
                 }
 
-                s64 distance = 0;
-                for (u32 j = 0; j < 3; j++)
-                    distance = std::max(distance, WordDistance(place[j], b.Words[9 + j]));
                 PairCandidates.push_back({ distance, (u16)i, (u16)k });
             }
         }
@@ -1312,8 +1318,7 @@ bool HalfCamera::StartObjectPair(u32 movingIndex, const SceneInfo& current, cons
     }
 
     const SceneInfo::Batch& a = previous.Batches[MovingPrevious[partner]];
-    pair = { b.Index, b.EndIndex, b.PlaceIndex, a.Index, a.Index, a.EndIndex, true, {} };
-    std::copy_n(Shadow->ProjMatrix, 16, pair.Projection.begin());
+    pair = { b.Index, b.EndIndex, b.PlaceIndex, a.Index, a.Index, a.EndIndex, true };
 
     Total.Paired++;
     Total.PairedVertices += b.Vertices;
@@ -1325,11 +1330,11 @@ bool HalfCamera::StartObjectPair(u32 movingIndex, const SceneInfo& current, cons
 }
 
 // Mode 4: the halfway words for a matrix command of a paired object; false when it isn't one or its partner ran out.
-bool HalfCamera::MoveObjectMatrix(u32 recordIndex, const CameraStep& cameraStep, ObjectPair& pair, std::array<u32, 16>& words)
+bool HalfCamera::MoveObjectMatrix(u32 recordIndex, ObjectPair& pair, std::array<u32, 16>& words)
 {
     const u8 command = Records[recordIndex].Command;
-    const bool isSkinLoad = Records[recordIndex].IsSkinLoad;
-    if (recordIndex >= pair.EndIndex || !(IsMultiply(command) || isSkinLoad || recordIndex == pair.Index) || (Shadow->MatrixMode != 1 && Shadow->MatrixMode != 2))
+    const SkinLoad skin = Records[recordIndex].Skin;
+    if (recordIndex >= pair.EndIndex || !(IsMultiply(command) || skin != SkinLoad::None || recordIndex == pair.Index) || (Shadow->MatrixMode != 1 && Shadow->MatrixMode != 2))
         return false;
 
     const RecordEntry* partner = nullptr;
@@ -1338,7 +1343,7 @@ bool HalfCamera::MoveObjectMatrix(u32 recordIndex, const CameraStep& cameraStep,
         const RecordEntry& entry = PreviousRecords[pair.PartnerIndex];
         if (entry.Command == 0x10)
             pair.IsPartnerPositionMode = (entry.Param & 0x3) == 1 || (entry.Param & 0x3) == 2;
-        else if (pair.IsPartnerPositionMode && (IsMultiply(entry.Command) || entry.IsSkinLoad || pair.PartnerIndex == pair.PartnerStart))
+        else if (pair.IsPartnerPositionMode && (IsMultiply(entry.Command) || entry.Skin != SkinLoad::None || pair.PartnerIndex == pair.PartnerStart))
             partner = &entry;
         pair.PartnerIndex += std::max<u32>(GPU3D::NumCommandParams(entry.Command), 1);
     }
@@ -1367,22 +1372,16 @@ bool HalfCamera::MoveObjectMatrix(u32 recordIndex, const CameraStep& cameraStep,
     }
     // A mirrored or sharply turned part would be flat halfway; a small scale in the matrix makes its words small too.
     // The average of two skin matrices puts each vertex halfway, so a swinging arm is fine and only a flip is not.
-    const s64 maxStep = isSkinLoad ? largest * 3 / 4 : std::min<s64>(MaxRotationStep, largest / 4);
+    const s64 maxStep = skin != SkinLoad::None ? largest * 3 / 4 : std::min<s64>(MaxRotationStep, largest / 4);
+    // a skin matrix's translation holds its joint's offset turned by the 3x3, so half of only one pulls the limb off
     if (step > maxStep)
-        std::copy_n(b.begin(), numLinear, a.begin());
+        std::copy_n(b.begin(), skin == SkinLoad::Position ? numWords : numLinear, a.begin());
 
-    if (offset >= 0 && recordIndex != pair.PlaceIndex && !std::equal(a.begin() + offset, a.begin() + offset + 3, b.begin() + offset))
+    // a skin matrix's translation is where the model's origin would go, which can be far from the limb it draws
+    if (skin == SkinLoad::None && offset >= 0 && recordIndex != pair.PlaceIndex && !std::equal(a.begin() + offset, a.begin() + offset + 3, b.begin() + offset))
     {
-        const s32* clip = pair.Projection.data();
-        s32 place[3] = { a[offset], a[offset + 1], a[offset + 2] };
-        if (isSkinLoad)
-            cameraStep.Apply(&a[offset], place);
-        else
-        {
-            Shadow->UpdateClipMatrix();
-            clip = Shadow->ClipMatrix;
-        }
-        if (!IsNearOnScreen(clip, place, &b[offset], MaxWalkX, MaxWalkY))
+        Shadow->UpdateClipMatrix();
+        if (!IsNearOnScreen(Shadow->ClipMatrix, &a[offset], &b[offset], MaxWalkX, MaxWalkY))
             std::copy_n(b.begin() + offset, 3, a.begin() + offset);
     }
 
@@ -1584,7 +1583,6 @@ bool HalfCamera::Replay(const SceneInfo& current, const SceneInfo& previous)
     u32 submitted = 0;
     // An unpaired moving billboard keeps B's placement, as the halfway camera would offset a followed object.
     u32 keepReadbackUntil = 0;
-    const CameraStep cameraStep(previous.Top()->Words, current.Top()->Words);
     ObjectPair pair;
     std::array<u32, 16> movedWords;
 
@@ -1629,7 +1627,7 @@ bool HalfCamera::Replay(const SceneInfo& current, const SceneInfo& previous)
         {
             if (command >= 0x23 && command <= 0x28)
                 submitted++;
-            const bool isMoved = MoveObjectMatrix(i, cameraStep, pair, movedWords);
+            const bool isMoved = MoveObjectMatrix(i, pair, movedWords);
             for (u32 j = 0; j < numWords; j++)
                 shadow.ReplayEntry(command, isMoved ? movedWords[j] : Records[i + j].Param);
             break;
