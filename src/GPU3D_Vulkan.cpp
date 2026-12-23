@@ -43,8 +43,13 @@ VulkanRenderer::State::~State()
 
 std::unique_ptr<VulkanRenderer> VulkanRenderer::New() noexcept
 {
+    VulkanDeviceOptions options;
+#ifdef MELONADE_DEBUG_TOOLS
+    // only where the layer is installed
+    options.Validation = true;
+#endif
     // The device first, so that failing here has made no GL objects.
-    std::unique_ptr<VulkanDevice> device = VulkanDevice::New({});
+    std::unique_ptr<VulkanDevice> device = VulkanDevice::New(options);
     if (!device)
         return nullptr;
 
