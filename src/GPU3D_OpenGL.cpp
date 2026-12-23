@@ -326,7 +326,6 @@ GLRenderer::~GLRenderer()
     glDeleteTextures(1, &KeptColorTex);
     glDeleteTextures(1, &SpareColorTex);
     FreeDepthOut();
-    glDeleteFramebuffers(1, &DepthResolveFB);
     glDeleteProgram(DepthResolveShader);
     glDeleteTextures(1, &DepthBufferTex);
     glDeleteTextures(1, &AttrBufferTex);
@@ -715,6 +714,9 @@ void GLRenderer::KeepColorBuffer() noexcept
 
 void GLRenderer::FreeDepthOut() noexcept
 {
+    // an attached texture outlives its delete, so the framebuffer goes too
+    glDeleteFramebuffers(1, &DepthResolveFB);
+    DepthResolveFB = 0;
     glDeleteTextures(1, &DepthOutTex);
     glDeleteTextures(1, &KeptDepthOutTex);
     glDeleteTextures(1, &SpareDepthOutTex);
@@ -757,9 +759,10 @@ void GLRenderer::ResolveDepth(const GPU3D& gpu3d) noexcept
         glUniform1i(glGetUniformLocation(DepthResolveShader, "DepthBuffer"), 0);
         glUniform1i(glGetUniformLocation(DepthResolveShader, "AttrBuffer"), 1);
         DepthResolveWBufferLoc = glGetUniformLocation(DepthResolveShader, "uWBuffer");
-        glGenFramebuffers(1, &DepthResolveFB);
     }
 
+    if (!DepthResolveFB)
+        glGenFramebuffers(1, &DepthResolveFB);
     if (!DepthOutTex)
     {
         glGenTextures(1, &DepthOutTex);
