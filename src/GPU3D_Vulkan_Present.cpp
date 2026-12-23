@@ -20,8 +20,19 @@
 
 #include "GPU3D_Vulkan_Internal.h"
 
+#include "GPU.h"
+#include "Platform.h"
+
 namespace melonDS
 {
+
+void VulkanRenderer::State::ResetCompositor() noexcept
+{
+    Compositor->ResetWingHold();
+    Compositor->ResetHiresCapture();
+    Compositor->ResetFilter2D();
+    Compositor->ResetShadow2D();
+}
 
 void VulkanRenderer::Stop(const GPU& gpu)
 {
@@ -30,24 +41,101 @@ void VulkanRenderer::Stop(const GPU& gpu)
 
 void VulkanRenderer::SavestateLoaded()
 {
+    // The load ends in ResetVRAMCache, so every texture and palette chunk counts as changed.
+    S->ResetCompositor();
 }
 
 u32* VulkanRenderer::GetLine(int line)
 {
-    return S->Readback.GetLine(line);
+    if (line != 0)
+        return S->Readback.GetLine(line);
+    VkCallTimer timer(S->Log.Readback);
+    return S->Readback.GetLine(0);
 }
 
 void VulkanRenderer::FlushCommands()
 {
+    // RenderFrame has submitted Vulkan's
     glFlush();
+}
+
+// GLPace drops finished fences in order; stale ones, from a paused or stuck GPU, hold nothing.
+void VulkanRenderer::State::UpdatePace(const GPU& gpu) noexcept
+{
+    if (gpu.GLPace == 0)
+    {
+        PaceFences.Drop();
+        return;
+    }
+    Log.Stale += PaceFences.PollDone(PaceFenceQueue::NowNs());
+    Log.MaxPending = std::max(Log.MaxPending, PaceFences.Count);
+}
+
+// GLPace holds the emulator thread until at most one earlier frame is unfinished, 100 ms at most; GL's fences cover Vulkan's work too.
+void VulkanRenderer::State::WaitForPace() noexcept
+{
+    VkCallTimer timer(Log.Pace);
+    Log.Waits++;
+    if (!PaceFences.WaitUntilOneLeft(PaceFenceQueue::NowNs() + 100000000, Log.Stale))
+        Log.Timeouts++;
+}
+
+// Debug only (glpace), once a second and also with GLPace 0: where the emulator thread spent its time on the GPU, total and longest.
+void VulkanRenderer::State::LogPace(const GPU& gpu) noexcept
+{
+    if (!gpu.GLPaceLog)
+        return;
+    const s64 now = PaceFenceQueue::NowNs();
+    if (Log.StartNs != 0 && now - Log.StartNs < 1000000000)
+        return;
+    if (Log.StartNs != 0)
+    {
+        Platform::Log(Platform::LogLevel::Info, "VKPACE mode=%d blits=%u renders=%u same=%u waits=%u wait_ms=%.1f maxwait_ms=%.1f "
+            "timeouts=%u stale=%u maxpending=%d begin_ms=%.1f/%.1f gldone_ms=%.1f/%.1f submit_ms=%.1f/%.1f handoff_ms=%.1f/%.1f "
+            "readback_ms=%.1f/%.1f\n",
+            gpu.GLPace, Log.Blits, Log.Renders, Log.Same, Log.Waits, Log.Pace.Ms(), Log.Pace.MaxMs(), Log.Timeouts, Log.Stale,
+            Log.MaxPending, Log.Begin.Ms(), Log.Begin.MaxMs(), Log.GLDone.Ms(), Log.GLDone.MaxMs(), Log.Submit.Ms(), Log.Submit.MaxMs(),
+            Log.Handoff.Ms(), Log.Handoff.MaxMs(), Log.Readback.Ms(), Log.Readback.MaxMs());
+    }
+    Log = {};
+    Log.StartNs = now;
 }
 
 void VulkanRenderer::Blit(const GPU& gpu)
 {
+    // GLPace: the frame before the last must be done before this compositor is queued.
+    S->UpdatePace(gpu);
+    if (gpu.GLPace != 0 && S->PaceFences.Count >= 2)
+        S->WaitForPace();
+
+    S->Bound = false;
+    S->Compositor->RenderFrame(gpu, *this);
+    if (S->Bound)
+    {
+        VkCallTimer timer(S->Log.Handoff);
+        // A failure is seen through HasFailed; this frame is drawn already.
+        (void)S->Shown->EndGLUse();
+    }
+
+    // Not flushed here, the frontend's frame-end flush sends it.
+    if (gpu.GLPace != 0)
+        S->PaceFences.Push();
+    S->Log.Blits++;
+    S->LogPace(gpu);
 }
 
 void VulkanRenderer::SetupAccelFrame()
 {
+    // no image only when making the first ones failed
+    if (!S->Shown)
+    {
+        glBindTexture(GL_TEXTURE_2D, 0);
+        return;
+    }
+    VkCallTimer timer(S->Log.Handoff);
+    // It binds the texture after a failure too, which is seen through HasFailed.
+    (void)S->Shown->BindForGL();
+    S->Bound = true;
 }
 
 void VulkanRenderer::SetOutputTexture(int buffer, u32 texture)
