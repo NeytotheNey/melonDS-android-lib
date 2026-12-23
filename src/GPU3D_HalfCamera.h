@@ -103,6 +103,8 @@ private:
     {
         u32 Param;
         u8 Command;
+        // Mode 4, set by FindObjects: a load of a skinned model's matrix, which is part of its object.
+        bool IsSkinLoad = false;
     };
 
     enum Reason : u32
@@ -122,6 +124,7 @@ private:
 
     struct GeometryState;
     struct SceneInfo;
+    struct CameraStep;
 
     // Mode 4: a moving object being replayed and where its partner's next command is in the last scene's records.
     struct ObjectPair
@@ -133,6 +136,8 @@ private:
         u32 PartnerIndex = 0;
         u32 PartnerEnd = 0;
         bool IsPartnerPositionMode = true;
+        // what its skin loads are drawn with, as the projection is an identity while they are sent
+        std::array<s32, 16> Projection {};
     };
 
     struct Totals
@@ -156,6 +161,7 @@ private:
     void Analyze(SceneInfo& scene);
     void FindObjects(SceneInfo& scene);
     [[nodiscard]] bool IsMultiplyNext(u32 index) const noexcept;
+    [[nodiscard]] bool IsStoredNext(u32 index, u32 matrixMode) const noexcept;
     void FindMoving(const SceneInfo& current, const SceneInfo& previous);
     [[nodiscard]] Reason Decide(const SceneInfo& current, const SceneInfo& previous) const;
     bool Replay(const SceneInfo& current, const SceneInfo& previous);
@@ -167,7 +173,7 @@ private:
     void MatchMoving(const SceneInfo& current, const SceneInfo& previous);
     bool PairBatch(u32 movingIndex, const SceneInfo& current, const SceneInfo& previous);
     bool StartObjectPair(u32 movingIndex, const SceneInfo& current, const SceneInfo& previous, ObjectPair& pair);
-    bool MoveObjectMatrix(u32 recordIndex, ObjectPair& pair, std::array<u32, 16>& words);
+    bool MoveObjectMatrix(u32 recordIndex, const CameraStep& cameraStep, ObjectPair& pair, std::array<u32, 16>& words);
     void FixReadbackLoad(u32 recordIndex);
     void CountDiagnostics(const SceneInfo& current, const SceneInfo& previous);
     [[nodiscard]] bool IsNearOnScreen(const s32* clip, const s32* translationA, const s32* translationB, double maxX, double maxY) const;
