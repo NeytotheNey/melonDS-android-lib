@@ -83,6 +83,9 @@ public:
     // Whether a GPU is the one the current GL context runs on; true for the only one on Android.
     static bool MatchesGL(const VulkanApi& vk, VkPhysicalDevice physical);
 
+    // What the GL side lacks as far as that shows without a GL context, a string literal, or null for nothing; any thread.
+    static const char* FindMissing();
+
     // GL thread; null after Fail, when the GL context or the driver lacks a function.
     static std::unique_ptr<VulkanSharing> New(VulkanDevice& device);
     ~VulkanSharing();
