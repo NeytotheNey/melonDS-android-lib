@@ -20,6 +20,10 @@
 
 #include "VulkanDevice.h"
 
+#include <algorithm>
+#include <cstring>
+#include <vector>
+
 #include "Platform.h"
 #include "VulkanShared.h"
 
@@ -29,24 +33,485 @@ namespace melonDS
 using Platform::Log;
 using Platform::LogLevel;
 
+namespace
+{
+
+constexpr u32 kMaxGpus = 16;
+constexpr const char* kValidationLayer = "VK_LAYER_KHRONOS_validation";
+
+// What stopped a step of the setup, for VulkanDevice::Fail or IsSupported's log; Where is null when nothing did.
+struct Problem
+{
+    VulkanError Kind = VulkanError::None;
+    const char* Where = nullptr;
+    int Code = 0;
+};
+
+// A GPU that can run the renderer, with what making its device needs.
+struct Gpu
+{
+    VkPhysicalDevice Physical = VK_NULL_HANDLE;
+    u32 QueueFamily = 0;
+    VulkanCaps Caps;
+};
+
+VulkanError KindOf(VkResult result)
+{
+    switch (result)
+    {
+    case VK_SUCCESS:
+        return VulkanError::None;
+    case VK_TIMEOUT:
+        return VulkanError::Timeout;
+    case VK_ERROR_DEVICE_LOST:
+        return VulkanError::DeviceLost;
+    case VK_ERROR_OUT_OF_HOST_MEMORY:
+    case VK_ERROR_OUT_OF_DEVICE_MEMORY:
+    case VK_ERROR_OUT_OF_POOL_MEMORY:
+    case VK_ERROR_FRAGMENTED_POOL:
+    case VK_ERROR_MEMORY_MAP_FAILED:
+        return VulkanError::OutOfMemory;
+    case VK_ERROR_INITIALIZATION_FAILED:
+    case VK_ERROR_INCOMPATIBLE_DRIVER:
+    case VK_ERROR_LAYER_NOT_PRESENT:
+    case VK_ERROR_EXTENSION_NOT_PRESENT:
+    case VK_ERROR_FEATURE_NOT_PRESENT:
+    case VK_ERROR_FORMAT_NOT_SUPPORTED:
+        return VulkanError::NotSupported;
+    default:
+        return VulkanError::Other;
+    }
+}
+
+Problem Missing(const char* what)
+{
+    return {VulkanError::NotSupported, what, 0};
+}
+
+Problem ProblemOf(VkResult result, const char* where)
+{
+    return result == VK_SUCCESS ? Problem {} : Problem {KindOf(result), where, result};
+}
+
+// Vulkan's two calls for a list, the first for its length.
+template <class T, class Call>
+VkResult ReadList(std::vector<T>& items, Call&& call)
+{
+    u32 count = 0;
+    VkResult result = call(&count, nullptr);
+    if (result != VK_SUCCESS)
+        return result;
+    items.resize(count);
+    result = call(&count, items.data());
+    items.resize(std::min(count, (u32)items.size()));
+    return result == VK_INCOMPLETE ? VK_SUCCESS : result;
+}
+
+bool HasExtension(const std::vector<VkExtensionProperties>& extensions, const char* name)
+{
+    return std::any_of(extensions.begin(), extensions.end(), [&](const VkExtensionProperties& e) { return !strcmp(e.extensionName, name); });
+}
+
+// The validation layer's extensions, false without the layer.
+bool FindValidation(const VulkanApi& vk, std::vector<VkExtensionProperties>& extensions)
+{
+    std::vector<VkLayerProperties> layers;
+    if (ReadList(layers, vk.vkEnumerateInstanceLayerProperties) != VK_SUCCESS)
+        return false;
+    if (std::none_of(layers.begin(), layers.end(), [](const VkLayerProperties& l) { return !strcmp(l.layerName, kValidationLayer); }))
+        return false;
+    return ReadList(extensions, [&](u32* count, VkExtensionProperties* items) {
+        return vk.vkEnumerateInstanceExtensionProperties(kValidationLayer, count, items);
+    }) == VK_SUCCESS;
+}
+
+// The layer can call this from a thread of its own, user is VulkanDevice::ValidationErrors.
+VKAPI_ATTR VkBool32 VKAPI_CALL OnMessage(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT types,
+                                         const VkDebugUtilsMessengerCallbackDataEXT* data, void* user)
+{
+    const bool error = severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    // the loader's own complaints, about another program's layers for example, are general ones
+    if (error && (types & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT))
+        __atomic_fetch_add((u32*)user, 1, __ATOMIC_RELAXED);
+    Log(error ? LogLevel::Error : LogLevel::Warn, "Vulkan layer: %s\n", data->pMessage);
+    return VK_FALSE;
+}
+
+VkDebugUtilsMessengerCreateInfoEXT MessengerInfo(u32* errors)
+{
+    VkDebugUtilsMessengerCreateInfoEXT info {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT
+        | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    info.pfnUserCallback = OnMessage;
+    info.pUserData = errors;
+    return info;
+}
+
+// errors is null without validation, and set to null here when the layer isn't installed.
+Problem MakeInstance(const VulkanApi& vk, u32*& errors, VkInstance& instance)
+{
+    u32 version = 0;
+    if (const Problem problem = ProblemOf(vk.vkEnumerateInstanceVersion(&version), "vkEnumerateInstanceVersion"); problem.Where)
+        return problem;
+    if (version < VK_API_VERSION_1_1)
+        return Missing("Vulkan 1.1");
+
+    VkApplicationInfo app {VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo info {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    info.pApplicationInfo = &app;
+
+    // set up here as the create call reads them
+    const VkBool32 on = VK_TRUE;
+    const VkLayerSettingEXT sync {kValidationLayer, "validate_sync", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &on};
+    VkDebugUtilsMessengerCreateInfoEXT messenger = MessengerInfo(errors);
+    const VkLayerSettingsCreateInfoEXT settings {VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, &messenger, 1, &sync};
+    const char* extensions[] = {VK_EXT_DEBUG_UTILS_EXTENSION_NAME, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME};
+    std::vector<VkExtensionProperties> offered;
+    if (errors && FindValidation(vk, offered) && HasExtension(offered, VK_EXT_DEBUG_UTILS_EXTENSION_NAME))
+    {
+        const bool hasSettings = HasExtension(offered, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+        info.pNext = hasSettings ? (const void*)&settings : &messenger;
+        info.enabledLayerCount = 1;
+        info.ppEnabledLayerNames = &kValidationLayer;
+        info.enabledExtensionCount = hasSettings ? 2 : 1;
+        info.ppEnabledExtensionNames = extensions;
+        Log(LogLevel::Info, "Vulkan: validation is on, %s synchronization\n", hasSettings ? "with" : "without");
+    }
+    else if (errors)
+    {
+        errors = nullptr;
+        Log(LogLevel::Info, "Vulkan: the validation layer isn't installed\n");
+    }
+
+    VkInstance made = VK_NULL_HANDLE;
+    const VkResult result = vk.vkCreateInstance(&info, nullptr, &made);
+    if (result == VK_SUCCESS)
+        instance = made;
+    return ProblemOf(result, "vkCreateInstance");
+}
+
+// The library to a loaded instance; what was made stays in vk and instance on a problem too.
+Problem OpenInstance(VulkanApi& vk, void* library, u32*& errors, VkInstance& instance)
+{
+    if (const char* missing = vk.Open(library))
+        return Missing(missing);
+    if (const Problem problem = MakeInstance(vk, errors, instance); problem.Where)
+        return problem;
+    const char* missing = vk.LoadInstance(instance);
+    return missing ? Missing(missing) : Problem {};
+}
+
+// Null when it fails, which only costs messages.
+VkDebugUtilsMessengerEXT MakeMessenger(const VulkanApi& vk, VkInstance instance, u32* errors)
+{
+    const auto create = (PFN_vkCreateDebugUtilsMessengerEXT)vk.vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT");
+    const VkDebugUtilsMessengerCreateInfoEXT info = MessengerInfo(errors);
+    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    if (create && create(instance, &info, nullptr, &messenger) == VK_SUCCESS)
+        return messenger;
+    Log(LogLevel::Warn, "Vulkan: no messages from the validation layer\n");
+    return VK_NULL_HANDLE;
+}
+
+bool HasFormat(const VulkanApi& vk, VkPhysicalDevice physical, VkFormat format, VkFormatFeatureFlags features)
+{
+    VkFormatProperties properties {};
+    vk.vkGetPhysicalDeviceFormatProperties(physical, format, &properties);
+    return (properties.optimalTilingFeatures & features) == features;
+}
+
+// What the renderer's images need, and the depth format.
+Problem CheckFormats(const VulkanApi& vk, VkPhysicalDevice physical, VulkanCaps& caps)
+{
+    // the color, attribute and readback images
+    if (!HasFormat(vk, physical, kVkColorFormat, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+            | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT))
+        return Missing("R8G8B8A8_UNORM targets");
+    constexpr VkFormatFeatureFlags texture = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if (!HasFormat(vk, physical, VK_FORMAT_R8_UINT, texture))
+        return Missing("R8_UINT textures");
+    if (!HasFormat(vk, physical, VK_FORMAT_A1R5G5B5_UNORM_PACK16, texture))
+        return Missing("A1R5G5B5_UNORM_PACK16 textures");
+
+    constexpr VkFormatFeatureFlags depth = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    for (const VkFormat format : {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT})
+    {
+        if (!HasFormat(vk, physical, format, depth))
+            continue;
+        caps.DepthFormat = format;
+        return {};
+    }
+    return Missing("a depth and stencil format");
+}
+
+// Lowers caps' size to what an image of format can have.
+Problem LimitSize(const VulkanApi& vk, VkPhysicalDevice physical, VkFormat format, VkImageUsageFlags usage, VulkanCaps& caps)
+{
+    const VkPhysicalDeviceImageFormatInfo2 info {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, nullptr, format,
+        VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0};
+    VkImageFormatProperties2 properties {VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
+    const VkResult result = vk.vkGetPhysicalDeviceImageFormatProperties2(physical, &info, &properties);
+    if (result != VK_SUCCESS)
+        return ProblemOf(result, "vkGetPhysicalDeviceImageFormatProperties2");
+    caps.MaxWidth = std::min(caps.MaxWidth, properties.imageFormatProperties.maxExtent.width);
+    caps.MaxHeight = std::min(caps.MaxHeight, properties.imageFormatProperties.maxExtent.height);
+    return {};
+}
+
+Problem ReadLimits(const VulkanApi& vk, VkPhysicalDevice physical, const VkPhysicalDeviceProperties& properties, VulkanCaps& caps)
+{
+    memcpy(caps.Name, properties.deviceName, sizeof(caps.Name));
+    caps.VendorID = properties.vendorID;
+    caps.DeviceID = properties.deviceID;
+    caps.DriverVersion = properties.driverVersion;
+    memcpy(caps.PipelineCacheUUID, properties.pipelineCacheUUID, sizeof(caps.PipelineCacheUUID));
+
+    const VkPhysicalDeviceLimits& limits = properties.limits;
+    caps.MaxWidth = std::min({limits.maxImageDimension2D, limits.maxFramebufferWidth, limits.maxViewportDimensions[0]});
+    caps.MaxHeight = std::min({limits.maxImageDimension2D, limits.maxFramebufferHeight, limits.maxViewportDimensions[1]});
+    const Problem problem = LimitSize(vk, physical, kVkColorFormat,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, caps);
+    if (problem.Where)
+        return problem;
+    return LimitSize(vk, physical, caps.DepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, caps);
+}
+
+// independentBlend, which the color and attribute targets need, and whether lines can be drawn as OpenGL draws them.
+Problem CheckFeatures(const VulkanApi& vk, VkPhysicalDevice physical, const std::vector<VkExtensionProperties>& extensions, VulkanCaps& caps)
+{
+    const bool hasLines = HasExtension(extensions, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
+    VkPhysicalDeviceLineRasterizationFeaturesEXT lines {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT};
+    VkPhysicalDeviceFeatures2 features {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, hasLines ? &lines : nullptr};
+    vk.vkGetPhysicalDeviceFeatures2(physical, &features);
+    caps.BresenhamLines = hasLines && lines.bresenhamLines;
+    return features.features.independentBlend ? Problem {} : Missing("independentBlend");
+}
+
+Problem CheckSharing(const VulkanApi& vk, VkPhysicalDevice physical, const std::vector<VkExtensionProperties>& extensions)
+{
+    u32 count = 0;
+    const char* const* names = VulkanSharing::DeviceExtensions(count);
+    for (u32 i = 0; i < count; i++)
+        if (!HasExtension(extensions, names[i]))
+            return Missing(names[i]);
+    return VulkanSharing::CheckDevice(vk, physical) ? Problem {} : Missing("sharing images with OpenGL");
+}
+
+// The first queue family that draws, which can also copy.
+bool FindQueueFamily(const VulkanApi& vk, VkPhysicalDevice physical, u32& family)
+{
+    u32 count = 0;
+    vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(count);
+    vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.data());
+    for (family = 0; family < count; family++)
+        if (families[family].queueCount && (families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+            return true;
+    return false;
+}
+
+// Everything the renderer needs of a GPU; fills gpu.
+Problem CheckGpu(const VulkanApi& vk, VkPhysicalDevice physical, bool share, Gpu& gpu)
+{
+    gpu = {};
+    gpu.Physical = physical;
+    VkPhysicalDeviceProperties2 properties {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    vk.vkGetPhysicalDeviceProperties2(physical, &properties);
+    if (properties.properties.apiVersion < VK_API_VERSION_1_1)
+        return Missing("a GPU with Vulkan 1.1");
+    if (!FindQueueFamily(vk, physical, gpu.QueueFamily))
+        return Missing("a graphics queue");
+
+    std::vector<VkExtensionProperties> extensions;
+    const VkResult listed = ReadList(extensions, [&](u32* count, VkExtensionProperties* items) {
+        return vk.vkEnumerateDeviceExtensionProperties(physical, nullptr, count, items);
+    });
+    Problem problem = ProblemOf(listed, "vkEnumerateDeviceExtensionProperties");
+    if (!problem.Where)
+        problem = CheckFeatures(vk, physical, extensions, gpu.Caps);
+    if (!problem.Where)
+        problem = CheckFormats(vk, physical, gpu.Caps);
+    if (!problem.Where)
+        problem = ReadLimits(vk, physical, properties.properties, gpu.Caps);
+    if (!problem.Where && share)
+        problem = CheckSharing(vk, physical, extensions);
+    return problem;
+}
+
+Problem ListGpus(const VulkanApi& vk, VkInstance instance, VkPhysicalDevice (&gpus)[kMaxGpus], u32& count)
+{
+    count = kMaxGpus;
+    const VkResult result = vk.vkEnumeratePhysicalDevices(instance, &count, gpus);
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE)
+        return ProblemOf(result, "vkEnumeratePhysicalDevices");
+    return count ? Problem {} : Missing("a GPU");
+}
+
+// options' GPU, or the one the GL context runs on.
+Problem PickGpu(const VulkanApi& vk, VkInstance instance, const VulkanDeviceOptions& options, Gpu& gpu)
+{
+    VkPhysicalDevice gpus[kMaxGpus] {};
+    u32 count = 0;
+    if (const Problem problem = ListGpus(vk, instance, gpus, count); problem.Where)
+        return problem;
+    if (!options.ShareWithGL)
+        return options.Gpu < count ? CheckGpu(vk, gpus[options.Gpu], false, gpu) : Missing("a GPU of that number");
+
+    // a second driver for the same GPU also matches, so a match that can't be used isn't the end
+    Problem problem = Missing("Vulkan on OpenGL's GPU");
+    bool matched = false;
+    for (u32 i = 0; i < count; i++)
+    {
+        if (!VulkanSharing::MatchesGL(vk, gpus[i]))
+            continue;
+        const Problem found = CheckGpu(vk, gpus[i], true, gpu);
+        if (!found.Where)
+            return found;
+        if (!matched)
+            problem = found;
+        matched = true;
+    }
+    return problem;
+}
+
+// The device with its functions; device is set on a problem after its creation too.
+Problem MakeDevice(VulkanApi& vk, const Gpu& gpu, bool share, VkDevice& device)
+{
+    std::vector<const char*> extensions;
+    if (share)
+    {
+        u32 count = 0;
+        const char* const* names = VulkanSharing::DeviceExtensions(count);
+        extensions.assign(names, names + count);
+    }
+    VkPhysicalDeviceLineRasterizationFeaturesEXT lines {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT};
+    lines.bresenhamLines = VK_TRUE;
+    VkPhysicalDeviceFeatures2 features {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    features.features.independentBlend = VK_TRUE;
+    if (gpu.Caps.BresenhamLines)
+    {
+        extensions.push_back(VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
+        features.pNext = &lines;
+    }
+
+    const float priority = 1;
+    const VkDeviceQueueCreateInfo queue {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, gpu.QueueFamily, 1, &priority};
+    VkDeviceCreateInfo info {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features};
+    info.queueCreateInfoCount = 1;
+    info.pQueueCreateInfos = &queue;
+    info.enabledExtensionCount = (u32)extensions.size();
+    info.ppEnabledExtensionNames = extensions.data();
+    VkDevice made = VK_NULL_HANDLE;
+    if (const Problem problem = ProblemOf(vk.vkCreateDevice(gpu.Physical, &info, nullptr, &made), "vkCreateDevice"); problem.Where)
+        return problem;
+    device = made;
+    const char* missing = vk.LoadDevice(device);
+    return missing ? Missing(missing) : Problem {};
+}
+
+// Check for a call that makes handle, which has no defined value when it fails.
+template <class Handle>
+bool Made(VulkanDevice& device, VkResult result, Handle& handle, const char* where)
+{
+    if (result != VK_SUCCESS)
+        handle = VK_NULL_HANDLE;
+    return device.Check(result, where);
+}
+
+const char* NameOf(VulkanError kind)
+{
+    switch (kind)
+    {
+    case VulkanError::None:
+        return "no error";
+    case VulkanError::NotSupported:
+        return "not supported";
+    case VulkanError::OutOfMemory:
+        return "out of memory";
+    case VulkanError::DeviceLost:
+        return "device lost";
+    case VulkanError::Timeout:
+        return "timeout";
+    case VulkanError::Pipeline:
+        return "pipeline";
+    case VulkanError::Other:
+        break;
+    }
+    return "other";
+}
+
+}
+
 std::unique_ptr<VulkanDevice> VulkanDevice::New(const VulkanDeviceOptions& options)
 {
     std::unique_ptr<VulkanDevice> device(new VulkanDevice());
-    if (const char* missing = device->Vk.Open(options.Library))
+    VulkanApi& vk = device->Vk;
+    u32* errors = options.Validation ? &device->ValidationErrors : nullptr;
+    Problem problem = OpenInstance(vk, options.Library, errors, device->Instance);
+    if (!problem.Where && errors)
+        device->Messenger = MakeMessenger(vk, device->Instance, errors);
+    Gpu gpu;
+    if (!problem.Where)
+        problem = PickGpu(vk, device->Instance, options, gpu);
+    if (!problem.Where)
+        problem = MakeDevice(vk, gpu, options.ShareWithGL, device->Device);
+    if (problem.Where)
     {
-        device->Fail(VulkanError::NotSupported, missing);
+        device->Fail(problem.Kind, problem.Where, problem.Code);
         return nullptr;
     }
-    return nullptr;
+
+    device->Physical = gpu.Physical;
+    device->QueueFamily = gpu.QueueFamily;
+    device->Caps = gpu.Caps;
+    vk.vkGetDeviceQueue(device->Device, gpu.QueueFamily, 0, &device->Queue);
+    vk.vkGetPhysicalDeviceMemoryProperties(gpu.Physical, &device->MemoryTypes);
+    Log(LogLevel::Info, "Vulkan: %s, targets up to %ux%u, %s depth, %s lines\n", gpu.Caps.Name, gpu.Caps.MaxWidth, gpu.Caps.MaxHeight,
+        gpu.Caps.DepthFormat == VK_FORMAT_D24_UNORM_S8_UINT ? "24-bit" : "32-bit", gpu.Caps.BresenhamLines ? "Bresenham" : "default");
+    return device;
 }
 
 bool VulkanDevice::IsSupported()
 {
-    return false;
+    VulkanApi vk;
+    VkInstance instance = VK_NULL_HANDLE;
+    u32* errors = nullptr;
+    VkPhysicalDevice gpus[kMaxGpus] {};
+    u32 count = 0;
+    Problem problem = OpenInstance(vk, nullptr, errors, instance);
+    if (!problem.Where)
+        problem = ListGpus(vk, instance, gpus, count);
+    bool supported = false;
+    for (u32 i = 0; i < count && !problem.Where && !supported; i++)
+    {
+        Gpu gpu;
+        const Problem found = CheckGpu(vk, gpus[i], true, gpu);
+        supported = !found.Where;
+        if (!supported)
+            Log(LogLevel::Info, "Vulkan: GPU %u can't be used: %s (%d)\n", i, found.Where, found.Code);
+    }
+    if (problem.Where)
+        Log(LogLevel::Info, "Vulkan: can't be used: %s (%d)\n", problem.Where, problem.Code);
+    if (instance && vk.vkDestroyInstance)
+        vk.vkDestroyInstance(instance, nullptr);
+    vk.Close();
+    return supported;
 }
 
 VulkanDevice::~VulkanDevice()
 {
+    if (CanDestroy() && Device && Vk.vkDestroyDevice)
+        Vk.vkDestroyDevice(Device, nullptr);
+    // also when the rest stays, as its messages go to this object
+    if (Messenger)
+        if (const auto destroy = (PFN_vkDestroyDebugUtilsMessengerEXT)Vk.vkGetInstanceProcAddr(Instance, "vkDestroyDebugUtilsMessengerEXT"))
+            destroy(Instance, Messenger, nullptr);
+    if (!CanDestroy())
+        return;
+    if (Instance && Vk.vkDestroyInstance)
+        Vk.vkDestroyInstance(Instance, nullptr);
     Vk.Close();
 }
 
@@ -57,52 +522,148 @@ bool VulkanDevice::Fail(VulkanError kind, const char* where, int code)
     {
         Error = kind;
         ErrorPlace = where;
-        Log(LogLevel::Error, "Vulkan: %s failed (kind %d, code %d)\n", where, (int)kind, code);
+        Log(LogLevel::Error, "Vulkan: %s: %s (%d)\n", NameOf(kind), where, code);
     }
     return false;
 }
 
 bool VulkanDevice::Check(VkResult result, const char* where)
 {
-    return result == VK_SUCCESS || Fail(VulkanError::Other, where, result);
+    return result == VK_SUCCESS || Fail(KindOf(result), where, result);
 }
 
 bool VulkanDevice::WaitFence(VkFence fence, const char* where)
 {
-    return Fail(VulkanError::NotSupported, where);
+    return Check(Vk.vkWaitForFences(Device, 1, &fence, VK_TRUE, kWaitNs), where);
 }
 
 int VulkanDevice::FindMemoryType(u32 typeBits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred) const noexcept
 {
-    return -1;
+    // types that need a feature, a protected queue or a transient image, so only for a caller that asks for them
+    constexpr VkMemoryPropertyFlags special = VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT | VK_MEMORY_PROPERTY_PROTECTED_BIT
+        | VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;
+    int fallback = -1;
+    for (u32 i = 0; i < MemoryTypes.memoryTypeCount; i++)
+    {
+        const VkMemoryPropertyFlags flags = MemoryTypes.memoryTypes[i].propertyFlags;
+        if (!(typeBits >> i & 1) || (flags & required) != required || (flags & special & ~(required | preferred)))
+            continue;
+        if ((flags & preferred) == preferred)
+            return (int)i;
+        if (fallback < 0)
+            fallback = (int)i;
+    }
+    return fallback;
 }
 
 bool VulkanDevice::CreateImage(VulkanImage& image, u32 width, u32 height, VkFormat format, VkImageUsageFlags usage,
                                VkImageAspectFlags aspect, const VkComponentMapping& swizzle)
 {
     image = {};
-    return Fail(VulkanError::NotSupported, "CreateImage");
+    if (!width || !height || width > Caps.MaxWidth || height > Caps.MaxHeight)
+        return Fail(VulkanError::NotSupported, "the size of an image", (int)std::max(width, height));
+
+    VulkanImage made;
+    made.Format = format;
+    made.Width = width;
+    made.Height = height;
+    VkImageCreateInfo info {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    info.imageType = VK_IMAGE_TYPE_2D;
+    info.format = format;
+    info.extent = {width, height, 1};
+    info.mipLevels = info.arrayLayers = 1;
+    info.samples = VK_SAMPLE_COUNT_1_BIT;
+    info.usage = usage;
+    bool ok = Made(*this, Vk.vkCreateImage(Device, &info, nullptr, &made.Image), made.Image, "vkCreateImage");
+    if (ok)
+    {
+        VkMemoryRequirements needs {};
+        Vk.vkGetImageMemoryRequirements(Device, made.Image, &needs);
+        const int type = FindMemoryType(needs.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        // its own allocation anyway, and some drivers compress only those they know the image of
+        const VkMemoryDedicatedAllocateInfo dedicated {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, made.Image};
+        const VkMemoryAllocateInfo allocate {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &dedicated, needs.size, (u32)type};
+        ok = type >= 0 ? Made(*this, Vk.vkAllocateMemory(Device, &allocate, nullptr, &made.Memory), made.Memory, "an image's memory")
+                       : Fail(VulkanError::NotSupported, "a memory type for an image");
+    }
+    ok = ok && Check(Vk.vkBindImageMemory(Device, made.Image, made.Memory, 0), "vkBindImageMemory");
+    if (ok)
+    {
+        const VkImageViewCreateInfo view {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0, made.Image, VK_IMAGE_VIEW_TYPE_2D, format,
+            swizzle, {aspect, 0, 1, 0, 1}};
+        ok = Made(*this, Vk.vkCreateImageView(Device, &view, nullptr, &made.View), made.View, "vkCreateImageView");
+    }
+    if (!ok)
+        DestroyImage(made);
+    image = made;
+    return ok;
 }
 
 void VulkanDevice::DestroyImage(VulkanImage& image)
 {
+    if (CanDestroy())
+    {
+        if (image.View)
+            Vk.vkDestroyImageView(Device, image.View, nullptr);
+        if (image.Image)
+            Vk.vkDestroyImage(Device, image.Image, nullptr);
+        if (image.Memory)
+            Vk.vkFreeMemory(Device, image.Memory, nullptr);
+    }
     image = {};
 }
 
 bool VulkanDevice::CreateBuffer(VulkanBuffer& buffer, VkDeviceSize size, VkBufferUsageFlags usage, BufferKind kind)
 {
     buffer = {};
-    return Fail(VulkanError::NotSupported, "CreateBuffer");
+    if (!size)
+        return Fail(VulkanError::Other, "a buffer of no size");
+
+    VulkanBuffer made;
+    made.Size = size;
+    VkBufferCreateInfo info {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    info.size = size;
+    info.usage = usage;
+    bool ok = Made(*this, Vk.vkCreateBuffer(Device, &info, nullptr, &made.Buffer), made.Buffer, "vkCreateBuffer");
+    if (ok)
+    {
+        VkMemoryRequirements needs {};
+        Vk.vkGetBufferMemoryRequirements(Device, made.Buffer, &needs);
+        constexpr VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, coherent = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const int type = kind == BufferKind::Upload ? FindMemoryType(needs.memoryTypeBits, visible | coherent)
+                                                    : FindMemoryType(needs.memoryTypeBits, visible, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        const VkMemoryAllocateInfo allocate {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, needs.size, (u32)type};
+        ok = type >= 0 ? Made(*this, Vk.vkAllocateMemory(Device, &allocate, nullptr, &made.Memory), made.Memory, "a buffer's memory")
+                       : Fail(VulkanError::NotSupported, "a memory type for a buffer");
+        made.Coherent = type < 0 || (MemoryTypes.memoryTypes[type].propertyFlags & coherent);
+    }
+    ok = ok && Check(Vk.vkBindBufferMemory(Device, made.Buffer, made.Memory, 0), "vkBindBufferMemory");
+    ok = ok && Check(Vk.vkMapMemory(Device, made.Memory, 0, VK_WHOLE_SIZE, 0, &made.Mapped), "vkMapMemory");
+    if (!ok)
+        DestroyBuffer(made);
+    buffer = made;
+    return ok;
 }
 
 void VulkanDevice::DestroyBuffer(VulkanBuffer& buffer)
 {
+    if (CanDestroy())
+    {
+        if (buffer.Buffer)
+            Vk.vkDestroyBuffer(Device, buffer.Buffer, nullptr);
+        // which also unmaps it
+        if (buffer.Memory)
+            Vk.vkFreeMemory(Device, buffer.Memory, nullptr);
+    }
     buffer = {};
 }
 
 bool VulkanDevice::InvalidateBuffer(const VulkanBuffer& buffer)
 {
-    return Fail(VulkanError::NotSupported, "InvalidateBuffer");
+    if (buffer.Coherent)
+        return true;
+    const VkMappedMemoryRange range {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, buffer.Memory, 0, VK_WHOLE_SIZE};
+    return Check(Vk.vkInvalidateMappedMemoryRanges(Device, 1, &range), "vkInvalidateMappedMemoryRanges");
 }
 
 }

@@ -20,26 +20,95 @@
 
 #include "VulkanApi.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
 namespace melonDS
 {
 
+namespace
+{
+
+#ifdef _WIN32
+void* OpenSystemLibrary()
+{
+    // from the system folder only, never a file that lies next to a ROM
+    return LoadLibraryExA("vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
+PFN_vkGetInstanceProcAddr FindEntry(void* library)
+{
+    return (PFN_vkGetInstanceProcAddr)(void*)GetProcAddress((HMODULE)library, "vkGetInstanceProcAddr");
+}
+
+void CloseLibrary(void* library)
+{
+    (void)FreeLibrary((HMODULE)library);
+}
+#else
+void* OpenSystemLibrary()
+{
+    return dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+}
+
+PFN_vkGetInstanceProcAddr FindEntry(void* library)
+{
+    return (PFN_vkGetInstanceProcAddr)dlsym(library, "vkGetInstanceProcAddr");
+}
+
+void CloseLibrary(void* library)
+{
+    (void)dlclose(library);
+}
+#endif
+
+}
+
 const char* VulkanApi::Open(void* library)
 {
-    return "vkGetInstanceProcAddr";
+    if (!library)
+        library = OwnLibrary = OpenSystemLibrary();
+    if (!library)
+        return "the Vulkan library";
+    vkGetInstanceProcAddr = FindEntry(library);
+    if (!vkGetInstanceProcAddr)
+        return "vkGetInstanceProcAddr";
+
+#define X(name) \
+    name = (PFN_##name)vkGetInstanceProcAddr(VK_NULL_HANDLE, #name); \
+    if (!name) return #name;
+    MELONDS_VK_GLOBAL_FUNCTIONS(X)
+#undef X
+    return nullptr;
 }
 
 const char* VulkanApi::LoadInstance(VkInstance instance)
 {
-    return "vkDestroyInstance";
+#define X(name) \
+    name = (PFN_##name)vkGetInstanceProcAddr(instance, #name); \
+    if (!name) return #name;
+    MELONDS_VK_INSTANCE_FUNCTIONS(X)
+#undef X
+    return nullptr;
 }
 
 const char* VulkanApi::LoadDevice(VkDevice device)
 {
-    return "vkDestroyDevice";
+#define X(name) \
+    name = (PFN_##name)vkGetDeviceProcAddr(device, #name); \
+    if (!name) return #name;
+    MELONDS_VK_DEVICE_FUNCTIONS(X)
+#undef X
+    return nullptr;
 }
 
 void VulkanApi::Close()
 {
+    if (OwnLibrary)
+        CloseLibrary(OwnLibrary);
     OwnLibrary = nullptr;
 }
 
