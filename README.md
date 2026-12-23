@@ -1,15 +1,15 @@
-# melonDS Android
+# melonadeDS core
 
-Android port of the DS emulator, melonDS.
+Android port forked from https://github.com/rafaelvcaetano/melonDS-android-lib <3
 
-This is just the core library with the appropriate changes required to make melonDS build for Android. An example of a
-working frontend can be found in the [melonDS Android](https://github.com/rafaelvcaetano/melonDS-android) repository.
+Heavily modified core using AI, I just paid for the tokens.
 
-<p align="center"><img src="https://raw.githubusercontent.com/Arisotura/melonDS/master/res/icon/melon_128x128.png"></p>
-<h2 align="center"><b>melonDS</b></h2>
-DS emulator, sorta
+This is just the core library with the appropriate changes required to make melonadeDS build for Android. The frontend that
+uses it is in the [melonadeDS](https://github.com/NeytotheNey/melonadeDS) repository.
 
-The goal is to do things right and fast, akin to blargSNES (but hopefully better). But also to, you know, have a fun challenge :)
+<p align="center"><img src="https://raw.githubusercontent.com/NeytotheNey/melonadeDS/main/.github/images/icon.png" width="128" height="128"></p>
+<h2 align="center"><b>melonadeDS</b></h2>
+DS emulator, changing things to my liking
 <hr>
 
 ## How to use
@@ -29,22 +29,6 @@ As for the rest, the interface should be pretty straightforward. If you have a q
 
 ## How to build
 See [BUILD.md](./BUILD.md) for build instructions.
-
-## TODO LIST
-
- * better DSi emulation
- * better OpenGL rendering
- * netplay
- * the impossible quest of pixel-perfect 3D graphics
- * support for rendering screens to separate windows
- * emulating some fancy addons
- * other non-core shit (debugger, graphics viewers, etc)
-
-### TODO LIST FOR LATER (low priority)
-
- * big-endian compatibility (Wii, etc)
- * LCD refresh time (used by some games for blending effects)
- * any feature you can eventually ask for that isn't outright stupid
 
 ## Credits
 
