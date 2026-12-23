@@ -39,7 +39,7 @@ public:
     // Replaces all, with the GPU done with it, around the caller's color views; keep is for tools that copy the others; false after Fail.
     bool Resize(VulkanDevice& device, VulkanPipelines& pipelines, int width, int height, const VkImageView (&colors)[kVkFrames],
                 bool keep = false);
-    // All but the caller's views; the GPU has to be done with them; nothing without Resize.
+    // All but the caller's views and FinalSet, which needs the same pipelines for good; the GPU has to be done with them; nothing without Resize.
     void Destroy();
 
     int Width = 0, Height = 0;
@@ -50,7 +50,7 @@ public:
     VkImageView DepthOnlyView = VK_NULL_HANDLE;
     VkFramebuffer SceneFramebuffers[kVkFrames] {};
     VkFramebuffer FinalFramebuffers[kVkFrames] {};
-    // VkSet_Final, allocated once and written again by each Resize
+    // VkSet_Final, allocated by the first Resize, written again by each, and kept by Destroy as sets can't be freed one by one
     VkDescriptorSet FinalSet = VK_NULL_HANDLE;
 
 private:
