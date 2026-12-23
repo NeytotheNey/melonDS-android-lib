@@ -54,7 +54,7 @@ namespace
 
 constexpr u32 kMaxSets = 8;
 // How many of the draw list's keys are made ahead: all that a wide set of games needed; one made late can cost a frame.
-constexpr u32 kLikelyKeys = 115;
+constexpr u32 kLikelyKeys = 146;
 
 // ---- the saved pipeline cache
 

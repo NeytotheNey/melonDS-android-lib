@@ -95,11 +95,34 @@ VkPipelineKey MaskKey(const FrameKeys& frame, bool lines, VkCompare compare, VkS
     return SceneKey(frame, lines, VkRenderMode_ShadowMask, compare, stencil);
 }
 
+// How unlikely a key is to be needed, less than kRarities; W-buffering, edge marking and fog go by the game, so they don't count.
+constexpr u32 kRarities = 16;
+u32 KeyRarity(const VkPipelineKey& key)
+{
+    u32 rarity = 0;
+    if (key.Lines) rarity += 2;
+    if (key.DepthCompare == VkCompare_LessEqual || key.Stencil == VkStencil_MaskEqual) rarity += 2;
+    if (key.Blend == VkBlend_TransOff) rarity += 2;
+    if (key.Mode == VkRenderMode_Translucent && key.DepthWrite) rarity += 1;
+    switch (key.Stencil)
+    {
+    case VkStencil_Skirt:
+    case VkStencil_ClearBitmap:
+    case VkStencil_Clear0Shadow: return rarity + 3;
+    // blending only after a shadow on the clear plane
+    case VkStencil_Clear0Trans:  return rarity + (key.Blend != VkBlend_Off ? 5 : 0);
+    default:                     return rarity;
+    }
+}
+
+// Only the likeliest keys come with a pipeline for the color plane too: each takes a while to make, and W-buffered draws gain nothing.
+bool HasTexPlane(const VkPipelineKey& key) { return !key.WBuffer && key.Mode != VkRenderMode_ShadowMask && KeyRarity(key) == 0; }
+
 // The faster shaders that give the polygon the same pixels.
 VkPipelineKey WithShortcuts(VkPipelineKey key, const VkScenePolygon& polygon)
 {
     key.NoDiscard = key.Mode == VkRenderMode_Opaque && (polygon.RenderKey & kVkRenderKeyNoDiscard);
-    key.TexPlane = key.Mode != VkRenderMode_ShadowMask && (polygon.RenderKey & kVkRenderKeyTexPlane);
+    key.TexPlane = HasTexPlane(key) && (polygon.RenderKey & kVkRenderKeyTexPlane);
     return key;
 }
 
@@ -385,26 +408,6 @@ int DrawListBuilder::TargetRow(int line) const
     return std::clamp(row, 0, Scene.Height);
 }
 
-// How unlikely a key is to be needed, less than kRarities; W-buffering, edge marking and fog go by the game, so they don't count.
-constexpr u32 kRarities = 16;
-u32 KeyRarity(const VkPipelineKey& key)
-{
-    u32 rarity = 0;
-    if (key.Lines) rarity += 2;
-    if (key.DepthCompare == VkCompare_LessEqual || key.Stencil == VkStencil_MaskEqual) rarity += 2;
-    if (key.Blend == VkBlend_TransOff) rarity += 2;
-    if (key.Mode == VkRenderMode_Translucent && key.DepthWrite) rarity += 1;
-    switch (key.Stencil)
-    {
-    case VkStencil_Skirt:
-    case VkStencil_ClearBitmap:
-    case VkStencil_Clear0Shadow: return rarity + 3;
-    // blending only after a shadow on the clear plane
-    case VkStencil_Clear0Trans:  return rarity + (key.Blend != VkBlend_Off ? 5 : 0);
-    default:                     return rarity;
-    }
-}
-
 // Collects the keys of one rarity.
 struct KeyList
 {
@@ -418,8 +421,7 @@ struct KeyList
     {
         if (KeyRarity(key) != Rarity) return;
         const bool scene = key.Program == VkProgram_Scene;
-        const u32 noDiscards = scene && key.Mode == VkRenderMode_Opaque && !key.WBuffer ? 2 : 1;
-        const u32 texPlanes = scene && key.Mode != VkRenderMode_ShadowMask ? 2 : 1;
+        const u32 noDiscards = scene && key.Mode == VkRenderMode_Opaque && !key.WBuffer ? 2 : 1, texPlanes = scene && HasTexPlane(key) ? 2 : 1;
         for (u32 i = 0; i < noDiscards * texPlanes; i++)
         {
             key.NoDiscard = i / texPlanes;

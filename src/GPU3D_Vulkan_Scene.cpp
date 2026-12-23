@@ -192,7 +192,7 @@ bool CantDiscard(const VkSceneInput& input, const Polygon& polygon)
 }
 
 // Points a polygon at its texture in the heap, where it decodes it if it isn't there yet.
-void UseTexelHeap(const VkSceneInput& input, VkScenePolygon& out)
+void UseTexelHeap(const VkSceneInput& input, bool wbuffer, VkScenePolygon& out)
 {
     const Polygon& polygon = *out.PolyData;
     if (!input.Heap || polygon.IsShadowMask)
@@ -201,7 +201,8 @@ void UseTexelHeap(const VkSceneInput& input, VkScenePolygon& out)
     const u32 word = textured ? input.Heap->Use(polygon.TexParam, polygon.TexPalette) : 0;
     if (word)
         out.TexWord = word;
-    if (!textured || (word & kVkTexWordColor))
+    // W-buffered draws have no pipelines for it, and the bit would only split them
+    if (!wbuffer && (!textured || (word & kVkTexWordColor)))
         out.RenderKey |= kVkRenderKeyTexPlane;
 }
 
@@ -228,7 +229,7 @@ bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
         if (input.NoDiscard && !scene.WBuffer && CantDiscard(input, *polygon))
             out.RenderKey |= kVkRenderKeyNoDiscard;
         out.TexWord = polygon->TexParam & 0xFFFF;
-        UseTexelHeap(input, out);
+        UseTexelHeap(input, scene.WBuffer, out);
         out.Lines = polygon->Type == 1;
     }
     return anyOpaqueDraw;

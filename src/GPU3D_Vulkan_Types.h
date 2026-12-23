@@ -270,7 +270,7 @@ struct VkPipelineKey
     u32 ColorWrite : 1;    // all four channels or none
     u32 AttrMask : 4;      // VkAttrMask
     u32 Stencil : 4;       // VkStencil
-    u32 TexPlane : 1;      // scene: every texel is in the heap's color plane, so the shader needs no other way to get one
+    u32 TexPlane : 1;      // scene, in the likeliest keys: every texel is in the heap's color plane, so the shader has no other way to get one
     u32 Unused : 6;        // 0
 
     [[nodiscard]] u32 Packed() const noexcept
