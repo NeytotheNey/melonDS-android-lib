@@ -13,14 +13,33 @@ layout(location = 4) in uint vEdgeInfo;
 
 void main()
 {
-    fColor = vec4(vColor);
-    fTexcoord = vec2(vTexcoord);
-    fPolygonAttr = vPolygonAttr;
+    int attr = vPolygonAttr.x;
+
+    // precise, so the four builds and OpenGL's shader round alike; without it NVIDIA moves some vertices by a subpixel
+    precise vec4 fpos;
+    // positions are in 1 / (1 << VkScene::PosFrac) target pixels, which uPosScale undoes
+    fpos.xy = (((vec2(vPosition.xy) * uPosScale) * 2.0) / uScreenSize) - 1.0;
 #ifdef WBUFFER
-    fZ = uDepthBias;
+    // z is 0, the near plane, so only the fragment shader's depth counts
+    int zshift = (attr >> 16) & 0x1F;
+    fpos.z = 0.0;
+    fZ = (float(vPosition.z << zshift) + uDepthBias) / 16777216.0;
+#else
+    // The shift is at most 8 here; it drops bits 0-3 and 20-23.
+    int zshift = (attr >> 16) & 0xF;
+    uint zlow = uint((attr & 0xF) | ((attr >> 16) & 0xF0));
+    // clip space z goes from 0 to w, not from -w to w as in OpenGL
+    fpos.z = (float((vPosition.z << zshift) | zlow) + uDepthBias) / 16777216.0;
 #endif
+    fpos.w = float(vPosition.w) / 65536.0;
+    fpos.xyz *= fpos.w;
+
+    fColor = vec4(vColor) / vec4(255.0, 255.0, 255.0, 31.0);
+    fTexcoord = vec2(vTexcoord) / 16.0;
+    fPolygonAttr = vPolygonAttr;
 #ifdef EDGE_MARK
     fEdgeInfo = vEdgeInfo;
 #endif
-    gl_Position = vec4(vec2(vPosition.xy) * uPosScale, 0.0, 1.0);
+
+    gl_Position = fpos;
 }
