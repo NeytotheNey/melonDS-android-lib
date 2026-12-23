@@ -35,7 +35,7 @@ class VulkanSharing;
 class VulkanSharedImage
 {
 public:
-    // Waits up to a second for GL to be done with it; the caller has waited for the last submit into it.
+    // The caller has waited for the last submit into it; Windows waits up to a second for GL, Android's driver keeps the memory for GL.
     ~VulkanSharedImage();
     VulkanSharedImage(const VulkanSharedImage&) = delete;
     VulkanSharedImage& operator=(const VulkanSharedImage&) = delete;
@@ -51,7 +51,7 @@ public:
     // Right after a submit that worked; false after Fail.
     bool AfterSubmit();
 
-    // Binds Texture to the active unit, also when it returns false after Fail; GL waits for the render once, and never after a failure.
+    // Binds Texture to the active unit, also when it returns false after Fail; GL waits once per render, on the GPU without a limit on Android, never after a failure.
     bool BindForGL();
     // GL has read the image for the last time so far, once per Blit that bound it; false after Fail.
     bool EndGLUse();

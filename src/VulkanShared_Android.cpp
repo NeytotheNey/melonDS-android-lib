@@ -42,6 +42,7 @@ constexpr const char* kDeviceExtensions[] = {VK_ANDROID_EXTERNAL_MEMORY_ANDROID_
 constexpr VkImageUsageFlags kImageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 constexpr VkExternalMemoryHandleTypeFlagBits kMemoryHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
 constexpr VkExternalSemaphoreHandleTypeFlagBits kSemaphoreHandle = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+constexpr EGLTimeKHR kReadWaitNs = 1000000000;
 constexpr VkImageSubresourceRange kWholeImage {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
 bool HasWord(const char* list, const char* word)
@@ -125,7 +126,7 @@ struct VulkanSharedImage::Native
     static bool ImportMemory(VulkanSharedImage& image);
     static bool CreateSemaphores(VulkanSharedImage& image);
     static bool CreateTexture(VulkanSharedImage& image);
-    static bool ImportLastRead(VulkanSharedImage& image);
+    static bool ImportLastRead(VulkanSharedImage& image, VkSemaphore& wait);
     static bool WaitInGL(VulkanSharedImage& image);
 };
 
@@ -240,8 +241,8 @@ bool VulkanSharedImage::Native::CreateTexture(VulkanSharedImage& image)
     return error == GL_NO_ERROR || device.Fail(VulkanError::Other, "the shared image's texture", (int)error);
 }
 
-// Hands GL's last read to Released, for the next submit to wait for.
-bool VulkanSharedImage::Native::ImportLastRead(VulkanSharedImage& image)
+// Hands GL's last read to Released and sets wait to it, for the next submit; wait stays as it is when the read is already done.
+bool VulkanSharedImage::Native::ImportLastRead(VulkanSharedImage& image, VkSemaphore& wait)
 {
     VulkanDevice& device = image.Sharing.Device;
     const VulkanSharing::Native& sharing = *image.Sharing.N;
@@ -253,10 +254,13 @@ bool VulkanSharedImage::Native::ImportLastRead(VulkanSharedImage& image)
         fd = sharing.DupNativeFenceFd(sharing.Display, image.N->LastRead);
     }
     const EGLint error = eglGetError();
+    // a driver may have no fd for a read that is already done
+    const bool done = fd == EGL_NO_NATIVE_FENCE_FD_ANDROID
+        && eglClientWaitSyncKHR(sharing.Display, image.N->LastRead, 0, kReadWaitNs) == EGL_CONDITION_SATISFIED_KHR;
     eglDestroySyncKHR(sharing.Display, image.N->LastRead);
     image.N->LastRead = EGL_NO_SYNC_KHR;
     if (fd == EGL_NO_NATIVE_FENCE_FD_ANDROID)
-        return device.Fail(VulkanError::Other, "eglDupNativeFenceFDANDROID", error);
+        return done || device.Fail(VulkanError::Other, "eglDupNativeFenceFDANDROID", error);
 
     const VkImportSemaphoreFdInfoKHR info {VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, nullptr, image.N->Released,
         VK_SEMAPHORE_IMPORT_TEMPORARY_BIT, kSemaphoreHandle, fd};
@@ -264,6 +268,8 @@ bool VulkanSharedImage::Native::ImportLastRead(VulkanSharedImage& image)
     // Vulkan owns it only when the import worked
     if (result != VK_SUCCESS)
         (void)close(fd);
+    else
+        wait = image.N->Released;
     return device.Check(result, "vkImportSemaphoreFdKHR");
 }
 
@@ -335,12 +341,8 @@ bool VulkanSharedImage::BeforeSubmit(VkSemaphore& wait, VkSemaphore& signal)
     wait = signal = VK_NULL_HANDLE;
     if (Sharing.Device.HasFailed())
         return false;
-    if (N->LastRead != EGL_NO_SYNC_KHR)
-    {
-        if (!Native::ImportLastRead(*this))
-            return false;
-        wait = N->Released;
-    }
+    if (N->LastRead != EGL_NO_SYNC_KHR && !Native::ImportLastRead(*this, wait))
+        return false;
     signal = N->Drawn;
     return true;
 }
