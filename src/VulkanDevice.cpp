@@ -526,7 +526,7 @@ VulkanDevice::~VulkanDevice()
 
 bool VulkanDevice::Fail(VulkanError kind, const char* where, int code)
 {
-    TimedOut |= kind == VulkanError::Timeout;
+    MayBeInUse |= kind == VulkanError::Timeout;
     if (!HasFailed())
     {
         Error = kind;
@@ -543,7 +543,10 @@ bool VulkanDevice::Check(VkResult result, const char* where)
 
 bool VulkanDevice::WaitFence(VkFence fence, const char* where)
 {
-    return Check(Vk.vkWaitForFences(Device, 1, &fence, VK_TRUE, kWaitNs), where);
+    const VkResult result = Vk.vkWaitForFences(Device, 1, &fence, VK_TRUE, kWaitNs);
+    // out of memory for example says nothing about the GPU, only a lost device is done with everything
+    MayBeInUse |= result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST;
+    return Check(result, where);
 }
 
 int VulkanDevice::FindMemoryType(u32 typeBits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred) const noexcept
