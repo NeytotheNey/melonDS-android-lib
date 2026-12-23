@@ -235,6 +235,13 @@ void AddLine(VkScene& scene, const PositionMap& map, VkScenePolygon& out, u32 nu
         out.NumIndices++;
         AddVertex(scene, map, out, j, attr);
     }
+
+    // one index alone would pair with the batch's next line; OpenGL leaves it in
+    if (out.NumIndices == 1)
+    {
+        scene.NumIndices--;
+        out.NumIndices = 0;
+    }
 }
 
 // A fan around the first vertex.
