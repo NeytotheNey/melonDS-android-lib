@@ -32,6 +32,8 @@ constexpr u32 kTextureRows = 512, kPaletteRows = 48;
 constexpr u32 kTextureSize = kTextureRows * kWidth, kPaletteSize = kPaletteRows * kWidth * 2;
 // what a bit of VkTextureDirty stands for
 constexpr u32 kChunkSize = 512;
+constexpr u32 kRecordsStart = kTextureSize + kPaletteSize, kColorsStart = kRecordsStart + VkTexelHeap::kFrameTexels * sizeof(u32);
+constexpr u32 kStagingSize = kColorsStart + VkTexelHeap::kFrameTexels * sizeof(u16);
 
 // Copies the rows with a changed chunk, or all, into staging from byte base on and lists each run of them; returns the number of runs.
 template <u32 Size>
@@ -61,6 +63,22 @@ u32 StageRows(const NonStupidBitField<Size>& dirty, bool all, const u8* memory, 
     return numRuns;
 }
 
+// Copies what the heap decoded into staging from byte base on and lists the rectangles.
+template <class Texel>
+void StageTexels(const VkTexelHeap::Decoded<Texel>& decoded, const VulkanBuffer& staging, u32 base, std::vector<VkBufferImageCopy>& copies)
+{
+    memcpy((u8*)staging.Mapped + base, decoded.Texels.get(), decoded.NumTexels * sizeof(Texel));
+    for (const VkTexelHeap::Rect& rect : decoded.Rects)
+        copies.push_back({base + rect.First * sizeof(Texel), 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {(s32)rect.X, (s32)rect.Y, 0},
+            {rect.Width, rect.Height, 1}});
+}
+
+VkImageMemoryBarrier Barrier(VkImage image, VkAccessFlags fromAccess, VkImageLayout from, VkAccessFlags toAccess, VkImageLayout to)
+{
+    return {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, fromAccess, toAccess, from, to, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image,
+        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+}
+
 }
 
 bool VulkanTextures::Create(VulkanDevice& device)
@@ -71,9 +89,11 @@ bool VulkanTextures::Create(VulkanDevice& device)
     // the format has blue in the DS's red bits
     constexpr VkComponentMapping swapped {VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A};
     bool ok = device.CreateImage(Memory, kWidth, kTextureRows, VK_FORMAT_R8_UINT, usage, VK_IMAGE_ASPECT_COLOR_BIT)
-        && device.CreateImage(Palette, kWidth, kPaletteRows, VK_FORMAT_A1R5G5B5_UNORM_PACK16, usage, VK_IMAGE_ASPECT_COLOR_BIT, swapped);
+        && device.CreateImage(Palette, kWidth, kPaletteRows, VK_FORMAT_A1R5G5B5_UNORM_PACK16, usage, VK_IMAGE_ASPECT_COLOR_BIT, swapped)
+        && device.CreateImage(HeapRecords, VkTexelHeap::kWidth, VkTexelHeap::kRows, VK_FORMAT_R8G8B8A8_UINT, usage, VK_IMAGE_ASPECT_COLOR_BIT)
+        && device.CreateImage(HeapColors, VkTexelHeap::kWidth, VkTexelHeap::kRows, VK_FORMAT_A1R5G5B5_UNORM_PACK16, usage, VK_IMAGE_ASPECT_COLOR_BIT, swapped);
     for (VulkanBuffer& staging : Staging)
-        ok = ok && device.CreateBuffer(staging, kTextureSize + kPaletteSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VulkanDevice::BufferKind::Upload);
+        ok = ok && device.CreateBuffer(staging, kStagingSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VulkanDevice::BufferKind::Upload);
     return ok;
 }
 
@@ -83,6 +103,8 @@ void VulkanTextures::Destroy()
         return;
     Device->DestroyImage(Memory);
     Device->DestroyImage(Palette);
+    Device->DestroyImage(HeapRecords);
+    Device->DestroyImage(HeapColors);
     for (VulkanBuffer& staging : Staging)
         Device->DestroyBuffer(staging);
     Device = nullptr;
@@ -100,7 +122,7 @@ void VulkanTextures::Upload(VkCommandBuffer cmd, u32 frame, const u8* texture, c
 
     // only fragment shaders read the images, so the first barrier waits for the earlier frames' and the second holds back this one's
     u32 numBarriers = 0;
-    VkImageMemoryBarrier before[2], after[2];
+    VkImageMemoryBarrier before[2], after[4];
     for (const auto& upload : uploads)
     {
         if (!upload.NumRuns)
@@ -112,16 +134,46 @@ void VulkanTextures::Upload(VkCommandBuffer cmd, u32 frame, const u8* texture, c
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, upload.Image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     }
-    Fresh = false;
     if (!numBarriers)
         return;
+    u32 numAfter = numBarriers;
+    // the shaders can read the heap before it has anything
+    if (Fresh)
+        for (const VulkanImage* image : {&HeapRecords, &HeapColors})
+            after[numAfter++] = Barrier(image->Image, 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    Fresh = false;
 
     const VulkanApi& vk = Device->Vk;
     vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, numBarriers, before);
     for (const auto& upload : uploads)
         if (upload.NumRuns)
             vk.vkCmdCopyBufferToImage(cmd, staging.Buffer, upload.Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, upload.NumRuns, upload.Runs);
-    vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, numBarriers, after);
+    vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, numAfter, after);
+}
+
+void VulkanTextures::UploadHeap(VkCommandBuffer cmd, u32 frame, const VkTexelHeap& heap)
+{
+    const VulkanBuffer& staging = Staging[frame];
+    HeapCopies.clear();
+    StageTexels(heap.Records, staging, kRecordsStart, HeapCopies);
+    const u32 numRecords = (u32)HeapCopies.size();
+    StageTexels(heap.Colors, staging, kColorsStart, HeapCopies);
+    const u32 numColors = (u32)HeapCopies.size() - numRecords;
+
+    const VulkanApi& vk = Device->Vk;
+    const struct { VkImage Image; const VkBufferImageCopy* Copies; u32 NumCopies; } uploads[]
+        {{HeapRecords.Image, HeapCopies.data(), numRecords}, {HeapColors.Image, HeapCopies.data() + numRecords, numColors}};
+    for (const auto& upload : uploads)
+    {
+        if (!upload.NumCopies)
+            continue;
+        constexpr VkImageLayout reading = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, writing = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        const VkImageMemoryBarrier before = Barrier(upload.Image, 0, reading, VK_ACCESS_TRANSFER_WRITE_BIT, writing);
+        const VkImageMemoryBarrier after = Barrier(upload.Image, VK_ACCESS_TRANSFER_WRITE_BIT, writing, VK_ACCESS_SHADER_READ_BIT, reading);
+        vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &before);
+        vk.vkCmdCopyBufferToImage(cmd, staging.Buffer, upload.Image, writing, upload.NumCopies, upload.Copies);
+        vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &after);
+    }
 }
 
 }

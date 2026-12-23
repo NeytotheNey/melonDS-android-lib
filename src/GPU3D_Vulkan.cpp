@@ -385,11 +385,16 @@ VkSceneInput VulkanRenderer::State::SceneInput(const GPU& gpu) const noexcept
     input.Seams = gpu.GLSeams;
     input.EdgeMark = gpu.GLEdgeMark != 0;
     input.EdgeSkip = gpu.GLEdgeSkip != 0;
+    input.NoDiscard = gpu.GLNoDiscard != 0;
+    input.Scan = (gpu.GLNoDiscard & 2) ? TextureScan.get() : nullptr;
+    input.Heap = gpu.GLTexCache != 0 ? TexelHeap.get() : nullptr;
     return input;
 }
 
 bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirty)
 {
+    TextureScan->BeginFrame(gpu.VRAMFlat_Texture, dirty);
+    TexelHeap->BeginFrame(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
     const VkSceneInput input = SceneInput(gpu);
     BuildVkScene(input, *Scene);
     BuildVkDrawList(*Scene, *Draws);
@@ -403,6 +408,7 @@ bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirt
         return false;
     Frames.Upload(*frame, *Scene);
     Textures.Upload(frame->Cmd, frame->Index, gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
+    Textures.UploadHeap(frame->Cmd, frame->Index, *TexelHeap);
 
     VulkanSharedImage& image = *Images[frame->Index];
     image.RecordAcquire(frame->Cmd);

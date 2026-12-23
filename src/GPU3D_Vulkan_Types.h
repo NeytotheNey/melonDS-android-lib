@@ -43,11 +43,16 @@ struct VkSceneVertex
     u8 Color[4];      // location 1, uvec4: RGB of 0 to 255, the polygon's alpha of 0 to 31
     s16 TexCoord[2];  // location 2, ivec2
     u32 Attr;         // location 3, ivec3.x: polygon attributes, bit 8 facing, bit 9 W-buffer, and VkPackDepth's bits
-    u32 TexWord;      // location 3, ivec3.y: TexParam's low 16 bits, the texture's address / 8
+    u32 TexWord;      // location 3, ivec3.y: TexParam's low 16 bits, the texture's address / 8, or kVkTexWordHeap's
     u32 TexAttr;      // location 3, ivec3.z: TexParam >> 16 | TexPalette << 16
 };
 static_assert(sizeof(VkSceneVertex) == 28);
 static_assert(offsetof(VkSceneVertex, Color) == 8 && offsetof(VkSceneVertex, TexCoord) == 12 && offsetof(VkSceneVertex, Attr) == 16);
+
+// VkSceneVertex::TexWord of a texture in the texel heap; the low 22 bits are its first texel there.
+constexpr u32 kVkTexWordHeap = 0x40000000;
+constexpr u32 kVkTexWordColor = 0x400000;  // in the color plane too
+constexpr u32 kVkTexWordAlpha = 0x800000;  // whose alpha is in the records
 
 // Set 0 binding 0, a std140 uniform buffer (uConfig in shaders_vk/Common.glsl); colors are v / 31 in R, G, B order.
 struct VkSceneConfig
@@ -257,7 +262,7 @@ struct VkPipelineKey
     u32 WBuffer : 1;       // scene: the build that writes the depth itself
     u32 Mode : 2;          // scene: VkRenderMode
     u32 EdgeMark : 1;      // scene: the build that writes attribute G, for VkRenderMode_Opaque only
-    u32 NoDiscard : 1;     // reserved
+    u32 NoDiscard : 1;     // scene, Z-buffered and opaque: no pixel can be see-through, so the depth test can come before the shader
     u32 Lines : 1;         // line list, else triangle list
     u32 DepthCompare : 3;  // VkCompare; VkCompare_Always without DepthWrite turns the test off
     u32 DepthWrite : 1;
@@ -265,7 +270,8 @@ struct VkPipelineKey
     u32 ColorWrite : 1;    // all four channels or none
     u32 AttrMask : 4;      // VkAttrMask
     u32 Stencil : 4;       // VkStencil
-    u32 Unused : 7;        // 0
+    u32 TexPlane : 1;      // scene, in the likeliest keys: every texel is in the heap's color plane, so the shader has no other way to get one
+    u32 Unused : 6;        // 0
 
     [[nodiscard]] u32 Packed() const noexcept
     {
@@ -311,6 +317,9 @@ struct VkTextureDirty
     bool PaletteChanged = false;
 };
 
+class VkTextureScan;
+class VkTexelHeap;
+
 // All that BuildVkScene reads, so a test can fill it without a GPU; pointers are the caller's and only read during the call.
 struct VkSceneInput
 {
@@ -347,6 +356,13 @@ struct VkSceneInput
     bool EdgeMark = true;
     bool EdgeSkip = true;
 
+    // GPU::GLNoDiscard: opaque polygons that can't be see-through draw without a discard; Scan finds more of them, null for none
+    bool NoDiscard = false;
+    VkTextureScan* Scan = nullptr;
+
+    // GPU::GLTexCache: decodes the textures ahead, null for none
+    VkTexelHeap* Heap = nullptr;
+
     [[nodiscard]] int TargetLeft() const noexcept { return (TargetWidth - 256) / 2 + TargetShiftX; }
     [[nodiscard]] int TargetTop() const noexcept { return TargetMargin + TargetShiftY; }
 };
@@ -359,6 +375,11 @@ constexpr u32 kVkMaxSkirtIndices = PolygonRAMSize * 24;
 constexpr u32 kVkMaxIndices = PolygonRAMSize * 30 + kVkMaxSkirtIndices;
 constexpr u32 kVkMaxEdges = PolygonRAMSize * 10;
 static_assert(kVkMaxVertices <= 65536 && kVkMaxEdges <= 65536);
+
+// VkScenePolygon::RenderKey's bit for VkPipelineKey::NoDiscard.
+constexpr u32 kVkRenderKeyNoDiscard = 0x8000;
+// And the one for VkPipelineKey::TexPlane.
+constexpr u32 kVkRenderKeyTexPlane = 0x40000;
 
 struct VkScenePolygon
 {

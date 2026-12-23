@@ -32,6 +32,7 @@
 #include "GPU3D_Vulkan_Record.h"
 #include "GPU3D_Vulkan_Scene.h"
 #include "GPU3D_Vulkan_Targets.h"
+#include "GPU3D_Vulkan_TexScan.h"
 #include "GPU3D_Vulkan_Textures.h"
 #include "GPU_OpenGL.h"
 #include "GPU_Pace.h"
@@ -86,6 +87,8 @@ struct VulkanRenderer::State
     VulkanFrames Frames;
     VulkanReadback Readback;
     VulkanTargets Targets;
+    std::unique_ptr<VkTextureScan> TextureScan = std::make_unique<VkTextureScan>();
+    std::unique_ptr<VkTexelHeap> TexelHeap = std::make_unique<VkTexelHeap>();
     std::unique_ptr<VkScene> Scene = std::make_unique<VkScene>();
     std::unique_ptr<VkDrawList> Draws = std::make_unique<VkDrawList>();
 
