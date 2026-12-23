@@ -36,7 +36,7 @@ class VulkanRenderer : public Renderer3D
 {
 public:
     // Null when Vulkan or the GL context lacks something, which is logged; nothing is left behind then.
-    static std::unique_ptr<VulkanRenderer> New() noexcept;
+    static std::unique_ptr<VulkanRenderer> New(bool highPriority) noexcept;
     ~VulkanRenderer() override;
 
     // Whether this device can run it, for the settings: any thread, no GL context; takes tens of ms, so the caller keeps the answer.

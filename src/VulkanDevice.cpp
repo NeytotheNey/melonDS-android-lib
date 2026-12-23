@@ -37,6 +37,7 @@ namespace
 {
 
 constexpr u32 kMaxGpus = 16;
+constexpr u32 kVendorNvidia = 0x10de;
 constexpr const char* kValidationLayer = "VK_LAYER_KHRONOS_validation";
 
 // What stopped a step of the setup, for VulkanDevice::Fail or IsSupported's log; Where is null when nothing did.
@@ -52,6 +53,8 @@ struct Gpu
 {
     VkPhysicalDevice Physical = VK_NULL_HANDLE;
     u32 QueueFamily = 0;
+    // VulkanDeviceOptions::HighPriority can be asked for
+    bool HasPriority = false;
     VulkanCaps Caps;
 };
 
@@ -383,6 +386,8 @@ Problem CheckGpu(const VulkanApi& vk, VkPhysicalDevice physical, bool share, Vul
         problem = ReadLimits(vk, physical, gpu.Caps);
     if (!problem.Where && share)
         problem = CheckSharing(vk, physical, extensions);
+    // NVIDIA's Windows driver crashes in vkCreateDevice where it should refuse a high priority
+    gpu.HasPriority = gpu.Caps.VendorID != kVendorNvidia && HasExtension(extensions, VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME);
     return problem;
 }
 
@@ -422,11 +427,44 @@ Problem PickGpu(const VulkanApi& vk, VkInstance instance, const VulkanDeviceOpti
     return problem;
 }
 
+// features and queueNext are pNext chains; device is only set when it worked.
+VkResult CreateDevice(const VulkanApi& vk, const Gpu& gpu, const void* features, const std::vector<const char*>& extensions, const void* queueNext,
+                      VkDevice& device)
+{
+    const float priority = 1;
+    const VkDeviceQueueCreateInfo queue {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, queueNext, 0, gpu.QueueFamily, 1, &priority};
+    VkDeviceCreateInfo info {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, features};
+    info.queueCreateInfoCount = 1;
+    info.pQueueCreateInfos = &queue;
+    info.enabledExtensionCount = (u32)extensions.size();
+    info.ppEnabledExtensionNames = extensions.data();
+    VkDevice made = VK_NULL_HANDLE;
+    const VkResult result = vk.vkCreateDevice(gpu.Physical, &info, nullptr, &made);
+    if (result == VK_SUCCESS)
+        device = made;
+    return result;
+}
+
+// False when the driver can't or won't, whatever its reason, and the caller then makes a device as without the option.
+bool CreateHighPriorityDevice(const VulkanApi& vk, const Gpu& gpu, const void* features, std::vector<const char*> extensions, VkDevice& device)
+{
+    VkResult result = VK_ERROR_EXTENSION_NOT_PRESENT;
+    if (gpu.HasPriority)
+    {
+        extensions.push_back(VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME);
+        const VkDeviceQueueGlobalPriorityCreateInfoEXT high {VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT, nullptr,
+            VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT};
+        result = CreateDevice(vk, gpu, features, extensions, &high, device);
+    }
+    Log(LogLevel::Info, "VKPRIORITY asked for high, got %s (%d)\n", result == VK_SUCCESS ? "high" : "the default", result);
+    return result == VK_SUCCESS;
+}
+
 // The device with its functions; device is set on a problem after its creation too.
-Problem MakeDevice(VulkanApi& vk, const Gpu& gpu, bool share, VkDevice& device)
+Problem MakeDevice(VulkanApi& vk, const Gpu& gpu, const VulkanDeviceOptions& options, VkDevice& device)
 {
     std::vector<const char*> extensions;
-    if (share)
+    if (options.ShareWithGL)
     {
         u32 count = 0;
         const char* const* names = VulkanSharing::DeviceExtensions(count);
@@ -454,17 +492,12 @@ Problem MakeDevice(VulkanApi& vk, const Gpu& gpu, bool share, VkDevice& device)
         optional.Add(optional.ClampZeroOne);
     }
 
-    const float priority = 1;
-    const VkDeviceQueueCreateInfo queue {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, gpu.QueueFamily, 1, &priority};
-    VkDeviceCreateInfo info {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &optional.Features};
-    info.queueCreateInfoCount = 1;
-    info.pQueueCreateInfos = &queue;
-    info.enabledExtensionCount = (u32)extensions.size();
-    info.ppEnabledExtensionNames = extensions.data();
-    VkDevice made = VK_NULL_HANDLE;
-    if (const Problem problem = ProblemOf(vk.vkCreateDevice(gpu.Physical, &info, nullptr, &made), "vkCreateDevice"); problem.Where)
-        return problem;
-    device = made;
+    if (!options.HighPriority || !CreateHighPriorityDevice(vk, gpu, &optional.Features, extensions, device))
+    {
+        const Problem problem = ProblemOf(CreateDevice(vk, gpu, &optional.Features, extensions, nullptr, device), "vkCreateDevice");
+        if (problem.Where)
+            return problem;
+    }
     const char* missing = vk.LoadDevice(device);
     return missing ? Missing(missing) : Problem {};
 }
@@ -514,7 +547,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::New(const VulkanDeviceOptions& optio
     if (!problem.Where)
         problem = PickGpu(vk, device->Instance, options, gpu);
     if (!problem.Where)
-        problem = MakeDevice(vk, gpu, options.ShareWithGL, device->Device);
+        problem = MakeDevice(vk, gpu, options, device->Device);
     if (problem.Where)
     {
         device->Fail(problem.Kind, problem.Where, problem.Code);

@@ -60,6 +60,8 @@ struct VulkanDeviceOptions
     bool Validation = false;
     // the best one to use, so that tests reach the others
     VulkanDepthRange DepthRange = VulkanDepthRange::Control;
+    // asks for a queue the GPU prefers over other programs' work; without it where the driver says no
+    bool HighPriority = false;
 };
 
 struct VulkanCaps

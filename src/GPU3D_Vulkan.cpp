@@ -41,9 +41,10 @@ VulkanRenderer::State::~State()
     PaceFences.Drop();
 }
 
-std::unique_ptr<VulkanRenderer> VulkanRenderer::New() noexcept
+std::unique_ptr<VulkanRenderer> VulkanRenderer::New(bool highPriority) noexcept
 {
     VulkanDeviceOptions options;
+    options.HighPriority = highPriority;
 #if defined(MELONADE_DEBUG_TOOLS) || !defined(NDEBUG)
     // Android's debug builds and the desktop's; only where the layer is installed
     options.Validation = true;
