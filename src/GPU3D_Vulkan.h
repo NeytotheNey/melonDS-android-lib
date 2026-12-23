@@ -50,6 +50,7 @@ public:
     [[nodiscard]] const char* GetFailure() const noexcept;
 
     // As GLRenderer's of the same names; a scale or view that doesn't fit the GPU gets the largest that does.
+    // After the first, a scale only shows in GetScaleFactor and GetOutputScale from the next render on, like the view in GetOutputWidth.
     void SetRenderSettings(int scale) noexcept;
     [[nodiscard]] int GetScaleFactor() const noexcept;
     void SetOutputNeed(const GPU& gpu, int frontendNeed) noexcept;
@@ -83,6 +84,8 @@ public:
 
     bool NeedsShaderCompile() override;
     void ShaderCompileStep(int& current, int& count) override;
+    // Writes the pipelines made since the last time to the cache file, for a paused app, which can be killed; nothing without new ones.
+    void SavePipelineCache();
 
 private:
     // GPU3D_Vulkan_Internal.h

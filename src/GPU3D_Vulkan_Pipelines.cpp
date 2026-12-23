@@ -408,6 +408,7 @@ struct VulkanPipelines::State
     VkPipelineCache Cache = VK_NULL_HANDLE;
     std::string CachePath;
     size_t SavedSize = 0;  // of the driver's data in the file
+    bool Unsaved = false;  // pipelines were made since the last SaveCache
     std::unordered_map<u32, VkPipeline> Pipelines;  // by VkPipelineKey::Packed
     std::vector<VkPipelineKey> Likely;
     size_t LikelyDone = 0;
@@ -437,8 +438,9 @@ bool VulkanPipelines::State::OpenCache(const std::string& path)
 // If it grew; a write that fails only costs time at the next start.
 void VulkanPipelines::State::SaveCache()
 {
-    if (!Cache || CachePath.empty() || Device->HasFailed())
+    if (!Unsaved || !Cache || CachePath.empty() || Device->HasFailed())
         return;
+    Unsaved = false;
     size_t size = 0;
     if (Device->Vk.vkGetPipelineCacheData(Device->Device, Cache, &size, nullptr) != VK_SUCCESS || size <= SavedSize
         || size > kMaxCacheBytes - sizeof(CacheHeader))
@@ -542,6 +544,7 @@ VkPipeline VulkanPipelines::Get(VkPipelineKey key)
         return VK_NULL_HANDLE;
     }
     S->Pipelines.emplace(key.Packed(), pipeline);
+    S->Unsaved = true;
     return pipeline;
 }
 
@@ -561,6 +564,11 @@ void VulkanPipelines::CompileStep(int& current, int& count)
     }
     current = (int)S->LikelyDone;
     count = (int)S->Likely.size();
+}
+
+void VulkanPipelines::Save()
+{
+    S->SaveCache();
 }
 
 VkDescriptorSet VulkanPipelines::AllocateSet(VkSet set)

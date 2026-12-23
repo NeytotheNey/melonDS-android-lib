@@ -63,6 +63,8 @@ public:
     // Always false after a failure, as the frontend loops on it.
     [[nodiscard]] bool NeedsCompile() const noexcept;
     void CompileStep(int& current, int& count);
+    // Writes the cache file if pipelines were made since the last time and it grew; a few ms.
+    void Save();
 
     // A set of SetLayouts[set] for the caller to write, freed by Destroy; null after Fail; there is room for 8 in all.
     VkDescriptorSet AllocateSet(VkSet set);

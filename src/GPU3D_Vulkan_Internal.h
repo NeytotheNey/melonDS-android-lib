@@ -100,6 +100,8 @@ struct VulkanRenderer::State
 
     // 0 before the first SetRenderSettings
     int ScaleFactor = 0;
+    // the scale the next render sizes the targets for
+    int RequestedScale = 0;
     int RequestedViewWidth = 256;
     int RequestedViewMargin = 0;
     int ViewWidth = 256;
