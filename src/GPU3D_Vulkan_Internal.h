@@ -21,6 +21,7 @@
 #ifndef GPU3D_VULKAN_INTERNAL_H
 #define GPU3D_VULKAN_INTERNAL_H
 
+#include <algorithm>
 #include <optional>
 
 #include "GPU3D_Vulkan.h"
@@ -33,19 +34,53 @@
 #include "GPU3D_Vulkan_Targets.h"
 #include "GPU3D_Vulkan_Textures.h"
 #include "GPU_OpenGL.h"
+#include "GPU_Pace.h"
 #include "VulkanDevice.h"
 #include "VulkanShared.h"
 
 namespace melonDS
 {
 
+// The time the emulator thread spent in one kind of call, for the VKPACE line.
+struct VkCallTime
+{
+    s64 Ns = 0;
+    s64 MaxNs = 0;
+
+    [[nodiscard]] double Ms() const noexcept { return Ns / 1e6; }
+    [[nodiscard]] double MaxMs() const noexcept { return MaxNs / 1e6; }
+};
+
+// Adds the time until it goes out of scope.
+class VkCallTimer
+{
+public:
+    explicit VkCallTimer(VkCallTime& time) noexcept : Time(time), StartNs(PaceFenceQueue::NowNs()) {}
+    ~VkCallTimer()
+    {
+        const s64 ns = PaceFenceQueue::NowNs() - StartNs;
+        Time.Ns += ns;
+        Time.MaxNs = std::max(Time.MaxNs, ns);
+    }
+    VkCallTimer(const VkCallTimer&) = delete;
+    VkCallTimer& operator=(const VkCallTimer&) = delete;
+
+private:
+    VkCallTime& Time;
+    const s64 StartNs;
+};
+
 // Destroyed from the bottom up, so each part goes before what it was made from.
 struct VulkanRenderer::State
 {
+    ~State();
+
     std::optional<GLCompositor> Compositor {GLCompositor::New()};
     std::unique_ptr<VulkanDevice> Device;
     std::unique_ptr<VulkanSharing> Sharing;
     std::unique_ptr<VulkanSharedImage> Images[kVkFrames];
+    // the picture from before a resize that failed, else null
+    std::unique_ptr<VulkanSharedImage> LastImage;
     VulkanPipelines Pipelines;
     VulkanTextures Textures;
     VulkanFrames Frames;
@@ -53,6 +88,73 @@ struct VulkanRenderer::State
     VulkanTargets Targets;
     std::unique_ptr<VkScene> Scene = std::make_unique<VkScene>();
     std::unique_ptr<VkDrawList> Draws = std::make_unique<VkDrawList>();
+
+    // what a Blit shows: the image submitted last, null before the first targets
+    VulkanSharedImage* Shown = nullptr;
+    // the compositor bound Shown in this Blit
+    bool Bound = false;
+
+    // the smaller of Vulkan's and OpenGL's limits, as the compositor's output has to fit too
+    int MaxTargetWidth = 0;
+    int MaxTargetHeight = 0;
+
+    // 0 before the first SetRenderSettings
+    int ScaleFactor = 0;
+    int RequestedViewWidth = 256;
+    int RequestedViewMargin = 0;
+    int ViewWidth = 256;
+    int ViewMargin = 0;
+    int TargetWidth = 256;
+    int TargetMargin = 0;
+    // GPU::OutputCap: what SetOutputNeed last worked out
+    int OutputNeed = 0;
+    bool OutputAnyRatio = false;
+
+    // new targets or a reset, so an unchanged scene is drawn too
+    bool TargetsChanged = true;
+    bool TexMemDirtyAll = true;
+    int SeamsDrawn = 0;
+
+    // GPU::GLPace: as GLRenderer's, a fence per unfinished Blit
+    PaceFenceQueue PaceFences {500000000, GL_SYNC_FLUSH_COMMANDS_BIT};
+    struct
+    {
+        s64 StartNs = 0;
+        u32 Blits = 0, Renders = 0, Same = 0;
+        u32 Waits = 0, Timeouts = 0, Stale = 0;
+        int MaxPending = 0;
+        VkCallTime Pace;      // WaitForPace
+        VkCallTime Begin;     // the fence of the render before the last
+        VkCallTime GLDone;    // BeforeSubmit, which on Windows waits for GL
+        VkCallTime Submit;    // the submit and AfterSubmit
+        VkCallTime Handoff;   // BindForGL and EndGLUse
+        VkCallTime Readback;  // GetLine(0)
+    } Log;
+
+    [[nodiscard]] bool TargetFits(int width, int scale) const noexcept;
+    [[nodiscard]] bool MarginFits(int margin, int scale) const noexcept;
+    [[nodiscard]] bool ScaleFits(int scale) const noexcept;
+    [[nodiscard]] int FitScale(int scale) const noexcept;
+    int ResolveViewWidth(int width, int scale) noexcept;
+    [[nodiscard]] int ResolveViewMargin(int margin, int width, int scale) const noexcept;
+    int FrameTargetWidth(const GPU& gpu) noexcept;
+    [[nodiscard]] int FrameTargetMargin(const GPU& gpu, int targetWidth) const noexcept;
+
+    // These return false after a failure.
+    bool ResizeTargets(int scale, int width, int margin);
+    bool MakeTargets(int width, int height);
+    bool ClearPicture();
+    bool SubmitFrame(VkFrame& frame, VulkanSharedImage& image);
+    bool DrawFrame(const GPU& gpu, const VkTextureDirty& dirty);
+
+    void SyncTextureMemory(GPU& gpu, VkTextureDirty& dirty);
+    bool NeedsDraw(const GPU& gpu, const VkTextureDirty& dirty) noexcept;
+    [[nodiscard]] VkSceneInput SceneInput(const GPU& gpu) const noexcept;
+
+    void ResetCompositor() noexcept;
+    void UpdatePace(const GPU& gpu) noexcept;
+    void WaitForPace() noexcept;
+    void LogPace(const GPU& gpu) noexcept;
 };
 
 }
