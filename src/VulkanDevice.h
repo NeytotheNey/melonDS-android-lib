@@ -140,7 +140,7 @@ public:
     VkInstance Instance = VK_NULL_HANDLE;
     VkPhysicalDevice Physical = VK_NULL_HANDLE;
     VkDevice Device = VK_NULL_HANDLE;
-    // one graphics queue, for all submits
+    // one queue for graphics and compute, for all submits
     VkQueue Queue = VK_NULL_HANDLE;
     u32 QueueFamily = 0;
     VulkanCaps Caps;

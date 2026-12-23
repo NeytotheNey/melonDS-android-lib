@@ -414,7 +414,7 @@ bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirt
     image.RecordAcquire(frame->Cmd);
     if (!RecordVkScene(*Device, Pipelines, Targets, *frame, *Scene, *Draws))
         return false;
-    Readback.Record(*frame, image.Image, input.TargetLeft(), input.TargetTop(), ScaleFactor);
+    Readback.Record(*frame, image.Image, image.View, input.TargetLeft(), input.TargetTop(), ScaleFactor);
     image.RecordRelease(frame->Cmd);
     return SubmitFrame(*frame, image);
 }

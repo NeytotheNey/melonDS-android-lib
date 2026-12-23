@@ -35,20 +35,29 @@ public:
     VulkanReadback(const VulkanReadback&) = delete;
     VulkanReadback& operator=(const VulkanReadback&) = delete;
 
-    // A 256x192 image and a buffer per frame; false after Fail. device outlives this.
+    // A pipeline of its own and a buffer per frame; false after Fail. device outlives this.
     bool Create(VulkanDevice& device);
     // The GPU has to be done with them; nothing without Create.
     void Destroy();
 
-    // Records the nearest sample of each native pixel, from DS pixel (left, top) of color on; color stays in COLOR_ATTACHMENT_OPTIMAL.
-    void Record(const VkFrame& frame, VkImage color, int left, int top, int scale);
+    // Records a texel for each native pixel, from DS pixel (left, top) of color on; color is sampled and stays in COLOR_ATTACHMENT_OPTIMAL.
+    void Record(const VkFrame& frame, VkImage color, VkImageView view, int left, int top, int scale);
 
-    // Renderer3D::GetLine, owned here and never null; line 0 waits for the last frame recorded, but not after a failure, which keeps the picture before.
+    // Renderer3D::GetLine, owned here and never null; line 0 waits for the last frame recorded; after a failure it keeps the picture before, at once.
     u32* GetLine(int line);
 
 private:
+    bool MakePipeline();
+    bool MakeSets();
+
     VulkanDevice* Device = nullptr;
-    VulkanImage Native;
+    VkDescriptorSetLayout SetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout Layout = VK_NULL_HANDLE;
+    VkPipeline Pipeline = VK_NULL_HANDLE;
+    VkDescriptorPool Pool = VK_NULL_HANDLE;
+    // 0 the frame's color image, written by each Record, and 1 its buffer
+    VkDescriptorSet Sets[kVkFrames] {};
+    // the pixels as GetLine has them
     VulkanBuffer Buffers[kVkFrames];
     // the frame Record had last, which outlives this; null before the first
     const VkFrame* Last = nullptr;
