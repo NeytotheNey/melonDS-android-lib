@@ -109,7 +109,7 @@ class VulkanDevice
 public:
     // Null when any part is missing, which is logged; with ShareWithGL the GL context has to be current.
     static std::unique_ptr<VulkanDevice> New(const VulkanDeviceOptions& options);
-    // Whether some GPU here can run the renderer: any thread, no GL context, takes tens of ms, and the caller keeps the answer.
+    // Whether some GPU here can run the renderer: any thread, no GL context, takes up to a few hundred ms, and the caller keeps the answer.
     static bool IsSupported();
     // Leaves everything in place when CanDestroy is false.
     ~VulkanDevice();
@@ -120,6 +120,14 @@ public:
     bool Fail(VulkanError kind, const char* where, int code = 0);
     // true for VK_SUCCESS, else fails with the kind of result.
     bool Check(VkResult result, const char* where);
+    // Check for a call that makes handle, which has no defined value when it fails and is null then.
+    template <class Handle>
+    bool CheckMade(VkResult result, Handle& handle, const char* where)
+    {
+        if (result != VK_SUCCESS)
+            handle = {};
+        return Check(result, where);
+    }
     [[nodiscard]] bool HasFailed() const noexcept { return Error != VulkanError::None; }
     [[nodiscard]] VulkanError GetError() const noexcept { return Error; }
     // The first failure's where, or an empty string.
@@ -127,9 +135,11 @@ public:
     // False after a wait that failed with the device not lost: every Destroy in the renderer then leaves its Vulkan objects alone.
     [[nodiscard]] bool CanDestroy() const noexcept { return !MayBeInUse; }
 
-    // Waits up to kWaitNs, also after an earlier failure; false after Fail.
+    // Waits up to kWaitNs kWaitTries times, also after an earlier failure; false after Fail.
     bool WaitFence(VkFence fence, const char* where);
     static constexpr u64 kWaitNs = 1000000000;
+    // more than once, as a PC that slept during a wait or a slow driver isn't a GPU that hangs
+    static constexpr int kWaitTries = 2;
 
     // All GPU memory goes through these two, the shared images' as well, so that GetAllocatedBytes has it; FreeMemory takes null.
     VkResult AllocateMemory(const VkMemoryAllocateInfo& info, VkDeviceMemory& memory);

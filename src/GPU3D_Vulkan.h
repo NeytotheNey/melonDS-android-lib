@@ -39,7 +39,7 @@ public:
     static std::unique_ptr<VulkanRenderer> New(bool highPriority) noexcept;
     ~VulkanRenderer() override;
 
-    // Whether this device can run it, for the settings: any thread, no GL context; takes tens of ms, so the caller keeps the answer.
+    // Whether this device can run it, for the settings: any thread, no GL context; takes up to a few hundred ms, so the caller keeps the answer.
     [[nodiscard]] static bool IsSupported() noexcept;
     // The GPU memory Vulkan holds now, with the images shared with OpenGL, for the frontend's display: any thread.
     [[nodiscard]] static u64 GetGpuMemoryBytes() noexcept;

@@ -42,7 +42,7 @@ constexpr const char* kDeviceExtensions[] = {VK_ANDROID_EXTERNAL_MEMORY_ANDROID_
 constexpr VkImageUsageFlags kImageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 constexpr VkExternalMemoryHandleTypeFlagBits kMemoryHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
 constexpr VkExternalSemaphoreHandleTypeFlagBits kSemaphoreHandle = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
-constexpr EGLTimeKHR kReadWaitNs = 1000000000;
+constexpr EGLTimeKHR kReadWaitNs = VulkanDevice::kWaitNs * VulkanDevice::kWaitTries;
 constexpr VkImageSubresourceRange kWholeImage {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
 bool HasWord(const char* list, const char* word)

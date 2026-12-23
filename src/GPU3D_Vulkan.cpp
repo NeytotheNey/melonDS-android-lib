@@ -278,6 +278,8 @@ bool VulkanRenderer::State::MakeTargets(int width, int height)
     if (!Frames.WaitAll())
         return false;
 
+    // before the new images, as both sizes together can be too much; the picture on show only needs its color image
+    Targets.Destroy();
     std::unique_ptr<VulkanSharedImage> last;
     for (auto& image : Images)
     {

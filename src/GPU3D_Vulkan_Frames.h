@@ -60,13 +60,13 @@ public:
     // The GPU has to be done with them (WaitAll); nothing without Create.
     void Destroy();
 
-    // The other frame than the last, once its last submit is done (up to a second), with its command buffer begun; null after Fail.
+    // The other frame than the last, once its last submit is done (WaitFence), with its command buffer begun; null after Fail.
     VkFrame* Begin();
     // Copies the scene's valid vertices, edge info, edges, indices and config into the frame's buffers.
     void Upload(VkFrame& frame, const VkScene& scene);
     // Ends and submits the command buffer; wait, at the color attachment stage, and signal can be null; false after Fail.
     bool Submit(VkFrame& frame, VkSemaphore wait, VkSemaphore signal);
-    // Waits for every submit, up to a second each; false after Fail.
+    // Waits for every submit (WaitFence); false after Fail.
     bool WaitAll();
 
     VkFrame Frames[kVkFrames];
