@@ -41,6 +41,8 @@ public:
 
     // Whether this device can run it, for the settings: any thread, no GL context; takes tens of ms, so the caller keeps the answer.
     [[nodiscard]] static bool IsSupported() noexcept;
+    // The GPU memory Vulkan holds now, with the images shared with OpenGL, for the frontend's display: any thread.
+    [[nodiscard]] static u64 GetGpuMemoryBytes() noexcept;
     // The file the compiled pipelines are kept in, empty for none; set before New.
     static void SetPipelineCachePath(const std::string& path);
 
