@@ -257,7 +257,7 @@ struct VkPipelineKey
     u32 WBuffer : 1;       // scene: the build that writes the depth itself
     u32 Mode : 2;          // scene: VkRenderMode
     u32 EdgeMark : 1;      // scene: the build that writes attribute G, for VkRenderMode_Opaque only
-    u32 NoDiscard : 1;     // reserved
+    u32 NoDiscard : 1;     // scene, Z-buffered and opaque: no pixel can be see-through, so the depth test can come before the shader
     u32 Lines : 1;         // line list, else triangle list
     u32 DepthCompare : 3;  // VkCompare; VkCompare_Always without DepthWrite turns the test off
     u32 DepthWrite : 1;
@@ -311,6 +311,8 @@ struct VkTextureDirty
     bool PaletteChanged = false;
 };
 
+class VkTextureScan;
+
 // All that BuildVkScene reads, so a test can fill it without a GPU; pointers are the caller's and only read during the call.
 struct VkSceneInput
 {
@@ -347,6 +349,10 @@ struct VkSceneInput
     bool EdgeMark = true;
     bool EdgeSkip = true;
 
+    // GPU::GLNoDiscard: opaque polygons that can't be see-through draw without a discard; Scan finds more of them, null for none
+    bool NoDiscard = false;
+    VkTextureScan* Scan = nullptr;
+
     [[nodiscard]] int TargetLeft() const noexcept { return (TargetWidth - 256) / 2 + TargetShiftX; }
     [[nodiscard]] int TargetTop() const noexcept { return TargetMargin + TargetShiftY; }
 };
@@ -359,6 +365,9 @@ constexpr u32 kVkMaxSkirtIndices = PolygonRAMSize * 24;
 constexpr u32 kVkMaxIndices = PolygonRAMSize * 30 + kVkMaxSkirtIndices;
 constexpr u32 kVkMaxEdges = PolygonRAMSize * 10;
 static_assert(kVkMaxVertices <= 65536 && kVkMaxEdges <= 65536);
+
+// VkScenePolygon::RenderKey's bit for VkPipelineKey::NoDiscard.
+constexpr u32 kVkRenderKeyNoDiscard = 0x8000;
 
 struct VkScenePolygon
 {

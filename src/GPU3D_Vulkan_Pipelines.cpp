@@ -361,9 +361,9 @@ VkResult MakeModule(const VulkanDevice& device, const Shader& shader, VkShaderMo
 VkResult MakePipeline(const VulkanDevice& device, VkPipelineKey key, const VkShaderModule (&modules)[2], VkPipelineLayout layout,
                       VkRenderPass pass, VkPipelineCache cache, VkPipeline& pipeline)
 {
-    const s32 mode = (s32)key.Mode;
-    constexpr VkSpecializationMapEntry entry {0, 0, sizeof(mode)};
-    const VkSpecializationInfo constants {1, &entry, sizeof(mode), &mode};
+    const s32 fragment[] = {(s32)key.Mode, (s32)key.NoDiscard};
+    constexpr VkSpecializationMapEntry entries[] = {{0, 0, sizeof(s32)}, {2, sizeof(s32), sizeof(s32)}};
+    const VkSpecializationInfo constants {std::size(entries), entries, sizeof(fragment), fragment};
     // W-buffered draws write their depth in the fragment shader, which no range changes
     const VulkanDepthRange range = key.Program == VkProgram_Scene && !key.WBuffer ? device.Caps.DepthRange : VulkanDepthRange::ZeroToOne;
     constexpr VkSpecializationMapEntry rangeEntry {1, 0, sizeof(range)};

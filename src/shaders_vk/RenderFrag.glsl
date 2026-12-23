@@ -3,6 +3,9 @@
 #define RENDER_VARYING in
 #include "Common.glsl"
 
+// VkPipelineKey::NoDiscard
+layout(constant_id = 2) const int uNoDiscard = 0;
+
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oAttr;
 
@@ -200,7 +203,7 @@ void main()
         if (uRenderMode == kOpaque)
         {
             // opaque pixels
-            if (col.a < 30.5/31.0) discard;
+            if (uNoDiscard == 0 && col.a < 30.5/31.0) discard;
 
             oAttr.r = float((fPolygonAttr.x >> 24) & 0x3F) / 63.0;
 #ifdef EDGE_MARK

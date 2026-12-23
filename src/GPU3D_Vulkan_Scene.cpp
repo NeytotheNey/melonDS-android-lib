@@ -19,6 +19,7 @@
 // The polygons' vertices, indices and render keys, and the frame's constants
 
 #include "GPU3D_Vulkan_Scene.h"
+#include "GPU3D_Vulkan_TexScan.h"
 
 #include <algorithm>
 #include <iterator>
@@ -172,6 +173,23 @@ u32 RenderKey(const Polygon& polygon)
     return key;
 }
 
+// Whether all its pixels have alpha 31, as GLRenderer's NoDiscardClass.
+bool CantDiscard(const VkSceneInput& input, const Polygon& polygon)
+{
+    if (polygon.Translucent || polygon.IsShadowMask || polygon.IsShadow || ((polygon.Attr >> 16) & 0x1F) != 31)
+        return false;
+    const u32 format = TextureFormat(polygon.TexParam);
+    // untextured, or a decal, which keeps the polygon's alpha
+    if (!(input.DispCnt & (1<<0)) || format == 0 || ((polygon.Attr >> 4) & 0x3) == 1)
+        return true;
+    // the formats with an alpha for each texel
+    if (format == 1 || format == 6)
+        return false;
+    if (format <= 4 && !(polygon.TexParam & (1<<29)))
+        return true;
+    return input.Scan && input.Scan->IsOpaque(polygon.TexParam);
+}
+
 // The polygons to draw; false when none of them has an opaque draw.
 bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
 {
@@ -191,6 +209,9 @@ bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
         out = {};
         out.PolyData = polygon;
         out.RenderKey = RenderKey(*polygon);
+        // W-buffered shaders write the depth, so the test can't come first anyway
+        if (input.NoDiscard && !scene.WBuffer && CantDiscard(input, *polygon))
+            out.RenderKey |= kVkRenderKeyNoDiscard;
         out.TexWord = polygon->TexParam & 0xFFFF;
         out.Lines = polygon->Type == 1;
     }

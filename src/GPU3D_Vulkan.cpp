@@ -385,11 +385,14 @@ VkSceneInput VulkanRenderer::State::SceneInput(const GPU& gpu) const noexcept
     input.Seams = gpu.GLSeams;
     input.EdgeMark = gpu.GLEdgeMark != 0;
     input.EdgeSkip = gpu.GLEdgeSkip != 0;
+    input.NoDiscard = gpu.GLNoDiscard != 0;
+    input.Scan = (gpu.GLNoDiscard & 2) ? TextureScan.get() : nullptr;
     return input;
 }
 
 bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirty)
 {
+    TextureScan->BeginFrame(gpu.VRAMFlat_Texture, dirty);
     const VkSceneInput input = SceneInput(gpu);
     BuildVkScene(input, *Scene);
     BuildVkDrawList(*Scene, *Draws);

@@ -44,6 +44,8 @@ struct FrameKeys
 
 u32 PolygonID(u32 attr) { return (attr >> 24) & 0x3F; }
 
+bool NoDiscard(const VkScenePolygon& polygon) { return (polygon.RenderKey & kVkRenderKeyNoDiscard) != 0; }
+
 // Its opaque texels are drawn as opaque pixels first.
 bool NeedsOpaque(u32 attr) { return (attr & 0x001F0000) == 0x001F0000; }
 
@@ -62,10 +64,11 @@ VkPipelineKey SceneKey(const FrameKeys& frame, bool lines, VkRenderMode mode, Vk
 // Depth-equal is less or equal, on a polygon moved forward by the DS's margin.
 VkCompare PolygonCompare(u32 attr) { return attr & kAttrDepthEqual ? VkCompare_LessEqual : VkCompare_Less; }
 
-VkPipelineKey OpaqueKey(const FrameKeys& frame, bool lines, u32 attr, VkStencil stencil)
+VkPipelineKey OpaqueKey(const FrameKeys& frame, bool lines, u32 attr, VkStencil stencil, bool noDiscard = false)
 {
     VkPipelineKey key = SceneKey(frame, lines, VkRenderMode_Opaque, PolygonCompare(attr), stencil);
     key.EdgeMark = frame.EdgeMark;
+    key.NoDiscard = noDiscard;
     key.DepthWrite = 1;
     key.ColorWrite = 1;
     key.AttrMask = VkAttrMask_PolyID | VkAttrMask_Edge | (frame.Fog ? (u32)VkAttrMask_Fog : 0);
@@ -212,7 +215,7 @@ void DrawListBuilder::OpaquePass()
 
         const u32 attr = polygon.PolyData->Attr;
         const u32 end = BatchEnd(i);
-        AddPolygons(OpaqueKey(Frame, polygon.Lines, attr, VkStencil_Opaque), PolygonBias(attr), i, end);
+        AddPolygons(OpaqueKey(Frame, polygon.Lines, attr, VkStencil_Opaque, NoDiscard(polygon)), PolygonBias(attr), i, end);
         i = end;
     }
 }
@@ -230,7 +233,7 @@ void DrawListBuilder::SkirtPass()
         u32 numIndices = 0;
         for (u32 j = i; j < end; j++)
             numIndices += Scene.Polygons[j].NumSkirtIndices;
-        AddIndexed(OpaqueKey(Frame, false, attr, VkStencil_Skirt), PolygonID(attr), PolygonBias(attr), polygon.FirstSkirtIndex, numIndices);
+        AddIndexed(OpaqueKey(Frame, false, attr, VkStencil_Skirt, NoDiscard(polygon)), PolygonID(attr), PolygonBias(attr), polygon.FirstSkirtIndex, numIndices);
         i = end;
     }
 }
@@ -428,10 +431,14 @@ void AddAllKeys(KeyList& list)
 
         if (!frame.Blends && !write)
         {
-            list.Add(OpaqueKey(frame, lines, attr, VkStencil_Opaque));
-            // BuildVkSkirt leaves out lines and depth-equal polygons
-            if (!lines && !equal)
-                list.Add(OpaqueKey(frame, lines, attr, VkStencil_Skirt));
+            for (const bool noDiscard : {false, true})
+            {
+                if (noDiscard && frame.WBuffer) continue;
+                list.Add(OpaqueKey(frame, lines, attr, VkStencil_Opaque, noDiscard));
+                // BuildVkSkirt leaves out lines and depth-equal polygons
+                if (!lines && !equal)
+                    list.Add(OpaqueKey(frame, lines, attr, VkStencil_Skirt, noDiscard));
+            }
         }
         if (frame.EdgeMark) continue;
 
