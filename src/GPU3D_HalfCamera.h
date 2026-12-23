@@ -46,6 +46,16 @@ public:
 
     [[nodiscard]] int GetMode() const noexcept { return Mode; }
 
+    // Scenes last 2 VBlanks, or 3 now and then where a game slips; a game at 60 FPS swaps on neighboring ones.
+    static constexpr u32 LockVBlanks = 8;
+    [[nodiscard]] static constexpr bool IsSwapRhythmSteady(u32 history, u32 numVBlanks) noexcept
+    {
+        const u32 mask = (1u << numVBlanks) - 1;
+        const u32 swaps = history & mask;
+        const u32 gaps = ~history & mask;
+        return (swaps & (swaps >> 1)) == 0 && (gaps & (gaps >> 1) & (gaps >> 2)) == 0;
+    }
+
     // a FIFO word as it starts executing
     void Record(u8 command, u32 param) noexcept
     {
@@ -86,16 +96,23 @@ private:
 
     static constexpr u32 MaxRecords = 1u << 18;
 
-    // the swaps are on every other frame, 8 VBlanks in a row, ending with this one
-    static constexpr u32 LockMask = 0xFF;
-    static constexpr u32 LockPattern = 0x55;
     // VBlanks after a capture with no in-between scenes, as a game that captures will likely do it again
     static constexpr u32 CaptureHoldFrames = 16;
+
+    // Mode 4: a load of a skinned model's matrix, which is part of its object.
+    enum class SkinLoad : u8
+    {
+        None,
+        // another load replaces it before it's stored, so only its 3x3 is used, for normals
+        Normals,
+        Position,
+    };
 
     struct RecordEntry
     {
         u32 Param;
         u8 Command;
+        SkinLoad Skin = SkinLoad::None;
     };
 
     enum Reason : u32
@@ -116,6 +133,18 @@ private:
     struct GeometryState;
     struct SceneInfo;
 
+    // Mode 4: a moving object being replayed and where its partner's next command is in the last scene's records.
+    struct ObjectPair
+    {
+        u32 Index = 0;
+        u32 EndIndex = 0;
+        u32 PlaceIndex = 0;
+        u32 PartnerStart = 0;
+        u32 PartnerIndex = 0;
+        u32 PartnerEnd = 0;
+        bool IsPartnerPositionMode = true;
+    };
+
     struct Totals
     {
         u32 VBlanks, Scenes, Replays, Interpolated;
@@ -135,6 +164,9 @@ private:
     };
 
     void Analyze(SceneInfo& scene);
+    void FindObjects(SceneInfo& scene);
+    [[nodiscard]] bool IsMultiplyNext(u32 index) const noexcept;
+    [[nodiscard]] SkinLoad FindSkinLoad(u32 index, u32 matrixMode) const noexcept;
     void FindMoving(const SceneInfo& current, const SceneInfo& previous);
     [[nodiscard]] Reason Decide(const SceneInfo& current, const SceneInfo& previous) const;
     bool Replay(const SceneInfo& current, const SceneInfo& previous);
@@ -145,9 +177,11 @@ private:
     void LogPairs(const SceneInfo& current, const SceneInfo& previous) const;
     void MatchMoving(const SceneInfo& current, const SceneInfo& previous);
     bool PairBatch(u32 movingIndex, const SceneInfo& current, const SceneInfo& previous);
+    bool StartObjectPair(u32 movingIndex, const SceneInfo& current, const SceneInfo& previous, ObjectPair& pair);
+    bool MoveObjectMatrix(u32 recordIndex, ObjectPair& pair, std::array<u32, 16>& words);
     void FixReadbackLoad(u32 recordIndex);
     void CountDiagnostics(const SceneInfo& current, const SceneInfo& previous);
-    [[nodiscard]] bool IsNearOnScreen(const s32* clip, const s32* wordsA, const s32* wordsB, double maxX, double maxY) const;
+    [[nodiscard]] bool IsNearOnScreen(const s32* clip, const s32* translationA, const s32* translationB, double maxX, double maxY) const;
     bool ShowReplayedScene();
     void RestoreRealScene();
     void LogScene(const SceneInfo& current, const SceneInfo& previous, Reason reason) const;
@@ -163,6 +197,8 @@ private:
     std::unique_ptr<GPU3D> Shadow;
 
     std::unique_ptr<RecordEntry[]> Records;
+    // the last scene's, whose object matrices are still what the game sent
+    std::unique_ptr<RecordEntry[]> PreviousRecords;
     u32 NumRecords = 0;
     bool IsOverflowed = false;
 
@@ -178,7 +214,7 @@ private:
     u32 NumMovingCurrent = 0;
     u32 NumMovingPrevious = 0;
     u32 PairCursor = 0;
-    // Mode 4: per moving batch, its partner or -1, the tier, and whether rotation alone excluded a candidate.
+    // Mode 4: per moving batch, its partner or -1, the tier, and whether distance alone excluded a candidate.
     struct PairCandidate
     {
         s64 Distance;
@@ -187,7 +223,6 @@ private:
     };
     std::unique_ptr<s16[]> PartnerCurrent;
     std::unique_ptr<u8[]> PartnerTier;
-    std::unique_ptr<bool[]> PartnerRotationFar;
     std::unique_ptr<bool[]> PartnerTooFar;
     std::unique_ptr<std::array<s32, 16>[]> BatchClips;
     struct KeyEntry
