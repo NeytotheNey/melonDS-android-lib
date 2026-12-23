@@ -57,7 +57,7 @@ struct VkSceneConfig
     u32 Pad0;
     float ToonColors[32][4];  // a stays 0
     float EdgeColors[8][4];   // a stays 0
-    float FogColor[4];
+    float FogColor[4];        // R, G, B, A, but the fog's blend constant is B, G, R, A, like the color image
     float FogDensity[34][4];  // density / 127 in the first of each four
     u32 FogOffset;
     u32 FogShift;
@@ -250,7 +250,7 @@ enum VkAttrMask : u32
     VkAttrMask_Tag = 1 << 3,     // A, reserved: the depth resolve's tags
 };
 
-// All that picks a pipeline; the stencil masks and reference, blend constants, viewport and scissor are dynamic.
+// All that picks a pipeline, 0 in fields its program doesn't use; stencil masks and reference, blend constants, viewport and scissor are dynamic.
 struct VkPipelineKey
 {
     u32 Program : 3;       // VkProgram
@@ -277,6 +277,28 @@ struct VkPipelineKey
     bool operator!=(const VkPipelineKey& other) const noexcept { return Packed() != other.Packed(); }
 };
 static_assert(sizeof(VkPipelineKey) == 4 && VkStencil_Count <= 16 && VkBlend_Count <= 8);
+
+// The final pass's edge marking pipeline, the same key for building it ahead and for drawing.
+inline VkPipelineKey VkEdgeKey() noexcept
+{
+    VkPipelineKey key {};
+    key.Program = VkProgram_Edge;
+    key.DepthCompare = VkCompare_Always;
+    key.Blend = VkBlend_Edge;
+    key.ColorWrite = 1;
+    return key;
+}
+
+// And its fog pipeline; alphaOnly is DISP3DCNT bit 6.
+inline VkPipelineKey VkFogKey(bool alphaOnly) noexcept
+{
+    VkPipelineKey key {};
+    key.Program = VkProgram_Fog;
+    key.DepthCompare = VkCompare_Always;
+    key.Blend = alphaOnly ? VkBlend_FogAlpha : VkBlend_Fog;
+    key.ColorWrite = 1;
+    return key;
+}
 
 // ---- a frame's input
 

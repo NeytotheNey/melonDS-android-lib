@@ -60,6 +60,7 @@ public:
     VkPipeline Get(VkPipelineKey key);
 
     // Whether the likely pipelines still have to be made, and one step of it with the steps done and their number.
+    // Always false after a failure, as the frontend loops on it.
     [[nodiscard]] bool NeedsCompile() const noexcept;
     void CompileStep(int& current, int& count);
 
@@ -72,6 +73,8 @@ public:
     VkPipelineLayout Layout = VK_NULL_HANDLE;
     // nearest and clamped, in every combined image sampler of the layouts as an immutable sampler
     VkSampler NearestSampler = VK_NULL_HANDLE;
+
+    // The passes carry every external dependency, also between two frames in flight; both scene passes have the same, so pipelines fit both.
 
     // 0 color (in COLOR_ATTACHMENT_OPTIMAL before and after), 1 attributes, 2 depth and stencil; clears all three and only keeps color.
     VkRenderPass ScenePass = VK_NULL_HANDLE;
