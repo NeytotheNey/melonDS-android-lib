@@ -35,7 +35,7 @@ static constexpr u32 MaxLoads = 64;
 static constexpr u32 MaxLoadUses = 4096;
 static constexpr u32 MaxBatches = 1024;
 static constexpr u32 MaxReadbackLoads = 256;
-// a character is one quad, this leaves room for a sprite made of a few
+// Modes 2 and 3: a character is one quad, this leaves room for a sprite made of a few.
 static constexpr u32 MaxBatchVertices = 32;
 
 // Cameras must be close for a lerp: a rotation word moving 1/8 (about 7 degrees) or a translation word moving 64 is a cut.
@@ -99,6 +99,76 @@ static u32 NextReadbackStep(u32 step, u8 command, u32 param)
         return 5;
     return command == 0x10 && matrixMode == 0 ? 1 : 0;
 }
+
+static bool IsMultiply(u8 command)
+{
+    return command >= 0x18 && command <= 0x1C;
+}
+
+// where a matrix command's translation starts in its words, or -1
+static s32 TranslationOffset(u8 command)
+{
+    switch (command)
+    {
+    case 0x17:
+    case 0x19: return 9;
+    case 0x18: return 12;
+    case 0x1C: return 0;
+    default: return -1;
+    }
+}
+
+static bool IsCameraLike(const s32* words, const s32* camera)
+{
+    for (u32 i = 0; i < 12; i++)
+    {
+        if (WordDistance(words[i], camera[i]) > (i < 9 ? MaxNearRotation : MaxTranslationStep))
+            return false;
+    }
+    return true;
+}
+
+// Takes a view position from one scene's camera to where the other scene's camera sees the same place.
+struct CameraStep
+{
+    double Rotation[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    const s32* From;
+    const s32* To;
+
+    CameraStep(const s32* from, const s32* to) : From(from), To(to)
+    {
+        const s32* m = from;
+        double inverse[9];
+        for (u32 i = 0; i < 3; i++)
+        {
+            for (u32 j = 0; j < 3; j++)
+            {
+                const u32 a = (j + 1) % 3, b = (j + 2) % 3, p = (i + 1) % 3, q = (i + 2) % 3;
+                inverse[i * 3 + j] = (double)m[a * 3 + p] * m[b * 3 + q] - (double)m[a * 3 + q] * m[b * 3 + p];
+            }
+        }
+        const double determinant = m[0] * inverse[0] + m[1] * inverse[3] + m[2] * inverse[6];
+        if (determinant == 0.0)
+            return;
+
+        for (u32 i = 0; i < 3; i++)
+        {
+            for (u32 j = 0; j < 3; j++)
+                Rotation[i * 3 + j] = (inverse[i * 3] * to[j] + inverse[i * 3 + 1] * to[3 + j] + inverse[i * 3 + 2] * to[6 + j]) / determinant;
+        }
+    }
+
+    void Apply(const s32* position, s32* result) const
+    {
+        for (u32 j = 0; j < 3; j++)
+        {
+            double sum = To[9 + j];
+            for (u32 i = 0; i < 3; i++)
+                sum += ((double)position[i] - From[9 + i]) * Rotation[i * 3 + j];
+            result[j] = (s32)std::clamp(sum, -2147483648.0, 2147483647.0);
+        }
+    }
+};
 
 // what replay needs from the GPU3D at the start of a scene. the same names as there, for CopyGeometry
 struct HalfCamera::GeometryState
@@ -185,20 +255,24 @@ struct HalfCamera::SceneInfo
         u32 Load;
     };
 
+    // Modes 2 and 3: the few vertices after an MTX_MULT_4x3. Mode 4: a whole object, see FindObjects.
     struct Batch
     {
         u64 Key; // the words and the shape
         u64 Shape;
-        u32 Index; // of the MTX_MULT_4x3's first word in the records
+        u32 Index; // of its first matrix command's first word in the records
         u32 EndIndex; // of the record that closed it
         s32 Words[12];
         s32 Load;
         u32 Vertices;
-        // Mode 4: what it is drawn with, from its first vertex; attributes omit alpha and texture omits its VRAM address.
-        u32 Attr;
-        u32 TexFormat;
-        u32 TexAddress;
-        u32 Palette;
+        // Mode 4: the command that places it, whose translation is in Words.
+        u32 PlaceIndex;
+        bool IsLoad;
+        // Mode 4: hashes of all it is drawn with; attributes omit alpha and polygon ID, texture omits its VRAM address.
+        u64 Attr;
+        u64 TexFormat;
+        u64 TexAddress;
+        u64 Palette;
         u32 ReadbackLoads;
     };
 
@@ -240,12 +314,12 @@ HalfCamera::HalfCamera(GPU3D& gpu, int mode, bool isQuiet) :
     IsQuiet(isQuiet),
     Shadow(new GPU3D(gpu.NDS, GPU3D::ShadowTag {})),
     Records(new RecordEntry[MaxRecords]),
+    PreviousRecords(new RecordEntry[MaxRecords]),
     Start(new GeometryState),
     MovingCurrent(new u16[MaxBatches]),
     MovingPrevious(new u16[MaxBatches]),
     PartnerCurrent(new s16[MaxBatches]),
     PartnerTier(new u8[MaxBatches]),
-    PartnerRotationFar(new bool[MaxBatches]),
     PartnerTooFar(new bool[MaxBatches]),
     BatchClips(new std::array<s32, 16>[MaxBatches]),
     IsExtra(new bool[MaxBatches]),
@@ -365,6 +439,7 @@ void HalfCamera::OnSwap()
         LogPairs(current, previous);
 
     Bank ^= 1;
+    std::swap(Records, PreviousRecords);
 }
 
 void HalfCamera::OnSceneStart()
@@ -410,10 +485,6 @@ void HalfCamera::Analyze(SceneInfo& scene)
     bool isPendingListed = false;
     s32 pendingLoad = NoLoad;
 
-    u32 currentAttr = Start->PolygonAttr;
-    u32 currentTexParam = Start->TexParam;
-    u32 currentPalette = Start->TexPalette;
-
     u32 i = 0;
 
     bool isBatchOpen = false;
@@ -430,9 +501,6 @@ void HalfCamera::Analyze(SceneInfo& scene)
                 batch.Key = batch.Shape;
                 for (s32 word : batch.Words)
                     batch.Key = Mix(batch.Key, (u32)word);
-                // mode 4: what's drawn counts too, so a character on the exact spot of a tuft isn't taken for it
-                if (Mode >= 4)
-                    batch.Key = Mix(Mix(Mix(Mix(batch.Key, batch.Attr), batch.TexFormat), batch.TexAddress), batch.Palette);
                 scene.Batches[scene.NumBatches++] = batch;
             }
             else
@@ -533,11 +601,7 @@ void HalfCamera::Analyze(SceneInfo& scene)
         case 0x17:
             if (isPositionMode)
             {
-                // In mode 4 a billboard's load belongs to the batch its placement started, and that matrix is paired.
-                if (!(isReadbackLoad && Mode >= 4))
-                    closeBatch();
-                else if (isBatchOpen)
-                    batch.ReadbackLoads++;
+                closeBatch();
 
                 isPendingListed = isReadbackLoad && scene.NumReadbackLoads < MaxReadbackLoads;
                 if (isPendingListed)
@@ -599,7 +663,7 @@ void HalfCamera::Analyze(SceneInfo& scene)
             break;
 
         case 0x19:
-            if (isPositionMode && Mode >= 2)
+            if (isPositionMode && (Mode == 2 || Mode == 3))
             {
                 closeBatch();
                 isBatchOpen = true;
@@ -610,18 +674,6 @@ void HalfCamera::Analyze(SceneInfo& scene)
                 for (u32 j = 0; j < 12; j++)
                     batch.Words[j] = (s32)Records[i + j].Param;
             }
-            break;
-
-        case 0x29:
-            currentAttr = param;
-            break;
-
-        case 0x2A:
-            currentTexParam = param;
-            break;
-
-        case 0x2B:
-            currentPalette = param;
             break;
 
         case 0x40:
@@ -647,16 +699,7 @@ void HalfCamera::Analyze(SceneInfo& scene)
                 scene.NoLoadVertices++;
             // The shape is primitive type and vertex count, not scale or vertex words, which animation frames change.
             if (isBatchOpen)
-            {
-                if (batch.Vertices == 0)
-                {
-                    batch.Attr = currentAttr & ~0x001F0000u;
-                    batch.TexFormat = currentTexParam & 0xFFFF0000u;
-                    batch.TexAddress = currentTexParam & 0xFFFFu;
-                    batch.Palette = currentPalette;
-                }
                 batch.Vertices++;
-            }
             break;
 
         default:
@@ -679,20 +722,15 @@ void HalfCamera::Analyze(SceneInfo& scene)
         for (u32 j = 0; j < scene.NumLoads; j++)
         {
             SceneInfo::Load& load = scene.Loads[j];
-            if (!load.Is4x3)
-                continue;
-
-            load.IsCameraLike = true;
-            for (u32 k = 0; k < 9; k++)
-                load.IsCameraLike = load.IsCameraLike && WordDistance(load.Words[k], top->Words[k]) <= MaxNearRotation;
-            for (u32 k = 9; k < 12; k++)
-                load.IsCameraLike = load.IsCameraLike && WordDistance(load.Words[k], top->Words[k]) <= MaxTranslationStep;
+            load.IsCameraLike = load.Is4x3 && IsCameraLike(load.Words, top->Words);
         }
     }
 
     scene.IsValid = true;
 
-    if (Mode >= 2)
+    if (Mode >= 4)
+        FindObjects(scene);
+    else if (Mode >= 2)
     {
         // only batches over the camera can be characters
         u32 kept = 0;
@@ -709,6 +747,247 @@ void HalfCamera::Analyze(SceneInfo& scene)
         scene.NumBatches = kept;
         std::sort(scene.BatchKeys.begin(), scene.BatchKeys.begin() + kept);
     }
+}
+
+// Whether the command after the one ending at index is an MTX_MULT_4x3, past the NOPs of a packed write.
+bool HalfCamera::IsMultiplyNext(u32 index) const noexcept
+{
+    while (index < NumRecords && Records[index].Command == 0x00)
+        index++;
+    return index < NumRecords && Records[index].Command == 0x19;
+}
+
+// Mode 4: an object lasts from the first multiply on the bare camera, or a load of its own, until the camera is back.
+void HalfCamera::FindObjects(SceneInfo& scene)
+{
+    scene.NumBatches = 0;
+    const SceneInfo::Load* camera = scene.Top();
+    if (!camera || !camera->Is4x3)
+        return;
+
+    std::array<bool, 32> isBareStack {};
+    bool isBareCamera = false;
+    s32 stackPointer = Start->PosMatrixStackPointer;
+    u32 matrixMode = Start->MatrixMode;
+    u32 readbackStep = 0;
+
+    u32 currentAttr = Start->PolygonAttr;
+    u32 currentTexParam = Start->TexParam;
+    u32 currentPalette = Start->TexPalette;
+    bool isStateNew = true;
+
+    bool isOpen = false;
+    bool hasPlace = false;
+    SceneInfo::Batch object {};
+
+    auto close = [&](u32 index)
+    {
+        if (isOpen && object.Vertices > 0)
+        {
+            if (scene.NumBatches < MaxBatches)
+            {
+                object.EndIndex = index;
+                object.Shape = Mix(object.Shape, object.Vertices);
+                // what's drawn counts too, so a character on the exact spot of a tuft isn't taken for it
+                for (u64 part : { object.Shape, object.Attr, object.TexFormat, object.TexAddress, object.Palette })
+                    object.Key = Mix(object.Key, part);
+                scene.BatchKeys[scene.NumBatches] = object.Key;
+                scene.Batches[scene.NumBatches++] = object;
+            }
+            else
+                Total.BatchOverflows++;
+        }
+        isOpen = false;
+    };
+
+    auto open = [&](u32 index, bool isLoad)
+    {
+        close(index);
+        isOpen = true;
+        hasPlace = false;
+        isStateNew = true;
+        object = {};
+        object.Index = index;
+        object.PlaceIndex = index;
+        object.IsLoad = isLoad;
+        object.Key = HashSeed;
+        object.Shape = HashSeed;
+    };
+
+    // The shape is the matrix commands, the primitives and the vertex counts between them, not what animation changes.
+    auto addToShape = [&](u8 command, u32 value)
+    {
+        if (isOpen)
+            object.Shape = Mix(Mix(object.Shape, command | ((u64)object.Vertices << 8)), value);
+    };
+
+    auto addMatrix = [&](u32 index, u8 command, u32 numWords)
+    {
+        if (!isOpen)
+            return;
+
+        addToShape(command, 0);
+        for (u32 j = 0; j < numWords; j++)
+            object.Key = Mix(object.Key, Records[index + j].Param);
+
+        // a node at the origin places nothing, and NitroSystem often starts with one
+        const s32 offset = TranslationOffset(command);
+        if (hasPlace || offset < 0 || object.Vertices > 0)
+            return;
+        for (u32 j = 0; j < 3; j++)
+        {
+            object.Words[9 + j] = (s32)Records[index + offset + j].Param;
+            hasPlace = hasPlace || object.Words[9 + j] != 0;
+        }
+        hasPlace = hasPlace || object.IsLoad;
+        if (hasPlace)
+            object.PlaceIndex = index;
+    };
+
+    auto takeFromStack = [&](u32 index, u8 command, u32 slot)
+    {
+        isBareCamera = isBareStack[slot];
+        if (isBareCamera)
+            close(index);
+        else
+            addToShape(command, slot);
+    };
+
+    u32 i = 0;
+    while (i < NumRecords)
+    {
+        const u8 command = Records[i].Command;
+        const u32 numWords = std::max<u32>(GPU3D::NumCommandParams(command), 1);
+        const u32 param = Records[i].Param;
+        const bool isPositionMode = matrixMode == 1 || matrixMode == 2;
+        const bool isReadbackLoad = readbackStep == 5 && command == 0x17 && !IsMultiplyNext(i + numWords);
+        readbackStep = NextReadbackStep(readbackStep, command, param);
+
+        switch (command)
+        {
+        case 0x10:
+            matrixMode = param & 0x3;
+            break;
+
+        case 0x11:
+            if (isPositionMode)
+            {
+                isBareStack[stackPointer & 0x1F] = isBareCamera;
+                stackPointer = (stackPointer + 1) & 0x3F;
+                addToShape(command, 0);
+            }
+            break;
+
+        case 0x12:
+            if (isPositionMode)
+            {
+                stackPointer = (stackPointer - ((s32)(param << 26) >> 26)) & 0x3F;
+                takeFromStack(i, command, stackPointer & 0x1F);
+            }
+            break;
+
+        case 0x13:
+            if (isPositionMode)
+            {
+                isBareStack[param & 0x1F] = isBareCamera;
+                addToShape(command, param & 0x1F);
+            }
+            break;
+
+        case 0x14:
+            if (isPositionMode)
+                takeFromStack(i, command, param & 0x1F);
+            break;
+
+        case 0x15:
+        case 0x16:
+            if (isPositionMode)
+            {
+                close(i);
+                isBareCamera = false;
+            }
+            break;
+
+        case 0x17:
+            // a billboard's load is what was read back of the object's own matrix, so it stays part of it
+            if (isPositionMode && isReadbackLoad)
+                object.ReadbackLoads++;
+            else if (isPositionMode)
+            {
+                s32 words[12];
+                for (u32 j = 0; j < 12; j++)
+                    words[j] = (s32)Records[i + j].Param;
+                close(i);
+                isBareCamera = IsCameraLike(words, camera->Words);
+                if (!isBareCamera)
+                {
+                    open(i, true);
+                    addMatrix(i, command, numWords);
+                }
+            }
+            break;
+
+        case 0x18:
+        case 0x19:
+        case 0x1A:
+        case 0x1B:
+        case 0x1C:
+            // a scale alone only sets the units (White has one before all of its sprites)
+            if (isPositionMode && isBareCamera && command != 0x1B)
+            {
+                open(i, false);
+                isBareCamera = false;
+            }
+            if (isPositionMode)
+                addMatrix(i, command, numWords);
+            break;
+
+        case 0x29:
+            currentAttr = param;
+            isStateNew = true;
+            break;
+
+        case 0x2A:
+            currentTexParam = param;
+            isStateNew = true;
+            break;
+
+        case 0x2B:
+            currentPalette = param;
+            isStateNew = true;
+            break;
+
+        case 0x40:
+            addToShape(command, param);
+            break;
+
+        case 0x23:
+        case 0x24:
+        case 0x25:
+        case 0x26:
+        case 0x27:
+        case 0x28:
+            if (isOpen && isStateNew)
+            {
+                // Phantom Hourglass swaps the polygon IDs of translucent objects every scene
+                object.Attr = Mix(object.Attr, currentAttr & ~0x3F1F0000u);
+                object.TexFormat = Mix(object.TexFormat, currentTexParam & 0xFFFF0000u);
+                object.TexAddress = Mix(object.TexAddress, currentTexParam & 0xFFFFu);
+                object.Palette = Mix(object.Palette, currentPalette);
+                isStateNew = false;
+            }
+            object.Vertices++;
+            break;
+
+        default:
+            break;
+        }
+
+        i += numWords;
+    }
+    close(i);
+
+    std::sort(scene.BatchKeys.begin(), scene.BatchKeys.begin() + scene.NumBatches);
 }
 
 // A batch with the same words and shape in the other scene did not move; pairing it could shift a static prop.
@@ -781,7 +1060,7 @@ u32 HalfCamera::FindExtraBatches(const SceneInfo& scene, const SceneInfo& other,
 
 HalfCamera::Reason HalfCamera::Decide(const SceneInfo& current, const SceneInfo& previous) const
 {
-    if ((History & LockMask) != LockPattern)
+    if (!IsSwapRhythmSteady(History, LockVBlanks))
         return Reason_NotLocked;
     if (!Main.CurrentRenderer->CanDrawReplayedScene())
         return Reason_Renderer;
@@ -855,12 +1134,12 @@ void HalfCamera::PatchCamera(const SceneInfo& current, const SceneInfo& previous
     }
 }
 
-bool HalfCamera::IsNearOnScreen(const s32* clip, const s32* wordsA, const s32* wordsB, double maxX, double maxY) const
+bool HalfCamera::IsNearOnScreen(const s32* clip, const s32* translationA, const s32* translationB, double maxX, double maxY) const
 {
     // Batch origins in clip space: the multiply's translation on top of the current clip matrix.
-    auto project = [clip](const s32* words, double& x, double& y)
+    auto project = [clip](const s32* translation, double& x, double& y)
     {
-        double px = words[9], py = words[10], pz = words[11];
+        double px = translation[0], py = translation[1], pz = translation[2];
         double clipX = px * clip[0] + py * clip[4] + pz * clip[8] + 4096.0 * clip[12];
         double clipY = px * clip[1] + py * clip[5] + pz * clip[9] + 4096.0 * clip[13];
         double clipW = px * clip[3] + py * clip[7] + pz * clip[11] + 4096.0 * clip[15];
@@ -872,13 +1151,13 @@ bool HalfCamera::IsNearOnScreen(const s32* clip, const s32* wordsA, const s32* w
     };
 
     double ax, ay, bx, by;
-    if (!project(wordsA, ax, ay) || !project(wordsB, bx, by))
+    if (!project(translationA, ax, ay) || !project(translationB, bx, by))
         return false;
 
     return std::abs(ax - bx) <= maxX && std::abs(ay - by) <= maxY;
 }
 
-// Mode 4: run only the matrix commands to get each moving batch's base matrix; the replay then restarts.
+// Mode 4: run only the matrix commands to get the matrix each moving object is placed by; the replay then restarts.
 void HalfCamera::CaptureBatchClips(const SceneInfo& current)
 {
     GPU3D& shadow = *Shadow;
@@ -889,10 +1168,12 @@ void HalfCamera::CaptureBatchClips(const SceneInfo& current)
         u8 command = Records[i].Command;
         u32 numWords = std::max<u32>(GPU3D::NumCommandParams(command), 1);
 
-        if (i == current.Batches[MovingCurrent[nextMoving]].Index)
+        const SceneInfo::Batch& object = current.Batches[MovingCurrent[nextMoving]];
+        if (i == object.PlaceIndex)
         {
             shadow.UpdateClipMatrix();
-            memcpy(BatchClips[nextMoving].data(), shadow.ClipMatrix, sizeof(shadow.ClipMatrix));
+            // a load replaces the position matrix, so only the projection is left of it
+            memcpy(BatchClips[nextMoving].data(), object.IsLoad ? shadow.ProjMatrix : shadow.ClipMatrix, sizeof(shadow.ClipMatrix));
             nextMoving++;
         }
 
@@ -912,7 +1193,6 @@ void HalfCamera::MatchMoving(const SceneInfo& current, const SceneInfo& previous
     for (u32 i = 0; i < NumMovingCurrent; i++)
     {
         PartnerCurrent[i] = -1;
-        PartnerRotationFar[i] = false;
         PartnerTooFar[i] = false;
     }
     for (u32 i = 0; i < NumMovingPrevious; i++)
@@ -924,6 +1204,7 @@ void HalfCamera::MatchMoving(const SceneInfo& current, const SceneInfo& previous
         return;
     }
 
+    const CameraStep cameraStep(previous.Top()->Words, current.Top()->Words);
     for (u32 tier = 0; tier < 3; tier++)
     {
         PairCandidates.clear();
@@ -946,25 +1227,20 @@ void HalfCamera::MatchMoving(const SceneInfo& current, const SceneInfo& previous
                 if (tier <= 1 && a.Palette != b.Palette)
                     continue;
 
-                // a sprite mirrored by its matrix goes from 1 to -1 in a word, which lerps to a flat quad
-                bool isRotationClose = true;
-                for (u32 j = 0; j < 9; j++)
-                    isRotationClose = isRotationClose && WordDistance(a.Words[j], b.Words[j]) <= MaxRotationStep;
-                if (!isRotationClose)
-                {
-                    PartnerRotationFar[i] = true;
-                    continue;
-                }
+                // a load is in view space, where standing still means moving with the camera
+                s32 place[3] = { a.Words[9], a.Words[10], a.Words[11] };
+                if (a.IsLoad)
+                    cameraStep.Apply(&a.Words[9], place);
 
-                if (!IsNearOnScreen(BatchClips[i].data(), a.Words, b.Words, MaxWalkX, MaxWalkY))
+                if (!IsNearOnScreen(BatchClips[i].data(), place, &b.Words[9], MaxWalkX, MaxWalkY))
                 {
                     PartnerTooFar[i] = true;
                     continue;
                 }
 
                 s64 distance = 0;
-                for (u32 j = 9; j < 12; j++)
-                    distance = std::max(distance, WordDistance(a.Words[j], b.Words[j]));
+                for (u32 j = 0; j < 3; j++)
+                    distance = std::max(distance, WordDistance(place[j], b.Words[9 + j]));
                 PairCandidates.push_back({ distance, (u16)i, (u16)k });
             }
         }
@@ -984,54 +1260,106 @@ void HalfCamera::MatchMoving(const SceneInfo& current, const SceneInfo& previous
             PartnerCurrent[candidate.Current] = (s16)candidate.Previous;
             PartnerTier[candidate.Current] = (u8)tier;
             IsPartnerUsed[candidate.Previous] = true;
+            Total.PairMaxDistance = std::max(Total.PairMaxDistance, candidate.Distance);
         }
     }
 }
 
-// At replay the clip matrix is the halfway camera plus the scene's own transforms; returns whether a partner was found.
+// Mode 4: returns whether the object has a partner, whose commands then move with it.
+bool HalfCamera::StartObjectPair(u32 movingIndex, const SceneInfo& current, const SceneInfo& previous, ObjectPair& pair)
+{
+    const SceneInfo::Batch& b = current.Batches[MovingCurrent[movingIndex]];
+    const s32 partner = PartnerCurrent[movingIndex];
+    if (partner < 0)
+    {
+        Total.Unpaired++;
+        Total.UnpairedVertices += b.Vertices;
+        if (PartnerTooFar[movingIndex])
+            Total.PairTooFar++;
+        return false;
+    }
+
+    const SceneInfo::Batch& a = previous.Batches[MovingPrevious[partner]];
+    pair = { b.Index, b.EndIndex, b.PlaceIndex, a.Index, a.Index, a.EndIndex, true };
+
+    Total.Paired++;
+    Total.PairedVertices += b.Vertices;
+    if (PartnerTier[movingIndex] <= 1)
+        Total.PairedByIdentity++;
+    else
+        Total.PairedByPosition++;
+    return true;
+}
+
+// Mode 4: the halfway words for a matrix command of a paired object; false when it isn't one or its partner ran out.
+bool HalfCamera::MoveObjectMatrix(u32 recordIndex, ObjectPair& pair, std::array<u32, 16>& words)
+{
+    const u8 command = Records[recordIndex].Command;
+    if (recordIndex >= pair.EndIndex || !(IsMultiply(command) || recordIndex == pair.Index) || (Shadow->MatrixMode != 1 && Shadow->MatrixMode != 2))
+        return false;
+
+    const RecordEntry* partner = nullptr;
+    while (!partner && pair.PartnerIndex < pair.PartnerEnd)
+    {
+        const RecordEntry& entry = PreviousRecords[pair.PartnerIndex];
+        if (entry.Command == 0x10)
+            pair.IsPartnerPositionMode = (entry.Param & 0x3) == 1 || (entry.Param & 0x3) == 2;
+        else if (pair.IsPartnerPositionMode && (IsMultiply(entry.Command) || pair.PartnerIndex == pair.PartnerStart))
+            partner = &entry;
+        pair.PartnerIndex += std::max<u32>(GPU3D::NumCommandParams(entry.Command), 1);
+    }
+    // the shapes match, so this takes a hash collision
+    if (!partner || partner->Command != command)
+    {
+        pair.EndIndex = 0;
+        return false;
+    }
+
+    const u32 numWords = GPU3D::NumCommandParams(command);
+    std::array<s32, 16> a {}, b {};
+    for (u32 j = 0; j < numWords; j++)
+    {
+        a[j] = (s32)partner[j].Param;
+        b[j] = (s32)Records[recordIndex + j].Param;
+    }
+
+    const s32 offset = TranslationOffset(command);
+    const u32 numLinear = offset < 0 ? numWords : (u32)offset;
+    s64 largest = 0, step = 0;
+    for (u32 j = 0; j < numLinear; j++)
+    {
+        largest = std::max({ largest, WordDistance(a[j], 0), WordDistance(b[j], 0) });
+        step = std::max(step, WordDistance(a[j], b[j]));
+    }
+    // A mirrored or sharply turned part would be flat halfway; a small scale in the matrix makes its words small too.
+    if (step > std::min<s64>(MaxRotationStep, largest / 4))
+        std::copy_n(b.begin(), numLinear, a.begin());
+
+    if (offset >= 0 && recordIndex != pair.PlaceIndex && !std::equal(a.begin() + offset, a.begin() + offset + 3, b.begin() + offset))
+    {
+        Shadow->UpdateClipMatrix();
+        if (!IsNearOnScreen(Shadow->ClipMatrix, &a[offset], &b[offset], MaxWalkX, MaxWalkY))
+            std::copy_n(b.begin() + offset, 3, a.begin() + offset);
+    }
+
+    for (u32 j = 0; j < numWords; j++)
+        words[j] = (u32)b[j] + (u32)HalfWayFromTo(b[j], a[j]);
+    return true;
+}
+
+// Modes 2 and 3: the clip matrix is the halfway camera plus the scene's own transforms; returns whether a partner was found.
 bool HalfCamera::PairBatch(u32 movingIndex, const SceneInfo& current, const SceneInfo& previous)
 {
     const SceneInfo::Batch& b = current.Batches[MovingCurrent[movingIndex]];
 
     Shadow->UpdateClipMatrix();
 
-    if (Mode >= 4)
-    {
-        s32 partner = PartnerCurrent[movingIndex];
-        if (partner >= 0)
-        {
-            const SceneInfo::Batch& a = previous.Batches[MovingPrevious[partner]];
-            s64 distance = 0;
-            for (u32 j = 0; j < 12; j++)
-                Records[b.Index + j].Param = (u32)b.Words[j] + (u32)HalfWayFromTo(b.Words[j], a.Words[j]);
-            for (u32 j = 9; j < 12; j++)
-                distance = std::max(distance, WordDistance(a.Words[j], b.Words[j]));
-
-            Total.Paired++;
-            Total.PairedVertices += b.Vertices;
-            if (PartnerTier[movingIndex] <= 1)
-                Total.PairedByIdentity++;
-            else
-                Total.PairedByPosition++;
-            Total.PairMaxDistance = std::max(Total.PairMaxDistance, distance);
-            return true;
-        }
-
-        Total.Unpaired++;
-        Total.UnpairedVertices += b.Vertices;
-        if (PartnerTooFar[movingIndex])
-            Total.PairTooFar++;
-        if (PartnerRotationFar[movingIndex])
-            Total.PairRotation++;
-        return false;
-    }
-
     bool isRotationTooFar = false;
     u32 end = std::min(PairCursor + PairWindow, NumMovingPrevious);
     for (u32 k = PairCursor; k < end; k++)
     {
         const SceneInfo::Batch& a = previous.Batches[MovingPrevious[k]];
-        if (a.Shape != b.Shape || !IsNearOnScreen(Shadow->ClipMatrix, a.Words, b.Words, MaxPairX, MaxPairY))
+        if (a.Shape != b.Shape || !IsNearOnScreen(Shadow->ClipMatrix, &a.Words[9], &b.Words[9], MaxPairX, MaxPairY))
             continue;
 
         // a sprite mirrored by its matrix goes from 1 to -1 in a word, which lerps to a flat quad
@@ -1212,6 +1540,8 @@ bool HalfCamera::Replay(const SceneInfo& current, const SceneInfo& previous)
     u32 submitted = 0;
     // An unpaired moving billboard keeps B's placement, as the halfway camera would offset a followed object.
     u32 keepReadbackUntil = 0;
+    ObjectPair pair;
+    std::array<u32, 16> movedWords;
 
     u32 i = 0;
     while (i < NumRecords)
@@ -1221,7 +1551,7 @@ bool HalfCamera::Replay(const SceneInfo& current, const SceneInfo& previous)
 
         if (i == nextBatchIndex)
         {
-            if (!PairBatch(nextMoving, current, previous))
+            if (!(Mode >= 4 ? StartObjectPair(nextMoving, current, previous, pair) : PairBatch(nextMoving, current, previous)))
                 keepReadbackUntil = current.Batches[MovingCurrent[nextMoving]].EndIndex;
             nextMoving++;
             nextBatchIndex = nextMoving < NumMovingCurrent ? current.Batches[MovingCurrent[nextMoving]].Index : UINT32_MAX;
@@ -1251,11 +1581,14 @@ bool HalfCamera::Replay(const SceneInfo& current, const SceneInfo& previous)
             break;
 
         default:
+        {
             if (command >= 0x23 && command <= 0x28)
                 submitted++;
+            const bool isMoved = MoveObjectMatrix(i, pair, movedWords);
             for (u32 j = 0; j < numWords; j++)
-                shadow.ReplayEntry(command, Records[i + j].Param);
+                shadow.ReplayEntry(command, isMoved ? movedWords[j] : Records[i + j].Param);
             break;
+        }
         }
 
         i += numWords;
@@ -1353,8 +1686,8 @@ bool HalfCamera::CanSkipRender() const noexcept
     if (IsPaused)
         return true;
 
-    u32 recent = History & (LockMask >> 1);
-    return recent != (LockPattern & (LockMask >> 1)) && recent != ((LockPattern << 1) & (LockMask >> 1));
+    // a swap on the next VBlank could lock, and its in-between scene starts from this one
+    return !IsSwapRhythmSteady(History, LockVBlanks - 1);
 }
 
 bool HalfCamera::NeedsRedraw() const noexcept
@@ -1488,7 +1821,7 @@ void HalfCamera::LogPairs(const SceneInfo& current, const SceneInfo& previous) c
             HALFCAM_ADD(":%c%d,d%.2f", "api"[PartnerTier[i]], partner, distance / 4096.0);
         }
         else
-            HALFCAM_ADD(":%s", PartnerTooFar[i] ? "far" : PartnerRotationFar[i] ? "rot" : "none");
+            HALFCAM_ADD(":%s", PartnerTooFar[i] ? "far" : "none");
     }
     if (NumMovingCurrent > MaxTraceCurrent)
         HALFCAM_ADD(" +%u", NumMovingCurrent - MaxTraceCurrent);
