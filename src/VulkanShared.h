@@ -46,6 +46,7 @@ public:
     void RecordRelease(VkCommandBuffer cmd);
 
     // Once the last submit into the image is done: the semaphores for the next to wait for, null for none, and to signal; false after Fail.
+    // A render that no Blit bound left its semaphore signaled, which this has to use up so that nothing signals it twice.
     bool BeforeSubmit(VkSemaphore& wait, VkSemaphore& signal);
     // Right after a submit that worked; false after Fail.
     bool AfterSubmit();

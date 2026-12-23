@@ -31,7 +31,8 @@ void BuildVkScene(const VkSceneInput& input, VkScene& scene);
 
 // With scene.EdgeMark, for vertices firstVertex up to NumVertices, just added for polygon: adds its outline and sets EdgeInfo.
 void BuildVkEdges(VkScene& scene, const VkScenePolygon& polygon, u32 firstVertex);
-// With scene.PosGrow, right after: adds the skirt's vertices and SkirtIndices and sets NumSkirtIndices, 0 for polygons without one.
+// With scene.PosGrow, right after: adds the skirt's vertices and SkirtIndices and sets NumSkirtIndices, 0 for lines and others without.
+// BuildVkScene sets FirstSkirtIndex, and NumSkirtIndices to 0 without scene.PosGrow.
 void BuildVkSkirt(VkScene& scene, VkScenePolygon& polygon, u32 firstVertex);
 
 // A 24-bit depth as VkSceneVertex's z and the bits for its Attr (shift in 16 to 20); precise keeps the dropped bits in 0-3 and 20-23.
