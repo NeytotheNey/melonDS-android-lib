@@ -49,6 +49,10 @@ void main()
     fPolygonAttr = vPolygonAttr;
 #ifdef EDGE_MARK
     fEdgeInfo = vEdgeInfo;
+    int numEdges = int(vEdgeInfo >> 16);
+    int firstEdge = int(vEdgeInfo & 0xFFFFu);
+    for (int i = 0; i < 4; i++)
+        fEdges[i] = i < numEdges && firstEdge + i < Edges.length() ? Edges[firstEdge + i].xyz : vec3(0.0);
 #endif
 
     gl_Position = fpos;

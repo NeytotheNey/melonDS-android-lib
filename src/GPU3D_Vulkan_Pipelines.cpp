@@ -135,7 +135,9 @@ bool MakeSetLayouts(VulkanDevice& device, const VkSampler& sampler, VkDescriptor
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | fragment, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fragment, &sampler},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fragment, &sampler},
-        {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragment, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | fragment, nullptr},
+        {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fragment, &sampler},
+        {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fragment, &sampler},
     };
     const VkDescriptorSetLayoutBinding final[] =
     {
@@ -168,7 +170,7 @@ bool MakePool(VulkanDevice& device, VkDescriptorPool& pool)
     constexpr VkDescriptorPoolSize sizes[] =
     {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kMaxSets},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kMaxSets},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * kMaxSets},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets},
     };
     const VkDescriptorPoolCreateInfo info {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, kMaxSets, std::size(sizes), sizes};
@@ -361,8 +363,8 @@ VkResult MakeModule(const VulkanDevice& device, const Shader& shader, VkShaderMo
 VkResult MakePipeline(const VulkanDevice& device, VkPipelineKey key, const VkShaderModule (&modules)[2], VkPipelineLayout layout,
                       VkRenderPass pass, VkPipelineCache cache, VkPipeline& pipeline)
 {
-    const s32 fragment[] = {(s32)key.Mode, (s32)key.NoDiscard};
-    constexpr VkSpecializationMapEntry entries[] = {{0, 0, sizeof(s32)}, {2, sizeof(s32), sizeof(s32)}};
+    const s32 fragment[] = {(s32)key.Mode, (s32)key.NoDiscard, (s32)key.TexPlane};
+    constexpr VkSpecializationMapEntry entries[] = {{0, 0, sizeof(s32)}, {2, sizeof(s32), sizeof(s32)}, {3, 2 * sizeof(s32), sizeof(s32)}};
     const VkSpecializationInfo constants {std::size(entries), entries, sizeof(fragment), fragment};
     // W-buffered draws write their depth in the fragment shader, which no range changes
     const VulkanDepthRange range = key.Program == VkProgram_Scene && !key.WBuffer ? device.Caps.DepthRange : VulkanDepthRange::ZeroToOne;

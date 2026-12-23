@@ -5,6 +5,8 @@
 
 // VkPipelineKey::NoDiscard
 layout(constant_id = 2) const int uNoDiscard = 0;
+// VkPipelineKey::TexPlane
+layout(constant_id = 3) const int uTexPlane = 0;
 
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oAttr;
@@ -64,6 +66,39 @@ vec4 TextureFetch_Compressed(int vramaddr, int paladdr, ivec2 st, int width)
     return vec4(PalColor(paladdr + val), 1.0);
 }
 
+// The texel at position at of the heap, from its record; GLTexHeap's kinds are in A's low 3 bits.
+vec4 HeapRecord(ivec2 at)
+{
+    ivec4 rec = ivec4(texelFetch(TexHeap, at, 0));
+    int kind = rec.a & 0x7;
+    if (kind == 2)
+        return vec4(vec3(rec.rgb) / 31.0, float(rec.a >> 7));
+    if (kind == 6)
+        return vec4(0.0);
+
+    int paladdr = rec.r | (rec.g << 8);
+    vec3 color0 = PalColor(paladdr);
+    if (kind == 0) return vec4(color0, rec.b > 0 ? 1.0 : 0.0);
+    if (kind == 1) return vec4(color0, float(rec.b) / 31.0);
+    vec3 color1 = PalColor(paladdr + 1);
+    if (kind == 3) return vec4((color0 + color1) / 2.0, 1.0);
+    if (kind == 4) return vec4((color0*5.0 + color1*3.0) / 8.0, 1.0);
+    return vec4((color0*3.0 + color1*5.0) / 8.0, 1.0);
+}
+
+// VkTexelHeap's textures: the color plane has each texel's palette word.
+vec4 HeapLookup(int word, int texel)
+{
+    texel += word & 0x3FFFFF;
+    ivec2 at = ivec2(texel & 0x3FF, texel >> 10);
+    if (uTexPlane == 0 && (word & 0x400000) == 0)
+        return HeapRecord(at);
+    vec4 color = texelFetch(TexColor, at, 0);
+    if ((word & 0x800000) != 0)
+        color.a = float(texelFetch(TexHeap, at, 0).b) / 31.0;
+    return color;
+}
+
 vec4 TextureLookup(vec2 texcoord)
 {
     // TexParam's high half, with the palette's address above it
@@ -78,6 +113,9 @@ vec4 TextureLookup(vec2 texcoord)
     st.x = TexcoordWrap(st.x, width, attr);
     st.y = TexcoordWrap(st.y, height, attr >> 1);
     int texel = (st.y * width) + st.x;
+
+    if (uTexPlane != 0 || fPolygonAttr.y >= 0x40000000)
+        return HeapLookup(fPolygonAttr.y, texel);
 
     int format = (attr >> 10) & 0x7;
     if (format == 5)
@@ -174,19 +212,23 @@ vec4 FinalColor()
 }
 
 #ifdef EDGE_MARK
+bool OutsideEdge(vec3 edge)
+{
+    return dot(edge.xy, gl_FragCoord.xy) + edge.z < 0.0;
+}
+
 // 1 for a fragment whose center is outside its polygon's outline, or if it has none
 float EdgeFlag()
 {
     int count = int(fEdgeInfo >> 16);
-    if (count == 0) return 1.0;
+    if (count == 0 || OutsideEdge(fEdges[0]) || OutsideEdge(fEdges[1]) || OutsideEdge(fEdges[2]) || OutsideEdge(fEdges[3]))
+        return 1.0;
     int base = int(fEdgeInfo & 0xFFFFu);
     // a polygon has at most 10 edges; the limits keep wrong vertex data from hanging the GPU or reading past the buffer
     count = min(count, min(10, Edges.length() - base));
-    for (int i = 0; i < count; i++)
-    {
-        vec3 edge = Edges[base + i].xyz;
-        if (dot(edge.xy, gl_FragCoord.xy) + edge.z < 0.0) return 1.0;
-    }
+    for (int i = 4; i < count; i++)
+        if (OutsideEdge(Edges[base + i].xyz))
+            return 1.0;
     return 0.0;
 }
 #endif

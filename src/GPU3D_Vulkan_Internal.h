@@ -88,6 +88,7 @@ struct VulkanRenderer::State
     VulkanReadback Readback;
     VulkanTargets Targets;
     std::unique_ptr<VkTextureScan> TextureScan = std::make_unique<VkTextureScan>();
+    std::unique_ptr<VkTexelHeap> TexelHeap = std::make_unique<VkTexelHeap>();
     std::unique_ptr<VkScene> Scene = std::make_unique<VkScene>();
     std::unique_ptr<VkDrawList> Draws = std::make_unique<VkDrawList>();
 

@@ -44,8 +44,6 @@ struct FrameKeys
 
 u32 PolygonID(u32 attr) { return (attr >> 24) & 0x3F; }
 
-bool NoDiscard(const VkScenePolygon& polygon) { return (polygon.RenderKey & kVkRenderKeyNoDiscard) != 0; }
-
 // Its opaque texels are drawn as opaque pixels first.
 bool NeedsOpaque(u32 attr) { return (attr & 0x001F0000) == 0x001F0000; }
 
@@ -64,11 +62,10 @@ VkPipelineKey SceneKey(const FrameKeys& frame, bool lines, VkRenderMode mode, Vk
 // Depth-equal is less or equal, on a polygon moved forward by the DS's margin.
 VkCompare PolygonCompare(u32 attr) { return attr & kAttrDepthEqual ? VkCompare_LessEqual : VkCompare_Less; }
 
-VkPipelineKey OpaqueKey(const FrameKeys& frame, bool lines, u32 attr, VkStencil stencil, bool noDiscard = false)
+VkPipelineKey OpaqueKey(const FrameKeys& frame, bool lines, u32 attr, VkStencil stencil)
 {
     VkPipelineKey key = SceneKey(frame, lines, VkRenderMode_Opaque, PolygonCompare(attr), stencil);
     key.EdgeMark = frame.EdgeMark;
-    key.NoDiscard = noDiscard;
     key.DepthWrite = 1;
     key.ColorWrite = 1;
     key.AttrMask = VkAttrMask_PolyID | VkAttrMask_Edge | (frame.Fog ? (u32)VkAttrMask_Fog : 0);
@@ -96,6 +93,14 @@ VkPipelineKey ShadowCutKey(const FrameKeys& frame, bool lines, u32 attr)
 VkPipelineKey MaskKey(const FrameKeys& frame, bool lines, VkCompare compare, VkStencil stencil)
 {
     return SceneKey(frame, lines, VkRenderMode_ShadowMask, compare, stencil);
+}
+
+// The faster shaders that give the polygon the same pixels.
+VkPipelineKey WithShortcuts(VkPipelineKey key, const VkScenePolygon& polygon)
+{
+    key.NoDiscard = key.Mode == VkRenderMode_Opaque && (polygon.RenderKey & kVkRenderKeyNoDiscard);
+    key.TexPlane = key.Mode != VkRenderMode_ShadowMask && (polygon.RenderKey & kVkRenderKeyTexPlane);
+    return key;
 }
 
 VkPipelineKey MaskClearKey()
@@ -193,7 +198,8 @@ void DrawListBuilder::AddPolygons(VkPipelineKey key, float bias, u32 first, u32 
     u32 numIndices = 0;
     for (u32 i = first; i < end; i++)
         numIndices += Scene.Polygons[i].NumIndices;
-    AddIndexed(key, PolygonID(Scene.Polygons[first].PolyData->Attr), bias, Scene.Polygons[first].FirstIndex, numIndices);
+    const VkScenePolygon& polygon = Scene.Polygons[first];
+    AddIndexed(WithShortcuts(key, polygon), PolygonID(polygon.PolyData->Attr), bias, polygon.FirstIndex, numIndices);
 }
 
 // The end of the polygons that draw together with first: all state below comes from RenderKey, Lines and the frame.
@@ -215,7 +221,7 @@ void DrawListBuilder::OpaquePass()
 
         const u32 attr = polygon.PolyData->Attr;
         const u32 end = BatchEnd(i);
-        AddPolygons(OpaqueKey(Frame, polygon.Lines, attr, VkStencil_Opaque, NoDiscard(polygon)), PolygonBias(attr), i, end);
+        AddPolygons(OpaqueKey(Frame, polygon.Lines, attr, VkStencil_Opaque), PolygonBias(attr), i, end);
         i = end;
     }
 }
@@ -233,7 +239,7 @@ void DrawListBuilder::SkirtPass()
         u32 numIndices = 0;
         for (u32 j = i; j < end; j++)
             numIndices += Scene.Polygons[j].NumSkirtIndices;
-        AddIndexed(OpaqueKey(Frame, false, attr, VkStencil_Skirt, NoDiscard(polygon)), PolygonID(attr), PolygonBias(attr), polygon.FirstSkirtIndex, numIndices);
+        AddIndexed(WithShortcuts(OpaqueKey(Frame, false, attr, VkStencil_Skirt), polygon), PolygonID(attr), PolygonBias(attr), polygon.FirstSkirtIndex, numIndices);
         i = end;
     }
 }
@@ -407,11 +413,20 @@ struct KeyList
     u32 Rarity = 0;
     u32 Count = 0;
 
+    // With what WithShortcuts makes of it.
     void Add(VkPipelineKey key)
     {
         if (KeyRarity(key) != Rarity) return;
-        if (Count < Max) Keys[Count] = key;
-        Count++;
+        const bool scene = key.Program == VkProgram_Scene;
+        const u32 noDiscards = scene && key.Mode == VkRenderMode_Opaque && !key.WBuffer ? 2 : 1;
+        const u32 texPlanes = scene && key.Mode != VkRenderMode_ShadowMask ? 2 : 1;
+        for (u32 i = 0; i < noDiscards * texPlanes; i++)
+        {
+            key.NoDiscard = i / texPlanes;
+            key.TexPlane = i % texPlanes;
+            if (Count < Max) Keys[Count] = key;
+            Count++;
+        }
     }
 };
 
@@ -431,14 +446,10 @@ void AddAllKeys(KeyList& list)
 
         if (!frame.Blends && !write)
         {
-            for (const bool noDiscard : {false, true})
-            {
-                if (noDiscard && frame.WBuffer) continue;
-                list.Add(OpaqueKey(frame, lines, attr, VkStencil_Opaque, noDiscard));
-                // BuildVkSkirt leaves out lines and depth-equal polygons
-                if (!lines && !equal)
-                    list.Add(OpaqueKey(frame, lines, attr, VkStencil_Skirt, noDiscard));
-            }
+            list.Add(OpaqueKey(frame, lines, attr, VkStencil_Opaque));
+            // BuildVkSkirt leaves out lines and depth-equal polygons
+            if (!lines && !equal)
+                list.Add(OpaqueKey(frame, lines, attr, VkStencil_Skirt));
         }
         if (frame.EdgeMark) continue;
 

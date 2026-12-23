@@ -20,6 +20,7 @@
 
 #include "GPU3D_Vulkan_Scene.h"
 #include "GPU3D_Vulkan_TexScan.h"
+#include "GPU3D_Vulkan_TexelHeap.h"
 
 #include <algorithm>
 #include <iterator>
@@ -190,6 +191,20 @@ bool CantDiscard(const VkSceneInput& input, const Polygon& polygon)
     return input.Scan && input.Scan->IsOpaque(polygon.TexParam);
 }
 
+// Points a polygon at its texture in the heap, where it decodes it if it isn't there yet.
+void UseTexelHeap(const VkSceneInput& input, VkScenePolygon& out)
+{
+    const Polygon& polygon = *out.PolyData;
+    if (!input.Heap || polygon.IsShadowMask)
+        return;
+    const bool textured = (input.DispCnt & (1<<0)) && TextureFormat(polygon.TexParam) != 0;
+    const u32 word = textured ? input.Heap->Use(polygon.TexParam, polygon.TexPalette) : 0;
+    if (word)
+        out.TexWord = word;
+    if (!textured || (word & kVkTexWordColor))
+        out.RenderKey |= kVkRenderKeyTexPlane;
+}
+
 // The polygons to draw; false when none of them has an opaque draw.
 bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
 {
@@ -213,6 +228,7 @@ bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
         if (input.NoDiscard && !scene.WBuffer && CantDiscard(input, *polygon))
             out.RenderKey |= kVkRenderKeyNoDiscard;
         out.TexWord = polygon->TexParam & 0xFFFF;
+        UseTexelHeap(input, out);
         out.Lines = polygon->Type == 1;
     }
     return anyOpaqueDraw;

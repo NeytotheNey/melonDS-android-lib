@@ -68,6 +68,8 @@ bool MakeSet(VulkanDevice& device, VulkanPipelines& pipelines, const VulkanTextu
     const VkDescriptorBufferInfo config {frame.Config.Buffer, 0, VK_WHOLE_SIZE}, edges {frame.Edges.Buffer, 0, VK_WHOLE_SIZE};
     const VkDescriptorImageInfo memory {VK_NULL_HANDLE, textures.Memory.View, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     const VkDescriptorImageInfo palette {VK_NULL_HANDLE, textures.Palette.View, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo records {VK_NULL_HANDLE, textures.HeapRecords.View, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo colors {VK_NULL_HANDLE, textures.HeapColors.View, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     constexpr VkStructureType type = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     const VkWriteDescriptorSet writes[] =
     {
@@ -75,6 +77,8 @@ bool MakeSet(VulkanDevice& device, VulkanPipelines& pipelines, const VulkanTextu
         {type, nullptr, frame.Set, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &memory, nullptr, nullptr},
         {type, nullptr, frame.Set, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &palette, nullptr, nullptr},
         {type, nullptr, frame.Set, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &edges, nullptr},
+        {type, nullptr, frame.Set, 4, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &records, nullptr, nullptr},
+        {type, nullptr, frame.Set, 5, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &colors, nullptr, nullptr},
     };
     device.Vk.vkUpdateDescriptorSets(device.Device, std::size(writes), writes, 0, nullptr);
     return true;
