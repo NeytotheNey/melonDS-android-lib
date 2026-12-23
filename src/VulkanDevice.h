@@ -40,6 +40,14 @@ enum class VulkanError
     Other,     // any other VkResult
 };
 
+// How the scene's Z depth is rounded, which decides near ties; the last one the GPU has is used, and RenderVert.glsl has the numbers.
+enum class VulkanDepthRange : s32
+{
+    ZeroToOne,  // Vulkan's own way, clip space z from 0 to w
+    ClipOff,    // as OpenGL, z from -w to w: on a viewport of depth 0.5 to 1, with nothing clipped by depth
+    Control,    // as OpenGL, by VK_EXT_depth_clip_control
+};
+
 struct VulkanDeviceOptions
 {
     // a custom driver's handle, or null for the system's library; not closed here
@@ -50,6 +58,8 @@ struct VulkanDeviceOptions
     u32 Gpu = 0;
     // the validation layer with its messages in the log, when it is installed
     bool Validation = false;
+    // the best one to use, so that tests reach the others
+    VulkanDepthRange DepthRange = VulkanDepthRange::Control;
 };
 
 struct VulkanCaps
@@ -64,6 +74,7 @@ struct VulkanCaps
     VkFormat DepthFormat = VK_FORMAT_UNDEFINED;
     // VK_EXT_line_rasterization is on with bresenhamLines, which is how OpenGL draws lines
     bool BresenhamLines = false;
+    VulkanDepthRange DepthRange = VulkanDepthRange::ZeroToOne;
 };
 
 // The color images', shared with OpenGL or not; the compositor reads GL_RGBA8.

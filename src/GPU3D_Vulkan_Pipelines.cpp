@@ -364,21 +364,36 @@ VkResult MakePipeline(const VulkanDevice& device, VkPipelineKey key, const VkSha
     const s32 mode = (s32)key.Mode;
     constexpr VkSpecializationMapEntry entry {0, 0, sizeof(mode)};
     const VkSpecializationInfo constants {1, &entry, sizeof(mode), &mode};
+    // W-buffered draws write their depth in the fragment shader, which no range changes
+    const VulkanDepthRange range = key.Program == VkProgram_Scene && !key.WBuffer ? device.Caps.DepthRange : VulkanDepthRange::ZeroToOne;
+    constexpr VkSpecializationMapEntry rangeEntry {1, 0, sizeof(range)};
+    const VkSpecializationInfo rangeConstants {1, &rangeEntry, sizeof(range), &range};
     const VkPipelineShaderStageCreateInfo stages[] =
     {
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, modules[0], "main", nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, modules[0], "main",
+            range != VulkanDepthRange::ZeroToOne ? &rangeConstants : nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, modules[1], "main",
             key.Program == VkProgram_Scene ? &constants : nullptr},
     };
     const VkPipelineVertexInputStateCreateInfo input = VertexInputOf(key);
     const VkPipelineInputAssemblyStateCreateInfo assembly {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, nullptr, 0,
         key.Lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_FALSE};
-    const VkPipelineViewportStateCreateInfo viewport {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, nullptr, 0, 1, nullptr, 1, nullptr};
+    VkPipelineViewportDepthClipControlCreateInfoEXT control {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT};
+    control.negativeOneToOne = VK_TRUE;
+    const VkPipelineViewportStateCreateInfo viewport {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        range == VulkanDepthRange::Control ? &control : nullptr, 0, 1, nullptr, 1, nullptr};
 
     VkPipelineRasterizationLineStateCreateInfoEXT lines {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT};
     lines.lineRasterizationMode = VK_LINE_RASTERIZATION_MODE_BRESENHAM_EXT;
     VkPipelineRasterizationStateCreateInfo raster {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     raster.pNext = key.Lines && device.Caps.BresenhamLines ? &lines : nullptr;
+    VkPipelineRasterizationDepthClipStateCreateInfoEXT clip {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT};
+    clip.depthClipEnable = VK_FALSE;
+    if (range == VulkanDepthRange::ClipOff)
+    {
+        clip.pNext = raster.pNext;
+        raster.pNext = &clip;
+    }
     raster.lineWidth = 1;
     VkPipelineMultisampleStateCreateInfo samples {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
