@@ -43,14 +43,14 @@ public:
     // Records the nearest sample of each native pixel, from DS pixel (left, top) of color on; color stays in COLOR_ATTACHMENT_OPTIMAL.
     void Record(const VkFrame& frame, VkImage color, int left, int top, int scale);
 
-    // Renderer3D::GetLine, owned here and never null; line 0 waits for the last frame recorded, and a failure keeps the picture before.
+    // Renderer3D::GetLine, owned here and never null; line 0 waits for the last frame recorded, but not after a failure, which keeps the picture before.
     u32* GetLine(int line);
 
 private:
     VulkanDevice* Device = nullptr;
     VulkanImage Native;
     VulkanBuffer Buffers[kVkFrames];
-    // the frame Record had last, null before the first
+    // the frame Record had last, which outlives this; null before the first
     const VkFrame* Last = nullptr;
     u32 Framebuffer[256*192] {};
 };
