@@ -759,22 +759,24 @@ bool HalfCamera::IsMultiplyNext(u32 index) const noexcept
     return index < NumRecords && Records[index].Command == 0x19;
 }
 
-// What a load ending at index is, given that NitroSystem only brings the projection back before it stores a skin matrix.
+// What a load ending at index is, given that NitroSystem sends all of a skin matrix's loads, then the projection's return, then the STORE.
 HalfCamera::SkinLoad HalfCamera::FindSkinLoad(u32 index, u32 matrixMode) const noexcept
 {
     SkinLoad skin = SkinLoad::Position;
+    bool isProjectionBack = false;
     while (index < NumRecords)
     {
         const u8 command = Records[index].Command;
         const bool isPositionMode = matrixMode == 1 || matrixMode == 2;
-        const bool isProjectionReturn = matrixMode == 0 && (command == 0x12 || command == 0x14);
         if (command == 0x10)
             matrixMode = Records[index].Param & 0x3;
         else if (command == 0x13 && isPositionMode)
             return skin;
-        else if (command == 0x17 && isPositionMode)
+        else if (command == 0x17 && isPositionMode && !isProjectionBack)
             skin = SkinLoad::Normals;
-        else if (command != 0x00 && !isProjectionReturn)
+        else if (matrixMode == 0 && (command == 0x12 || command == 0x14))
+            isProjectionBack = true;
+        else if (command != 0x00)
             return SkinLoad::None;
         index += std::max<u32>(GPU3D::NumCommandParams(command), 1);
     }
