@@ -30,6 +30,7 @@ namespace melonDS
 void BuildVkDrawList(const VkScene& scene, VkDrawList& list);
 
 // Writes up to max of the different keys BuildVkDrawList can make, the likely ones first, and returns how many there are.
+// The final pass's are not among them: VulkanPipelines adds VkEdgeKey and both of VkFogKey.
 u32 ListVkPipelineKeys(VkPipelineKey* keys, u32 max);
 
 }
