@@ -581,6 +581,8 @@ void VulkanPipelines::CompileStep(int& current, int& count)
     }
     current = (int)S->LikelyDone;
     count = (int)S->Likely.size();
+    // done after a failure too, as no later step would end the frontend's message
+    Platform::ShaderCompileProgress(NeedsCompile() ? current : count, count);
 }
 
 void VulkanPipelines::Save()

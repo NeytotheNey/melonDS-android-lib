@@ -22,6 +22,7 @@
 #define VULKANDEVICE_H
 
 #include <memory>
+#include <unordered_map>
 
 #include "VulkanApi.h"
 #include "types.h"
@@ -130,6 +131,12 @@ public:
     bool WaitFence(VkFence fence, const char* where);
     static constexpr u64 kWaitNs = 1000000000;
 
+    // All GPU memory goes through these two, the shared images' as well, so that GetAllocatedBytes has it; FreeMemory takes null.
+    VkResult AllocateMemory(const VkMemoryAllocateInfo& info, VkDeviceMemory& memory);
+    void FreeMemory(VkDeviceMemory memory);
+    // What every device in this process holds now: any thread.
+    [[nodiscard]] static u64 GetAllocatedBytes() noexcept;
+
     // A memory type of typeBits with all of required, with preferred too if there is one; -1 without failing when there is none.
     [[nodiscard]] int FindMemoryType(u32 typeBits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred = 0) const noexcept;
 
@@ -167,6 +174,7 @@ private:
     const char* ErrorPlace = "";
     bool MayBeInUse = false;
     VkPhysicalDeviceMemoryProperties MemoryTypes {};
+    std::unordered_map<VkDeviceMemory, VkDeviceSize> Allocations;
     VkDebugUtilsMessengerEXT Messenger = VK_NULL_HANDLE;
 };
 

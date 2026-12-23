@@ -194,7 +194,7 @@ bool VulkanSharedImage::Native::ImportMemory(VulkanSharedImage& image)
     const VkMemoryAllocateInfo info {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &import, properties.allocationSize,
         (u32)__builtin_ctz(properties.memoryTypeBits)};
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    if (!device.Check(device.Vk.vkAllocateMemory(device.Device, &info, nullptr, &memory), "vkAllocateMemory (shared)"))
+    if (!device.Check(device.AllocateMemory(info, memory), "vkAllocateMemory (shared)"))
         return false;
     image.N->Memory = memory;
     return device.Check(device.Vk.vkBindImageMemory(device.Device, image.Image, memory, 0), "vkBindImageMemory (shared)");
@@ -310,7 +310,7 @@ VulkanSharedImage::~VulkanSharedImage()
         device.Vk.vkDestroySemaphore(device.Device, N->Drawn, nullptr);
         device.Vk.vkDestroyImageView(device.Device, View, nullptr);
         device.Vk.vkDestroyImage(device.Device, Image, nullptr);
-        device.Vk.vkFreeMemory(device.Device, N->Memory, nullptr);
+        device.FreeMemory(N->Memory);
     }
     // imported memory has its own reference
     if (N->Buffer)

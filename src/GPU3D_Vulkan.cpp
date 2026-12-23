@@ -80,6 +80,11 @@ bool VulkanRenderer::IsSupported() noexcept
     return VulkanDevice::IsSupported();
 }
 
+u64 VulkanRenderer::GetGpuMemoryBytes() noexcept
+{
+    return VulkanDevice::GetAllocatedBytes();
+}
+
 void VulkanRenderer::SetPipelineCachePath(const std::string& path)
 {
     PipelineCachePath = path;

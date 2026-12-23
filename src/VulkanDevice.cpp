@@ -21,6 +21,7 @@
 #include "VulkanDevice.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <vector>
 
@@ -39,6 +40,9 @@ namespace
 constexpr u32 kMaxGpus = 16;
 constexpr u32 kVendorNvidia = 0x10de;
 constexpr const char* kValidationLayer = "VK_LAYER_KHRONOS_validation";
+
+// written by the emulator thread, read by any
+std::atomic<u64> AllocatedBytes {0};
 
 // What stopped a step of the setup, for VulkanDevice::Fail or IsSupported's log; Where is null when nothing did.
 struct Problem
@@ -652,6 +656,34 @@ int VulkanDevice::FindMemoryType(u32 typeBits, VkMemoryPropertyFlags required, V
     return fallback;
 }
 
+VkResult VulkanDevice::AllocateMemory(const VkMemoryAllocateInfo& info, VkDeviceMemory& memory)
+{
+    const VkResult result = Vk.vkAllocateMemory(Device, &info, nullptr, &memory);
+    if (result == VK_SUCCESS)
+    {
+        Allocations[memory] = info.allocationSize;
+        AllocatedBytes += info.allocationSize;
+    }
+    return result;
+}
+
+void VulkanDevice::FreeMemory(VkDeviceMemory memory)
+{
+    if (!memory)
+        return;
+    Vk.vkFreeMemory(Device, memory, nullptr);
+    const auto found = Allocations.find(memory);
+    if (found == Allocations.end())
+        return;
+    AllocatedBytes -= found->second;
+    Allocations.erase(found);
+}
+
+u64 VulkanDevice::GetAllocatedBytes() noexcept
+{
+    return AllocatedBytes;
+}
+
 bool VulkanDevice::CreateImage(VulkanImage& image, u32 width, u32 height, VkFormat format, VkImageUsageFlags usage,
                                VkImageAspectFlags aspect, const VkComponentMapping& swizzle)
 {
@@ -679,7 +711,7 @@ bool VulkanDevice::CreateImage(VulkanImage& image, u32 width, u32 height, VkForm
         // its own allocation anyway, and some drivers compress only those they know the image of
         const VkMemoryDedicatedAllocateInfo dedicated {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, made.Image};
         const VkMemoryAllocateInfo allocate {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &dedicated, needs.size, (u32)type};
-        ok = type >= 0 ? Made(*this, Vk.vkAllocateMemory(Device, &allocate, nullptr, &made.Memory), made.Memory, "an image's memory")
+        ok = type >= 0 ? Made(*this, AllocateMemory(allocate, made.Memory), made.Memory, "an image's memory")
                        : Fail(VulkanError::NotSupported, "a memory type for an image");
     }
     ok = ok && Check(Vk.vkBindImageMemory(Device, made.Image, made.Memory, 0), "vkBindImageMemory");
@@ -703,8 +735,7 @@ void VulkanDevice::DestroyImage(VulkanImage& image)
             Vk.vkDestroyImageView(Device, image.View, nullptr);
         if (image.Image)
             Vk.vkDestroyImage(Device, image.Image, nullptr);
-        if (image.Memory)
-            Vk.vkFreeMemory(Device, image.Memory, nullptr);
+        FreeMemory(image.Memory);
     }
     image = {};
 }
@@ -729,7 +760,7 @@ bool VulkanDevice::CreateBuffer(VulkanBuffer& buffer, VkDeviceSize size, VkBuffe
         const int type = kind == BufferKind::Upload ? FindMemoryType(needs.memoryTypeBits, visible | coherent)
                                                     : FindMemoryType(needs.memoryTypeBits, visible, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         const VkMemoryAllocateInfo allocate {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, needs.size, (u32)type};
-        ok = type >= 0 ? Made(*this, Vk.vkAllocateMemory(Device, &allocate, nullptr, &made.Memory), made.Memory, "a buffer's memory")
+        ok = type >= 0 ? Made(*this, AllocateMemory(allocate, made.Memory), made.Memory, "a buffer's memory")
                        : Fail(VulkanError::NotSupported, "a memory type for a buffer");
         made.Coherent = type < 0 || (MemoryTypes.memoryTypes[type].propertyFlags & coherent);
     }
@@ -748,8 +779,7 @@ void VulkanDevice::DestroyBuffer(VulkanBuffer& buffer)
         if (buffer.Buffer)
             Vk.vkDestroyBuffer(Device, buffer.Buffer, nullptr);
         // which also unmaps it
-        if (buffer.Memory)
-            Vk.vkFreeMemory(Device, buffer.Memory, nullptr);
+        FreeMemory(buffer.Memory);
     }
     buffer = {};
 }

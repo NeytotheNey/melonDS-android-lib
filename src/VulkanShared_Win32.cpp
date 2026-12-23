@@ -173,7 +173,7 @@ bool VulkanSharedImage::Native::CreateImage(VulkanSharedImage& image, VkDeviceSi
     VkMemoryAllocateInfo memory {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &exported};
     memory.allocationSize = size = needs.size;
     memory.memoryTypeIndex = (u32)type;
-    if (!CheckMade(device, vk.vkAllocateMemory(device.Device, &memory, nullptr, &Memory), Memory, "vkAllocateMemory (shared)")
+    if (!CheckMade(device, device.AllocateMemory(memory, Memory), Memory, "vkAllocateMemory (shared)")
         || !device.Check(vk.vkBindImageMemory(device.Device, image.Image, Memory, 0), "vkBindImageMemory (shared)"))
         return false;
 
@@ -270,7 +270,7 @@ VulkanSharedImage::~VulkanSharedImage()
     device.Vk.vkDestroySemaphore(device.Device, N->Ready, nullptr);
     device.Vk.vkDestroyImageView(device.Device, View, nullptr);
     device.Vk.vkDestroyImage(device.Device, Image, nullptr);
-    device.Vk.vkFreeMemory(device.Device, N->Memory, nullptr);
+    device.FreeMemory(N->Memory);
     for (HANDLE handle : {N->MemoryHandle, N->ReadyHandle})
     {
         if (handle)
