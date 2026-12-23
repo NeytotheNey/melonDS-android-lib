@@ -46,12 +46,13 @@ class Recorder
 {
 public:
     Recorder(VulkanDevice& device, VulkanPipelines& pipelines, const VulkanTargets& targets, const VkFrame& frame)
-        : Vk(device.Vk), Pipelines(pipelines), Targets(targets), Cmd(frame.Cmd) {}
+        : Vk(device.Vk), Pipelines(pipelines), Targets(targets), Cmd(frame.Cmd),
+          NearDepth(device.Caps.DepthRange == VulkanDepthRange::ClipOff ? 0.5f : 0.0f) {}
 
     // What stays for the whole frame.
     void SetFrameState(const VkFrame& frame, const VkScene& scene)
     {
-        const VkViewport viewport {0, 0, (float)Targets.Width, (float)Targets.Height, 0, 1};
+        const VkViewport viewport {0, 0, (float)Targets.Width, (float)Targets.Height, NearDepth, 1};
         Vk.vkCmdSetViewport(Cmd, 0, 1, &viewport);
         // the color image has red and blue swapped
         const float* fog = scene.Config.FogColor;
@@ -147,6 +148,8 @@ private:
     VulkanPipelines& Pipelines;
     const VulkanTargets& Targets;
     const VkCommandBuffer Cmd;
+    // the viewport's; with ClipOff z from -w to 0 falls below it, down to depth 0
+    const float NearDepth;
 
     // the command buffer's state, -1 before the first
     std::optional<VkPipelineKey> Key;

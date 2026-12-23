@@ -3,6 +3,13 @@
 #define RENDER_VARYING out
 #include "Common.glsl"
 
+#ifndef WBUFFER
+// VulkanDepthRange: with all but ZeroToOne clip space z goes from -w to w as in OpenGL, not from 0 to w
+layout(constant_id = 1) const int uDepthRange = 0;
+const int kZeroToOne = 0;
+const int kClipOff = 1;
+#endif
+
 layout(location = 0) in uvec4 vPosition;
 layout(location = 1) in uvec4 vColor;
 layout(location = 2) in ivec2 vTexcoord;
@@ -28,8 +35,11 @@ void main()
     // The shift is at most 8 here; it drops bits 0-3 and 20-23.
     int zshift = (attr >> 16) & 0xF;
     uint zlow = uint((attr & 0xF) | ((attr >> 16) & 0xF0));
-    // clip space z goes from 0 to w, not from -w to w as in OpenGL
-    fpos.z = (float((vPosition.z << zshift) | zlow) + uDepthBias) / 16777216.0;
+    float depth = float((vPosition.z << zshift) | zlow) + uDepthBias;
+    // nothing clips what the bias moves past the ends, and a float target would keep it
+    if (uDepthRange == kClipOff)
+        depth = clamp(depth, 0.0, 16777215.0);
+    fpos.z = uDepthRange == kZeroToOne ? depth / 16777216.0 : (depth / 8388608.0) - 1.0;
 #endif
     fpos.w = float(vPosition.w) / 65536.0;
     fpos.xyz *= fpos.w;

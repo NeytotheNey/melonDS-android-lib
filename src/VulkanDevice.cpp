@@ -280,14 +280,51 @@ Problem ReadLimits(const VulkanApi& vk, VkPhysicalDevice physical, VulkanCaps& c
     return LimitSize(vk, physical, caps.DepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, caps);
 }
 
-// independentBlend, which the color and attribute targets need, and whether lines can be drawn as OpenGL draws them.
-Problem CheckFeatures(const VulkanApi& vk, VkPhysicalDevice physical, const std::vector<VkExtensionProperties>& extensions, VulkanCaps& caps)
+// The features of extensions the renderer can do without, chained to Features as far as they are used.
+struct OptionalFeatures
 {
-    const bool hasLines = HasExtension(extensions, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
-    VkPhysicalDeviceLineRasterizationFeaturesEXT lines {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT};
-    VkPhysicalDeviceFeatures2 features {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, hasLines ? &lines : nullptr};
+    VkPhysicalDeviceFeatures2 Features {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    VkPhysicalDeviceLineRasterizationFeaturesEXT Lines {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT};
+    VkPhysicalDeviceDepthClipControlFeaturesEXT ClipControl {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
+    VkPhysicalDeviceDepthClipEnableFeaturesEXT ClipEnable {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT};
+    VkPhysicalDeviceDepthClampZeroOneFeaturesEXT ClampZeroOne {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLAMP_ZERO_ONE_FEATURES_EXT};
+
+    OptionalFeatures() = default;
+    OptionalFeatures(const OptionalFeatures&) = delete;
+    OptionalFeatures& operator=(const OptionalFeatures&) = delete;
+
+    template <class T>
+    void Add(T& feature)
+    {
+        feature.pNext = Features.pNext;
+        Features.pNext = &feature;
+    }
+};
+
+// independentBlend, which the color and attribute targets need, and whether lines and depth can be as in OpenGL.
+Problem CheckFeatures(const VulkanApi& vk, VkPhysicalDevice physical, const std::vector<VkExtensionProperties>& extensions,
+                      VulkanDepthRange bestRange, VulkanCaps& caps)
+{
+    OptionalFeatures optional;
+    if (HasExtension(extensions, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME))
+        optional.Add(optional.Lines);
+    if (bestRange >= VulkanDepthRange::Control && HasExtension(extensions, VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME))
+        optional.Add(optional.ClipControl);
+    // the clamp to 0 to 1 is what allows depths outside the viewport's
+    if (bestRange >= VulkanDepthRange::ClipOff && HasExtension(extensions, VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME)
+        && HasExtension(extensions, VK_EXT_DEPTH_CLAMP_ZERO_ONE_EXTENSION_NAME))
+    {
+        optional.Add(optional.ClipEnable);
+        optional.Add(optional.ClampZeroOne);
+    }
+    VkPhysicalDeviceFeatures2& features = optional.Features;
     vk.vkGetPhysicalDeviceFeatures2(physical, &features);
-    caps.BresenhamLines = hasLines && lines.bresenhamLines;
+    caps.BresenhamLines = optional.Lines.bresenhamLines;
+    caps.DepthRange = VulkanDepthRange::ZeroToOne;
+    if (optional.ClipControl.depthClipControl)
+        caps.DepthRange = VulkanDepthRange::Control;
+    else if (optional.ClipEnable.depthClipEnable && optional.ClampZeroOne.depthClampZeroOne)
+        caps.DepthRange = VulkanDepthRange::ClipOff;
     return features.features.independentBlend ? Problem {} : Missing("independentBlend");
 }
 
@@ -324,7 +361,7 @@ bool HasVulkan11(const VulkanApi& vk, VkPhysicalDevice physical)
 }
 
 // Everything the renderer needs of a GPU; fills gpu.
-Problem CheckGpu(const VulkanApi& vk, VkPhysicalDevice physical, bool share, Gpu& gpu)
+Problem CheckGpu(const VulkanApi& vk, VkPhysicalDevice physical, bool share, VulkanDepthRange bestRange, Gpu& gpu)
 {
     gpu = {};
     gpu.Physical = physical;
@@ -339,7 +376,7 @@ Problem CheckGpu(const VulkanApi& vk, VkPhysicalDevice physical, bool share, Gpu
     });
     Problem problem = ProblemOf(listed, "vkEnumerateDeviceExtensionProperties");
     if (!problem.Where)
-        problem = CheckFeatures(vk, physical, extensions, gpu.Caps);
+        problem = CheckFeatures(vk, physical, extensions, bestRange, gpu.Caps);
     if (!problem.Where)
         problem = CheckFormats(vk, physical, gpu.Caps);
     if (!problem.Where)
@@ -366,7 +403,7 @@ Problem PickGpu(const VulkanApi& vk, VkInstance instance, const VulkanDeviceOpti
     if (const Problem problem = ListGpus(vk, instance, gpus, count); problem.Where)
         return problem;
     if (!options.ShareWithGL)
-        return options.Gpu < count ? CheckGpu(vk, gpus[options.Gpu], false, gpu) : Missing("a GPU of that number");
+        return options.Gpu < count ? CheckGpu(vk, gpus[options.Gpu], false, options.DepthRange, gpu) : Missing("a GPU of that number");
 
     // a second driver for the same GPU also matches, so a match that can't be used isn't the end
     Problem problem = Missing("Vulkan on OpenGL's GPU");
@@ -375,7 +412,7 @@ Problem PickGpu(const VulkanApi& vk, VkInstance instance, const VulkanDeviceOpti
     {
         if (!HasVulkan11(vk, gpus[i]) || !VulkanSharing::MatchesGL(vk, gpus[i]))
             continue;
-        const Problem found = CheckGpu(vk, gpus[i], true, gpu);
+        const Problem found = CheckGpu(vk, gpus[i], true, options.DepthRange, gpu);
         if (!found.Where)
             return found;
         if (!matched)
@@ -395,19 +432,31 @@ Problem MakeDevice(VulkanApi& vk, const Gpu& gpu, bool share, VkDevice& device)
         const char* const* names = VulkanSharing::DeviceExtensions(count);
         extensions.assign(names, names + count);
     }
-    VkPhysicalDeviceLineRasterizationFeaturesEXT lines {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT};
-    lines.bresenhamLines = VK_TRUE;
-    VkPhysicalDeviceFeatures2 features {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    features.features.independentBlend = VK_TRUE;
+    OptionalFeatures optional;
+    optional.Features.features.independentBlend = VK_TRUE;
     if (gpu.Caps.BresenhamLines)
     {
         extensions.push_back(VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
-        features.pNext = &lines;
+        optional.Lines.bresenhamLines = VK_TRUE;
+        optional.Add(optional.Lines);
+    }
+    if (gpu.Caps.DepthRange == VulkanDepthRange::Control)
+    {
+        extensions.push_back(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME);
+        optional.ClipControl.depthClipControl = VK_TRUE;
+        optional.Add(optional.ClipControl);
+    }
+    else if (gpu.Caps.DepthRange == VulkanDepthRange::ClipOff)
+    {
+        extensions.insert(extensions.end(), {VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME, VK_EXT_DEPTH_CLAMP_ZERO_ONE_EXTENSION_NAME});
+        optional.ClipEnable.depthClipEnable = optional.ClampZeroOne.depthClampZeroOne = VK_TRUE;
+        optional.Add(optional.ClipEnable);
+        optional.Add(optional.ClampZeroOne);
     }
 
     const float priority = 1;
     const VkDeviceQueueCreateInfo queue {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, gpu.QueueFamily, 1, &priority};
-    VkDeviceCreateInfo info {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features};
+    VkDeviceCreateInfo info {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &optional.Features};
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queue;
     info.enabledExtensionCount = (u32)extensions.size();
@@ -477,8 +526,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::New(const VulkanDeviceOptions& optio
     device->Caps = gpu.Caps;
     vk.vkGetDeviceQueue(device->Device, gpu.QueueFamily, 0, &device->Queue);
     vk.vkGetPhysicalDeviceMemoryProperties(gpu.Physical, &device->MemoryTypes);
-    Log(LogLevel::Info, "Vulkan: %s, targets up to %ux%u, %s depth, %s lines\n", gpu.Caps.Name, gpu.Caps.MaxWidth, gpu.Caps.MaxHeight,
-        gpu.Caps.DepthFormat == VK_FORMAT_D24_UNORM_S8_UINT ? "24-bit" : "32-bit", gpu.Caps.BresenhamLines ? "Bresenham" : "default");
+    constexpr const char* ranges[] = {"0 to 1", "OpenGL's without clipping", "OpenGL's"};
+    Log(LogLevel::Info, "Vulkan: %s, targets up to %ux%u, %s depth, depth range %s, %s lines\n", gpu.Caps.Name, gpu.Caps.MaxWidth, gpu.Caps.MaxHeight,
+        gpu.Caps.DepthFormat == VK_FORMAT_D24_UNORM_S8_UINT ? "24-bit" : "32-bit", ranges[(int)gpu.Caps.DepthRange],
+        gpu.Caps.BresenhamLines ? "Bresenham" : "default");
     return device;
 }
 
@@ -496,7 +547,7 @@ bool VulkanDevice::IsSupported()
     for (u32 i = 0; i < count && !problem.Where && !supported; i++)
     {
         Gpu gpu;
-        const Problem found = CheckGpu(vk, gpus[i], true, gpu);
+        const Problem found = CheckGpu(vk, gpus[i], true, VulkanDeviceOptions {}.DepthRange, gpu);
         supported = !found.Where;
         if (!supported)
             Log(LogLevel::Info, "Vulkan: GPU %u can't be used: %s (%d)\n", i, found.Where, found.Code);
