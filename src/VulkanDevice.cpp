@@ -225,9 +225,9 @@ bool HasFormat(const VulkanApi& vk, VkPhysicalDevice physical, VkFormat format, 
 // What the renderer's images need, and the depth format.
 Problem CheckFormats(const VulkanApi& vk, VkPhysicalDevice physical, VulkanCaps& caps)
 {
-    // the color, attribute and readback images
+    // the color and attribute images
     if (!HasFormat(vk, physical, kVkColorFormat, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
-            | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT))
+            | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT))
         return Missing("R8G8B8A8_UNORM targets");
     constexpr VkFormatFeatureFlags texture = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     if (!HasFormat(vk, physical, VK_FORMAT_R8_UINT, texture))
@@ -301,15 +301,16 @@ Problem CheckSharing(const VulkanApi& vk, VkPhysicalDevice physical, const std::
     return VulkanSharing::CheckDevice(vk, physical) ? Problem {} : Missing("sharing images with OpenGL");
 }
 
-// The first queue family that draws, which can also copy.
+// The first queue family that draws and computes, which can also copy.
 bool FindQueueFamily(const VulkanApi& vk, VkPhysicalDevice physical, u32& family)
 {
+    constexpr VkQueueFlags wanted = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
     u32 count = 0;
     vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
     std::vector<VkQueueFamilyProperties> families(count);
     vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.data());
     for (family = 0; family < count; family++)
-        if (families[family].queueCount && (families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+        if (families[family].queueCount && (families[family].queueFlags & wanted) == wanted)
             return true;
     return false;
 }
@@ -330,7 +331,7 @@ Problem CheckGpu(const VulkanApi& vk, VkPhysicalDevice physical, bool share, Gpu
     if (!HasVulkan11(vk, physical))
         return Missing("a GPU with Vulkan 1.1");
     if (!FindQueueFamily(vk, physical, gpu.QueueFamily))
-        return Missing("a graphics queue");
+        return Missing("a queue for graphics and compute");
 
     std::vector<VkExtensionProperties> extensions;
     const VkResult listed = ReadList(extensions, [&](u32* count, VkExtensionProperties* items) {
