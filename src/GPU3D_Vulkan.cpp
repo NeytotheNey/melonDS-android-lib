@@ -148,18 +148,18 @@ void VulkanRenderer::SetViewWidth(int width) noexcept
     S->RequestedViewWidth = WideMelon::SanitizeWidth(width);
 
     // The scale decides whether it fits; otherwise the first SetRenderSettings resolves it, margin with the width.
-    if (S->ScaleFactor > 0)
+    if (S->RequestedScale > 0)
     {
-        S->ViewWidth = S->ResolveViewWidth(S->RequestedViewWidth, S->ScaleFactor);
-        S->ViewMargin = S->ResolveViewMargin(S->RequestedViewMargin, S->ViewWidth, S->ScaleFactor);
+        S->ViewWidth = S->ResolveViewWidth(S->RequestedViewWidth, S->RequestedScale);
+        S->ViewMargin = S->ResolveViewMargin(S->RequestedViewMargin, S->ViewWidth, S->RequestedScale);
     }
 }
 
 void VulkanRenderer::SetViewMargin(int margin) noexcept
 {
     S->RequestedViewMargin = std::clamp(margin, 0, WideMelon::MaxMargin);
-    if (S->ScaleFactor > 0)
-        S->ViewMargin = S->ResolveViewMargin(S->RequestedViewMargin, S->ViewWidth, S->ScaleFactor);
+    if (S->RequestedScale > 0)
+        S->ViewMargin = S->ResolveViewMargin(S->RequestedViewMargin, S->ViewWidth, S->RequestedScale);
 }
 
 int VulkanRenderer::GetViewWidth() const noexcept
@@ -194,22 +194,16 @@ int VulkanRenderer::GetOutputScale() const noexcept
 
 void VulkanRenderer::SetRenderSettings(int scale) noexcept
 {
-    // GetScaleFactor is the scale that's used, which the frontend sizes its textures by
     scale = S->FitScale(scale);
+    S->RequestedScale = scale;
     S->ViewWidth = S->ResolveViewWidth(S->RequestedViewWidth, scale);
     S->ViewMargin = S->ResolveViewMargin(S->RequestedViewMargin, S->ViewWidth, scale);
 
-    // A new renderer has no polygons yet, so it starts at the view's size and makes its targets once.
-    const bool first = S->ScaleFactor == 0;
-    int width = first ? S->ViewWidth : S->TargetWidth;
-    if (!S->TargetFits(width, scale))
-        width = S->ViewWidth;
-    int margin = WideMelon::SanitizeMargin(first ? S->ViewMargin : S->TargetMargin, width);
-    if (!S->MarginFits(margin, scale))
-        margin = WideMelon::SanitizeMargin(S->ViewMargin, width);
-
+    // Later ones wait for the next render, so the Blit before it still has a picture, which the frontend sizes its frame by.
+    if (S->ScaleFactor > 0)
+        return;
     // The frontend finds a failure through HasFailed.
-    (void)S->ResizeTargets(scale, width, margin);
+    (void)S->ResizeTargets(scale, S->ViewWidth, S->ViewMargin);
 }
 
 // GPU::OutputCap: the targets stay as they are, only the compositor's output follows the need
@@ -238,7 +232,7 @@ void VulkanRenderer::SetOutputNeed(const GPU& gpu, int frontendNeed) noexcept
 int VulkanRenderer::State::FrameTargetWidth(const GPU& gpu) noexcept
 {
     const int width = std::max(ViewWidth, gpu.GPU3D.RenderViewWidth);
-    if (!TargetFits(width, ScaleFactor) || (width != WideMelon::NativeWidth && !Compositor->PrepareWide()))
+    if (!TargetFits(width, RequestedScale) || (width != WideMelon::NativeWidth && !Compositor->PrepareWide()))
         return ViewWidth;
     return width;
 }
@@ -249,7 +243,7 @@ int VulkanRenderer::State::FrameTargetMargin(const GPU& gpu, int targetWidth) co
         return 0;
     const int viewMargin = gpu.WideY ? ViewMargin : 0;
     const int margin = std::max(viewMargin, gpu.GPU3D.RenderViewMargin);
-    return MarginFits(margin, ScaleFactor) ? margin : viewMargin;
+    return MarginFits(margin, RequestedScale) ? margin : viewMargin;
 }
 
 bool VulkanRenderer::State::ResizeTargets(int scale, int width, int margin)
@@ -427,10 +421,13 @@ void VulkanRenderer::RenderFrame(GPU& gpu)
     VkTextureDirty dirty;
     S->SyncTextureMemory(gpu, dirty);
 
-    // Targets match the polygons drawn here; this runs after the frame's Blit.
-    const int width = S->FrameTargetWidth(gpu);
-    if (!S->ResizeTargets(S->ScaleFactor, width, S->FrameTargetMargin(gpu, width)))
-        return;
+    // Targets match the polygons drawn here, after the frame's Blit; a redraw at line 0 is before it and keeps them.
+    if (gpu.VCount == 215)
+    {
+        const int width = S->FrameTargetWidth(gpu);
+        if (!S->ResizeTargets(S->RequestedScale, width, S->FrameTargetMargin(gpu, width)))
+            return;
+    }
 
     if (!S->NeedsDraw(gpu, dirty))
     {
@@ -451,6 +448,11 @@ bool VulkanRenderer::NeedsShaderCompile()
 void VulkanRenderer::ShaderCompileStep(int& current, int& count)
 {
     S->Pipelines.CompileStep(current, count);
+}
+
+void VulkanRenderer::SavePipelineCache()
+{
+    S->Pipelines.Save();
 }
 
 }
