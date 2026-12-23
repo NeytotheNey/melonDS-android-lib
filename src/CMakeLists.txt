@@ -143,6 +143,55 @@ if (ENABLE_OGLRENDERER)
     target_compile_definitions(core PUBLIC OGLRENDERER_ENABLED)
 endif()
 
+if (ENABLE_VKRENDERER)
+    if (NOT ENABLE_OGLRENDERER)
+        message(FATAL_ERROR "The Vulkan renderer needs ENABLE_OGLRENDERER: the OpenGL compositor finishes its frames.")
+    endif()
+
+    target_sources(core PRIVATE
+        GPU3D_Vulkan.cpp
+        GPU3D_Vulkan.h
+        GPU3D_Vulkan_DrawList.cpp
+        GPU3D_Vulkan_DrawList.h
+        GPU3D_Vulkan_Edges.cpp
+        GPU3D_Vulkan_Frames.cpp
+        GPU3D_Vulkan_Frames.h
+        GPU3D_Vulkan_Internal.h
+        GPU3D_Vulkan_Pipelines.cpp
+        GPU3D_Vulkan_Pipelines.h
+        GPU3D_Vulkan_Present.cpp
+        GPU3D_Vulkan_Readback.cpp
+        GPU3D_Vulkan_Readback.h
+        GPU3D_Vulkan_Record.cpp
+        GPU3D_Vulkan_Record.h
+        GPU3D_Vulkan_Scene.cpp
+        GPU3D_Vulkan_Scene.h
+        GPU3D_Vulkan_Targets.cpp
+        GPU3D_Vulkan_Targets.h
+        GPU3D_Vulkan_Textures.cpp
+        GPU3D_Vulkan_Textures.h
+        GPU3D_Vulkan_Types.h
+        VulkanApi.cpp
+        VulkanApi.h
+        VulkanDevice.cpp
+        VulkanDevice.h
+        VulkanShared.h)
+    if (ANDROID)
+        target_sources(core PRIVATE VulkanShared_Android.cpp)
+    elseif (WIN32)
+        target_sources(core PRIVATE VulkanShared_Win32.cpp)
+    else()
+        message(FATAL_ERROR "The Vulkan renderer has no way to share images with OpenGL here, set ENABLE_VKRENDERER OFF.")
+    endif()
+
+    # VULKAN_HEADERS_DIR has vulkan/ and vk_video/ in it; the NDK brings its own. Nothing links the library, it's opened at run time
+    if (VULKAN_HEADERS_DIR)
+        target_include_directories(core SYSTEM PUBLIC "${VULKAN_HEADERS_DIR}")
+    endif()
+    target_compile_definitions(core PUBLIC VKRENDERER_ENABLED VK_NO_PROTOTYPES)
+    include(shaders_vk/check.cmake)
+endif()
+
 if (ENABLE_JIT)
     enable_language(ASM)
 
