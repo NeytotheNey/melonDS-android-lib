@@ -44,8 +44,8 @@ VulkanRenderer::State::~State()
 std::unique_ptr<VulkanRenderer> VulkanRenderer::New() noexcept
 {
     VulkanDeviceOptions options;
-#ifdef MELONADE_DEBUG_TOOLS
-    // only where the layer is installed
+#if defined(MELONADE_DEBUG_TOOLS) || !defined(NDEBUG)
+    // Android's debug builds and the desktop's; only where the layer is installed
     options.Validation = true;
 #endif
     // The device first, so that failing here has made no GL objects.
