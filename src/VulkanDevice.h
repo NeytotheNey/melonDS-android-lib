@@ -110,8 +110,8 @@ public:
     [[nodiscard]] VulkanError GetError() const noexcept { return Error; }
     // The first failure's where, or an empty string.
     [[nodiscard]] const char* GetErrorPlace() const noexcept { return ErrorPlace; }
-    // False after any timeout, the first failure or not: every Destroy in the renderer then leaves its Vulkan objects alone.
-    [[nodiscard]] bool CanDestroy() const noexcept { return !TimedOut; }
+    // False after a wait that failed with the device not lost: every Destroy in the renderer then leaves its Vulkan objects alone.
+    [[nodiscard]] bool CanDestroy() const noexcept { return !MayBeInUse; }
 
     // Waits up to kWaitNs, also after an earlier failure; false after Fail.
     bool WaitFence(VkFence fence, const char* where);
@@ -152,7 +152,7 @@ private:
 
     VulkanError Error = VulkanError::None;
     const char* ErrorPlace = "";
-    bool TimedOut = false;
+    bool MayBeInUse = false;
     VkPhysicalDeviceMemoryProperties MemoryTypes {};
     VkDebugUtilsMessengerEXT Messenger = VK_NULL_HANDLE;
 };
