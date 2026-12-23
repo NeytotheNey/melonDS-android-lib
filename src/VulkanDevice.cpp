@@ -469,15 +469,6 @@ Problem MakeDevice(VulkanApi& vk, const Gpu& gpu, bool share, VkDevice& device)
     return missing ? Missing(missing) : Problem {};
 }
 
-// Check for a call that makes handle, which has no defined value when it fails.
-template <class Handle>
-bool Made(VulkanDevice& device, VkResult result, Handle& handle, const char* where)
-{
-    if (result != VK_SUCCESS)
-        handle = VK_NULL_HANDLE;
-    return device.Check(result, where);
-}
-
 const char* NameOf(VulkanError kind)
 {
     switch (kind)
@@ -594,7 +585,9 @@ bool VulkanDevice::Check(VkResult result, const char* where)
 
 bool VulkanDevice::WaitFence(VkFence fence, const char* where)
 {
-    const VkResult result = Vk.vkWaitForFences(Device, 1, &fence, VK_TRUE, kWaitNs);
+    VkResult result = VK_TIMEOUT;
+    for (int i = 0; i < kWaitTries && result == VK_TIMEOUT; i++)
+        result = Vk.vkWaitForFences(Device, 1, &fence, VK_TRUE, kWaitNs);
     // out of memory for example says nothing about the GPU, only a lost device is done with everything
     MayBeInUse |= result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST;
     return Check(result, where);
@@ -637,7 +630,7 @@ bool VulkanDevice::CreateImage(VulkanImage& image, u32 width, u32 height, VkForm
     info.mipLevels = info.arrayLayers = 1;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.usage = usage;
-    bool ok = Made(*this, Vk.vkCreateImage(Device, &info, nullptr, &made.Image), made.Image, "vkCreateImage");
+    bool ok = CheckMade(Vk.vkCreateImage(Device, &info, nullptr, &made.Image), made.Image, "vkCreateImage");
     if (ok)
     {
         VkMemoryRequirements needs {};
@@ -646,7 +639,7 @@ bool VulkanDevice::CreateImage(VulkanImage& image, u32 width, u32 height, VkForm
         // its own allocation anyway, and some drivers compress only those they know the image of
         const VkMemoryDedicatedAllocateInfo dedicated {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, made.Image};
         const VkMemoryAllocateInfo allocate {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &dedicated, needs.size, (u32)type};
-        ok = type >= 0 ? Made(*this, Vk.vkAllocateMemory(Device, &allocate, nullptr, &made.Memory), made.Memory, "an image's memory")
+        ok = type >= 0 ? CheckMade(Vk.vkAllocateMemory(Device, &allocate, nullptr, &made.Memory), made.Memory, "an image's memory")
                        : Fail(VulkanError::NotSupported, "a memory type for an image");
     }
     ok = ok && Check(Vk.vkBindImageMemory(Device, made.Image, made.Memory, 0), "vkBindImageMemory");
@@ -654,7 +647,7 @@ bool VulkanDevice::CreateImage(VulkanImage& image, u32 width, u32 height, VkForm
     {
         const VkImageViewCreateInfo view {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0, made.Image, VK_IMAGE_VIEW_TYPE_2D, format,
             swizzle, {aspect, 0, 1, 0, 1}};
-        ok = Made(*this, Vk.vkCreateImageView(Device, &view, nullptr, &made.View), made.View, "vkCreateImageView");
+        ok = CheckMade(Vk.vkCreateImageView(Device, &view, nullptr, &made.View), made.View, "vkCreateImageView");
     }
     if (!ok)
         DestroyImage(made);
@@ -687,7 +680,7 @@ bool VulkanDevice::CreateBuffer(VulkanBuffer& buffer, VkDeviceSize size, VkBuffe
     VkBufferCreateInfo info {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     info.size = size;
     info.usage = usage;
-    bool ok = Made(*this, Vk.vkCreateBuffer(Device, &info, nullptr, &made.Buffer), made.Buffer, "vkCreateBuffer");
+    bool ok = CheckMade(Vk.vkCreateBuffer(Device, &info, nullptr, &made.Buffer), made.Buffer, "vkCreateBuffer");
     if (ok)
     {
         VkMemoryRequirements needs {};
@@ -696,7 +689,7 @@ bool VulkanDevice::CreateBuffer(VulkanBuffer& buffer, VkDeviceSize size, VkBuffe
         const int type = kind == BufferKind::Upload ? FindMemoryType(needs.memoryTypeBits, visible | coherent)
                                                     : FindMemoryType(needs.memoryTypeBits, visible, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         const VkMemoryAllocateInfo allocate {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, needs.size, (u32)type};
-        ok = type >= 0 ? Made(*this, Vk.vkAllocateMemory(Device, &allocate, nullptr, &made.Memory), made.Memory, "a buffer's memory")
+        ok = type >= 0 ? CheckMade(Vk.vkAllocateMemory(Device, &allocate, nullptr, &made.Memory), made.Memory, "a buffer's memory")
                        : Fail(VulkanError::NotSupported, "a memory type for a buffer");
         made.Coherent = type < 0 || (MemoryTypes.memoryTypes[type].propertyFlags & coherent);
     }

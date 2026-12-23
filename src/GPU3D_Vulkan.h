@@ -39,7 +39,7 @@ public:
     static std::unique_ptr<VulkanRenderer> New() noexcept;
     ~VulkanRenderer() override;
 
-    // Whether this device can run it, for the settings: any thread, no GL context; takes tens of ms, so the caller keeps the answer.
+    // Whether this device can run it, for the settings: any thread, no GL context; takes up to a few hundred ms, so the caller keeps the answer.
     [[nodiscard]] static bool IsSupported() noexcept;
     // The file the compiled pipelines are kept in, empty for none; set before New.
     static void SetPipelineCachePath(const std::string& path);

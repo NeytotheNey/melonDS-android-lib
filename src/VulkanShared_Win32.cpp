@@ -89,15 +89,6 @@ const char* MissingGLExtension()
     return nullptr;
 }
 
-// Check for a call that makes a handle, which is undefined after a failure.
-template <class T>
-bool CheckMade(VulkanDevice& device, VkResult result, T& handle, const char* where)
-{
-    if (result != VK_SUCCESS)
-        handle = {};
-    return device.Check(result, where);
-}
-
 VkImageMemoryBarrier ColorBarrier(VkImage image, VkImageLayout from, VkImageLayout to)
 {
     VkImageMemoryBarrier barrier {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -158,7 +149,7 @@ bool VulkanSharedImage::Native::CreateImage(VulkanSharedImage& image, VkDeviceSi
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
     info.usage = kUsage;
-    if (!CheckMade(device, vk.vkCreateImage(device.Device, &info, nullptr, &image.Image), image.Image, "vkCreateImage (shared)"))
+    if (!device.CheckMade(vk.vkCreateImage(device.Device, &info, nullptr, &image.Image), image.Image, "vkCreateImage (shared)"))
         return false;
 
     VkMemoryRequirements needs;
@@ -173,7 +164,7 @@ bool VulkanSharedImage::Native::CreateImage(VulkanSharedImage& image, VkDeviceSi
     VkMemoryAllocateInfo memory {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &exported};
     memory.allocationSize = size = needs.size;
     memory.memoryTypeIndex = (u32)type;
-    if (!CheckMade(device, vk.vkAllocateMemory(device.Device, &memory, nullptr, &Memory), Memory, "vkAllocateMemory (shared)")
+    if (!device.CheckMade(vk.vkAllocateMemory(device.Device, &memory, nullptr, &Memory), Memory, "vkAllocateMemory (shared)")
         || !device.Check(vk.vkBindImageMemory(device.Device, image.Image, Memory, 0), "vkBindImageMemory (shared)"))
         return false;
 
@@ -182,7 +173,7 @@ bool VulkanSharedImage::Native::CreateImage(VulkanSharedImage& image, VkDeviceSi
     view.viewType = VK_IMAGE_VIEW_TYPE_2D;
     view.format = kVkColorFormat;
     view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    return CheckMade(device, vk.vkCreateImageView(device.Device, &view, nullptr, &image.View), image.View, "vkCreateImageView (shared)");
+    return device.CheckMade(vk.vkCreateImageView(device.Device, &view, nullptr, &image.View), image.View, "vkCreateImageView (shared)");
 }
 
 bool VulkanSharedImage::Native::ImportImage(VulkanSharedImage& image, VkDeviceSize size)
@@ -192,7 +183,7 @@ bool VulkanSharedImage::Native::ImportImage(VulkanSharedImage& image, VkDeviceSi
     VkMemoryGetWin32HandleInfoKHR get {VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR};
     get.memory = Memory;
     get.handleType = kMemoryHandle;
-    if (!CheckMade(device, api.vkGetMemoryWin32HandleKHR(device.Device, &get, &MemoryHandle), MemoryHandle, "vkGetMemoryWin32HandleKHR"))
+    if (!device.CheckMade(api.vkGetMemoryWin32HandleKHR(device.Device, &get, &MemoryHandle), MemoryHandle, "vkGetMemoryWin32HandleKHR"))
         return false;
 
     DropGLErrors();
@@ -220,12 +211,12 @@ bool VulkanSharedImage::Native::CreateReady(VulkanSharing& sharing)
     VkExportSemaphoreCreateInfo exported {VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO};
     exported.handleTypes = kSemaphoreHandle;
     VkSemaphoreCreateInfo info {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &exported};
-    if (!CheckMade(device, device.Vk.vkCreateSemaphore(device.Device, &info, nullptr, &Ready), Ready, "vkCreateSemaphore (shared)"))
+    if (!device.CheckMade(device.Vk.vkCreateSemaphore(device.Device, &info, nullptr, &Ready), Ready, "vkCreateSemaphore (shared)"))
         return false;
     VkSemaphoreGetWin32HandleInfoKHR get {VK_STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR};
     get.semaphore = Ready;
     get.handleType = kSemaphoreHandle;
-    if (!CheckMade(device, sharing.N->vkGetSemaphoreWin32HandleKHR(device.Device, &get, &ReadyHandle), ReadyHandle, "vkGetSemaphoreWin32HandleKHR"))
+    if (!device.CheckMade(sharing.N->vkGetSemaphoreWin32HandleKHR(device.Device, &get, &ReadyHandle), ReadyHandle, "vkGetSemaphoreWin32HandleKHR"))
         return false;
     DropGLErrors();
     sharing.N->glGenSemaphoresEXT(1, &GLReady);
@@ -245,7 +236,9 @@ bool VulkanSharedImage::Native::WaitForGL(VulkanDevice& device)
 {
     if (!LastUse)
         return true;
-    GLenum result = glClientWaitSync(LastUse, GL_SYNC_FLUSH_COMMANDS_BIT, VulkanDevice::kWaitNs);
+    GLenum result = GL_TIMEOUT_EXPIRED;
+    for (int i = 0; i < VulkanDevice::kWaitTries && result == GL_TIMEOUT_EXPIRED; i++)
+        result = glClientWaitSync(LastUse, GL_SYNC_FLUSH_COMMANDS_BIT, VulkanDevice::kWaitNs);
     if (result != GL_ALREADY_SIGNALED && result != GL_CONDITION_SATISFIED)
         return device.Fail(VulkanError::Timeout, "waiting for OpenGL to finish with a shared image", (int)result);
     glDeleteSync(LastUse);

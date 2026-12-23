@@ -35,7 +35,7 @@ class VulkanSharing;
 class VulkanSharedImage
 {
 public:
-    // The caller has waited for the last submit into it; Windows waits up to a second for GL, Android's driver keeps the memory for GL.
+    // The caller has waited for the last submit into it; Windows waits for GL as long as WaitFence would, Android's driver keeps the memory for GL.
     ~VulkanSharedImage();
     VulkanSharedImage(const VulkanSharedImage&) = delete;
     VulkanSharedImage& operator=(const VulkanSharedImage&) = delete;

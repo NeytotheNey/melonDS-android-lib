@@ -112,19 +112,10 @@ std::vector<u8> ReadCache(const std::string& path, const VulkanCaps& caps)
 
 // ---- layouts and passes
 
-// Check for a call that makes handle, which has no defined value when it fails.
-template <class Handle>
-bool Made(VulkanDevice& device, VkResult result, Handle& handle, const char* where)
-{
-    if (result != VK_SUCCESS)
-        handle = VK_NULL_HANDLE;
-    return device.Check(result, where);
-}
-
 bool MakeSetLayout(VulkanDevice& device, const VkDescriptorSetLayoutBinding* bindings, u32 count, VkDescriptorSetLayout& layout)
 {
     const VkDescriptorSetLayoutCreateInfo info {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, count, bindings};
-    return Made(device, device.Vk.vkCreateDescriptorSetLayout(device.Device, &info, nullptr, &layout), layout, "vkCreateDescriptorSetLayout");
+    return device.CheckMade(device.Vk.vkCreateDescriptorSetLayout(device.Device, &info, nullptr, &layout), layout, "vkCreateDescriptorSetLayout");
 }
 
 bool MakeSetLayouts(VulkanDevice& device, const VkSampler& sampler, VkDescriptorSetLayout (&layouts)[VkSet_Count])
@@ -154,14 +145,14 @@ bool MakeSampler(VulkanDevice& device, VkSampler& sampler)
     info.magFilter = info.minFilter = VK_FILTER_NEAREST;
     info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    return Made(device, device.Vk.vkCreateSampler(device.Device, &info, nullptr, &sampler), sampler, "vkCreateSampler");
+    return device.CheckMade(device.Vk.vkCreateSampler(device.Device, &info, nullptr, &sampler), sampler, "vkCreateSampler");
 }
 
 bool MakeLayout(VulkanDevice& device, const VkDescriptorSetLayout (&sets)[VkSet_Count], VkPipelineLayout& layout)
 {
     const VkPushConstantRange push {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(VkPush)};
     const VkPipelineLayoutCreateInfo info {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, VkSet_Count, sets, 1, &push};
-    return Made(device, device.Vk.vkCreatePipelineLayout(device.Device, &info, nullptr, &layout), layout, "vkCreatePipelineLayout");
+    return device.CheckMade(device.Vk.vkCreatePipelineLayout(device.Device, &info, nullptr, &layout), layout, "vkCreatePipelineLayout");
 }
 
 // Room for kMaxSets of either kind.
@@ -174,7 +165,7 @@ bool MakePool(VulkanDevice& device, VkDescriptorPool& pool)
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets},
     };
     const VkDescriptorPoolCreateInfo info {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, kMaxSets, std::size(sizes), sizes};
-    return Made(device, device.Vk.vkCreateDescriptorPool(device.Device, &info, nullptr, &pool), pool, "vkCreateDescriptorPool");
+    return device.CheckMade(device.Vk.vkCreateDescriptorPool(device.Device, &info, nullptr, &pool), pool, "vkCreateDescriptorPool");
 }
 
 constexpr VkPipelineStageFlags kColorStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -188,7 +179,7 @@ bool MakePass(VulkanDevice& device, const VkAttachmentDescription* attachments, 
               const VkSubpassDependency (&dependencies)[2], VkRenderPass& pass)
 {
     const VkRenderPassCreateInfo info {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, nullptr, 0, count, attachments, 1, &subpass, 2, dependencies};
-    return Made(device, device.Vk.vkCreateRenderPass(device.Device, &info, nullptr, &pass), pass, "vkCreateRenderPass");
+    return device.CheckMade(device.Vk.vkCreateRenderPass(device.Device, &info, nullptr, &pass), pass, "vkCreateRenderPass");
 }
 
 // keep is SceneKeepPass; the dependencies can't differ, or a pipeline made for one pass wouldn't fit the other.
@@ -218,7 +209,7 @@ bool MakeScenePass(VulkanDevice& device, bool keep, VkRenderPass& pass)
         // the frame before can still be drawing into the same attributes and depth, or reading them in its final pass
         {VK_SUBPASS_EXTERNAL, 0, kColorStage | kDepthStages | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, kColorStage | kDepthStages,
             kColorWrite | kDepthWrite, kColorAccess | kDepthAccess, 0},
-        // to the final pass, or right to the readback
+        // to the final pass, or a tool's copies; the readback has a barrier of its own
         {0, VK_SUBPASS_EXTERNAL, kColorStage | kDepthStages, kColorStage | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
             kColorWrite | kDepthWrite, kColorAccess | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT, 0},
     };
@@ -449,7 +440,7 @@ bool VulkanPipelines::State::OpenCache(const std::string& path)
         info.pInitialData = nullptr;
         result = Device->Vk.vkCreatePipelineCache(Device->Device, &info, nullptr, &Cache);
     }
-    return Made(*Device, result, Cache, "vkCreatePipelineCache");
+    return Device->CheckMade(result, Cache, "vkCreatePipelineCache");
 }
 
 // If it grew; a write that fails only costs time at the next start.
@@ -595,7 +586,7 @@ VkDescriptorSet VulkanPipelines::AllocateSet(VkSet set)
     const VkDescriptorSetAllocateInfo info {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, S->Pool, 1, &SetLayouts[set]};
     VkDescriptorSet made = VK_NULL_HANDLE;
     const VkResult result = S->Device->Vk.vkAllocateDescriptorSets(S->Device->Device, &info, &made);
-    return Made(*S->Device, result, made, "vkAllocateDescriptorSets") ? made : VK_NULL_HANDLE;
+    return S->Device->CheckMade(result, made, "vkAllocateDescriptorSets") ? made : VK_NULL_HANDLE;
 }
 
 }

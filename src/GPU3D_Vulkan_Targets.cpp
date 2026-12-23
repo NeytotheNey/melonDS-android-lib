@@ -30,10 +30,7 @@ bool CreateDepthOnlyView(VulkanDevice& device, const VulkanImage& depth, VkImage
 {
     const VkImageViewCreateInfo info {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0, depth.Image, VK_IMAGE_VIEW_TYPE_2D, depth.Format,
         {}, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}};
-    const VkResult result = device.Vk.vkCreateImageView(device.Device, &info, nullptr, &view);
-    if (result != VK_SUCCESS)
-        view = VK_NULL_HANDLE;
-    return device.Check(result, "the view of the depth");
+    return device.CheckMade(device.Vk.vkCreateImageView(device.Device, &info, nullptr, &view), view, "the view of the depth");
 }
 
 template <u32 Count>
@@ -41,10 +38,7 @@ bool CreateFramebuffer(VulkanDevice& device, VkRenderPass pass, const VkImageVie
                        VkFramebuffer& framebuffer)
 {
     const VkFramebufferCreateInfo info {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, nullptr, 0, pass, Count, views, (u32)width, (u32)height, 1};
-    const VkResult result = device.Vk.vkCreateFramebuffer(device.Device, &info, nullptr, &framebuffer);
-    if (result != VK_SUCCESS)
-        framebuffer = VK_NULL_HANDLE;
-    return device.Check(result, "vkCreateFramebuffer");
+    return device.CheckMade(device.Vk.vkCreateFramebuffer(device.Device, &info, nullptr, &framebuffer), framebuffer, "vkCreateFramebuffer");
 }
 
 // The samplers are the layout's own.

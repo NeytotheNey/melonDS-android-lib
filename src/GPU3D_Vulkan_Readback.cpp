@@ -37,15 +37,6 @@ struct Push
     s32 Scale;
 };
 
-template <class Handle>
-bool Made(VulkanDevice& device, VkResult result, Handle& handle, const char* where)
-{
-    if (device.Check(result, where))
-        return true;
-    handle = VK_NULL_HANDLE;
-    return false;
-}
-
 }
 
 bool VulkanReadback::MakePipeline()
@@ -55,16 +46,16 @@ bool VulkanReadback::MakePipeline()
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
     const VkDescriptorSetLayoutCreateInfo setInfo {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 2, bindings};
-    if (!Made(*Device, vk.vkCreateDescriptorSetLayout(Device->Device, &setInfo, nullptr, &SetLayout), SetLayout, "the readback's set layout"))
+    if (!Device->CheckMade(vk.vkCreateDescriptorSetLayout(Device->Device, &setInfo, nullptr, &SetLayout), SetLayout, "the readback's set layout"))
         return false;
     const VkPushConstantRange push {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push)};
     const VkPipelineLayoutCreateInfo layoutInfo {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &SetLayout, 1, &push};
-    if (!Made(*Device, vk.vkCreatePipelineLayout(Device->Device, &layoutInfo, nullptr, &Layout), Layout, "the readback's pipeline layout"))
+    if (!Device->CheckMade(vk.vkCreatePipelineLayout(Device->Device, &layoutInfo, nullptr, &Layout), Layout, "the readback's pipeline layout"))
         return false;
 
     const VkShaderModuleCreateInfo shaderInfo {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, sizeof(kReadbackComp), kReadbackComp};
     VkShaderModule shader = VK_NULL_HANDLE;
-    if (!Made(*Device, vk.vkCreateShaderModule(Device->Device, &shaderInfo, nullptr, &shader), shader, "the readback's shader"))
+    if (!Device->CheckMade(vk.vkCreateShaderModule(Device->Device, &shaderInfo, nullptr, &shader), shader, "the readback's shader"))
         return false;
     const VkComputePipelineCreateInfo info {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, nullptr, 0,
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, shader, "main"}, Layout};
@@ -81,12 +72,12 @@ bool VulkanReadback::MakeSets()
     const VulkanApi& vk = Device->Vk;
     const VkDescriptorPoolSize sizes[] {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kVkFrames}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kVkFrames}};
     const VkDescriptorPoolCreateInfo poolInfo {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, kVkFrames, 2, sizes};
-    if (!Made(*Device, vk.vkCreateDescriptorPool(Device->Device, &poolInfo, nullptr, &Pool), Pool, "the readback's descriptor pool"))
+    if (!Device->CheckMade(vk.vkCreateDescriptorPool(Device->Device, &poolInfo, nullptr, &Pool), Pool, "the readback's descriptor pool"))
         return false;
     for (u32 i = 0; i < kVkFrames; i++)
     {
         const VkDescriptorSetAllocateInfo info {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, Pool, 1, &SetLayout};
-        if (!Made(*Device, vk.vkAllocateDescriptorSets(Device->Device, &info, &Sets[i]), Sets[i], "the readback's descriptor sets"))
+        if (!Device->CheckMade(vk.vkAllocateDescriptorSets(Device->Device, &info, &Sets[i]), Sets[i], "the readback's descriptor sets"))
             return false;
         const VkDescriptorBufferInfo buffer {Buffers[i].Buffer, 0, VK_WHOLE_SIZE};
         const VkWriteDescriptorSet write {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, Sets[i], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
