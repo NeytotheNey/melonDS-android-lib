@@ -177,6 +177,8 @@ float EdgeFlag()
     int count = int(fEdgeInfo >> 16);
     if (count == 0) return 1.0;
     int base = int(fEdgeInfo & 0xFFFFu);
+    // a polygon has at most 10 edges; the limits keep wrong vertex data from hanging the GPU or reading past the buffer
+    count = min(count, min(10, Edges.length() - base));
     for (int i = 0; i < count; i++)
     {
         vec3 edge = Edges[base + i].xyz;
