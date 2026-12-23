@@ -19,15 +19,17 @@ int TexcoordWrap(int c, int maxc, int mode)
         return clamp(c, 0, maxc-1);
 }
 
-// A byte of texture memory.
+// A byte of texture memory, whose addresses wrap around at 512 KB as on the DS.
 int TexByte(int addr)
 {
+    addr &= 0x7FFFF;
     return int(texelFetch(TexMem, ivec2(addr & 0x3FF, addr >> 10), 0).r);
 }
 
-// A word of palette memory, as color.
+// A word of palette memory, as color; past its 96 KB it's black, as OpenGL's drivers return there.
 vec3 PalColor(int addr)
 {
+    if (addr >= 0xC000) return vec3(0.0);
     return texelFetch(TexPalMem, ivec2(addr & 0x3FF, addr >> 10), 0).rgb;
 }
 
@@ -35,6 +37,7 @@ vec3 PalColor(int addr)
 vec4 TextureFetch_Compressed(int vramaddr, int paladdr, ivec2 st, int width)
 {
     vramaddr += ((st.y & 0x3FC) * (width >> 2)) + (st.x & 0x3FC) + (st.y & 0x3);
+    vramaddr &= 0x7FFFF;
     int val = (TexByte(vramaddr) >> (2 * (st.x & 0x3))) & 0x3;
 
     int slot1addr = 0x20000 + ((vramaddr & 0x1FFFC) >> 1);
@@ -107,6 +110,12 @@ vec4 TextureLookup(vec2 texcoord)
     return vec4(vec3(color & 0x1F, (color >> 5) & 0x1F, (color >> 10) & 0x1F) / 31.0, float(color >> 15));
 }
 
+// The clamp is for short lines, whose colors can go past the ends' values.
+vec3 ToonColor(float shade)
+{
+    return uToonColors[clamp(int(shade * 31.0), 0, 31)].rgb;
+}
+
 vec4 FinalColor()
 {
     vec4 col;
@@ -118,7 +127,7 @@ vec4 FinalColor()
         if ((uDispCnt & (1<<1)) == 0)
         {
             // toon
-            vcol.rgb = uToonColors[int(vcol.r * 31.0)].rgb;
+            vcol.rgb = ToonColor(vcol.r);
         }
         else
         {
@@ -153,8 +162,7 @@ vec4 FinalColor()
     {
         if ((uDispCnt & (1<<1)) != 0)
         {
-            vec3 tooncolor = uToonColors[int(vcol.r * 31.0)].rgb;
-            col.rgb = min(col.rgb + tooncolor, 1.0);
+            col.rgb = min(col.rgb + ToonColor(vcol.r), 1.0);
         }
     }
 
