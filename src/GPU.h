@@ -878,6 +878,8 @@ public:
     // OpenGL: the same pacing, by a fence after each Blit's compositor draws (0 off, 1 wait); no skipping.
     int GLPace = 1;
     bool GLPaceLog = false;
+    // Debug only, Vulkan: a new renderer asks for a queue the GPU prefers over other programs' work, the screens' included.
+    bool VKPriority = false;
     // OpenGL and compute: the adaptive 3D scene divisor, 1 to 3; the frontend sets it between frames.
     int Adaptive3D = 1;
     // What adaptive 3D did at line 215, read and zeroed by the frontend; mutable as the OpenGL Blit gets a const GPU.

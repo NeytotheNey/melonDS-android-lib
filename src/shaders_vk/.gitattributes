@@ -1,0 +1,2 @@
+# The generated headers have to be the same bytes on every checkout
+* text eol=lf
