@@ -20,6 +20,7 @@
 
 #include "GPU3D_Vulkan_Pipelines.h"
 
+#include <algorithm>
 #include <iterator>
 #include <unordered_map>
 #include <vector>
@@ -52,6 +53,8 @@ namespace
 {
 
 constexpr u32 kMaxSets = 8;
+// How many of the draw list's keys are made ahead: all that a wide set of games needed; one made late can cost a frame.
+constexpr u32 kLikelyKeys = 115;
 
 // ---- the saved pipeline cache
 
@@ -453,11 +456,11 @@ void VulkanPipelines::State::SaveCache()
         Log(LogLevel::Warn, "Vulkan: couldn't write the pipeline cache (%zu bytes)\n", file.size());
 }
 
-// The final pass's three and all of the draw list's.
+// The final pass's three and the first of the draw list's.
 void VulkanPipelines::State::ListLikely()
 {
-    Likely.resize(ListVkPipelineKeys(nullptr, 0));
-    Likely.resize(ListVkPipelineKeys(Likely.data(), (u32)Likely.size()));
+    Likely.resize(kLikelyKeys);
+    Likely.resize(std::min(ListVkPipelineKeys(Likely.data(), kLikelyKeys), kLikelyKeys));
     Likely.insert(Likely.begin(), {VkEdgeKey(), VkFogKey(false), VkFogKey(true)});
     LikelyDone = 0;
 }
