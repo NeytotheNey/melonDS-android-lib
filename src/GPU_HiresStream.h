@@ -39,29 +39,37 @@ inline u32 WordColor(u16 word) noexcept
     return ((word & 0x001F) << 1) | ((word & 0x03E0) << 4) | ((word & 0x7C00) << 7);
 }
 
-// Whether a display line shows exactly this row of captured words; only pixels whose final color is plane 0's count.
-inline bool LineMatchesRow(const u32* line, const u16* row) noexcept
+// Whether differs(x) is 0 for each pixel of a line; steps of 32 without an exit inside, so the compiler can use vectors.
+template <typename F>
+inline bool NoPixelDiffers(F differs) noexcept
 {
-    for (int x = 0; x < 256; x++)
+    for (int start = 0; start < 256; start += 32)
     {
-        if (((line[512 + x] >> 24) & 0xF) <= 4)
-            return false;
-        if ((line[x] & 0xFFFFFF) != WordColor(row[x]))
+        u32 any = 0;
+        for (int x = start; x < start + 32; x++)
+            any |= differs(x);
+        if (any)
             return false;
     }
     return true;
 }
 
+// Whether the compositor shows plane 0 as is along the whole line, so the line can tell anything.
+inline bool LineIsPlain(const u32* line) noexcept
+{
+    return NoPixelDiffers([line](int x) -> u32 { return ((line[512 + x] >> 24) & 0xF) <= 4; });
+}
+
+// Whether a display line shows exactly this row of captured words; only pixels whose final color is plane 0's count.
+inline bool LineMatchesRow(const u32* line, const u16* row) noexcept
+{
+    return NoPixelDiffers([line, row](int x) -> u32 { return (line[x] & 0xFFFFFF) ^ WordColor(row[x]); }) && LineIsPlain(line);
+}
+
 // all one color: such a line says nothing about where it came from
 inline bool LineIsUniform(const u32* line) noexcept
 {
-    u32 color = line[0] & 0xFFFFFF;
-    for (int x = 1; x < 256; x++)
-    {
-        if ((line[x] & 0xFFFFFF) != color)
-            return false;
-    }
-    return true;
+    return NoPixelDiffers([line, first = line[0]](int x) -> u32 { return (line[x] ^ first) & 0xFFFFFF; });
 }
 
 // A hi-res image's native side: 256 words per bank row, rows from RowStart below 192; no Words means no image.
@@ -77,17 +85,6 @@ struct Source
         return Covers(row) && LineMatchesRow(line, &Words[row * 256]);
     }
 };
-
-// Whether the compositor shows plane 0 as is along the whole line, so the line can tell anything.
-inline bool LineIsPlain(const u32* line) noexcept
-{
-    for (int x = 0; x < 256; x++)
-    {
-        if (((line[512 + x] >> 24) & 0xF) <= 4)
-            return false;
-    }
-    return true;
-}
 
 constexpr int MaxSources = 8;
 inline int FindSource(const u32* const screens[2], const Source* sources, int count, bool& anyDetail) noexcept

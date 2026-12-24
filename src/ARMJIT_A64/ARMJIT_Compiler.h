@@ -276,6 +276,8 @@ public:
     u32 JitMemSecondarySize;
     u32 JitMemMainSize;
 
+    // Growing the table moves every entry within one frame; not a power of two, as libc++ would then mask off the offsets' low bits
+    static constexpr size_t NumLoadStorePatchBuckets = (1 << 18) + 1;
     std::unordered_map<ptrdiff_t, LoadStorePatch> LoadStorePatches; 
 
     RegisterCache<Compiler, Arm64Gen::ARM64Reg> RegCache;

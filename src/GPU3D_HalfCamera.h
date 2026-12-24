@@ -48,6 +48,7 @@ public:
 
     // Scenes last 2 VBlanks, or 3 now and then where a game slips; a game at 60 FPS swaps on neighboring ones.
     static constexpr u32 LockVBlanks = 8;
+    static constexpr u32 MaxSwapVBlanks = 3;
     [[nodiscard]] static constexpr bool IsSwapRhythmSteady(u32 history, u32 numVBlanks) noexcept
     {
         const u32 mask = (1u << numVBlanks) - 1;
@@ -168,6 +169,7 @@ private:
     [[nodiscard]] bool IsMultiplyNext(u32 index) const noexcept;
     [[nodiscard]] SkinLoad FindSkinLoad(u32 index, u32 matrixMode) const noexcept;
     void FindMoving(const SceneInfo& current, const SceneInfo& previous);
+    [[nodiscard]] bool CanUseScene() const noexcept;
     [[nodiscard]] Reason Decide(const SceneInfo& current, const SceneInfo& previous) const;
     bool Replay(const SceneInfo& current, const SceneInfo& previous);
     void PatchCamera(const SceneInfo& current, const SceneInfo& previous);
