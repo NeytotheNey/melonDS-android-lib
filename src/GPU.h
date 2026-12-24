@@ -873,6 +873,8 @@ public:
     bool ComputePeaks = false;
     // Debug only, compute: logs COMPSYNC with each pass timed between glFinish calls; very slow, turns the other timers off.
     bool ComputeSync = false;
+    // Debug only, OpenGL and compute: logs CAPREAD once a second with the time of each part of the capture readback.
+    bool CaptureReadTiming = false;
     // Compute: stop the emulator thread queueing renders faster than the GPU finishes (0 off, 1 wait, 2 skip when safe).
     int ComputePace = 2;
     bool ComputePaceLog = false;
@@ -932,6 +934,8 @@ public:
     bool BlitAfterReadback = true;
     // Compute: µs to poll a fence before mapping the capture readback; -1 picks by GPU, 0 skips the poll, only a debug switch changes it.
     int CaptureSpinUs = -1;
+    // OpenGL and compute: capture readbacks go through 0 the driver's buffers, 1 Android hardware buffers, -1 the faster ones here.
+    int CaptureBuffer = -1;
 
     // Hi-res display capture: the GL compositor keeps an upscaled shadow copy of banks A-D; native capture is unchanged.
     bool HiresCapture = false;

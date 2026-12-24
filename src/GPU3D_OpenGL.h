@@ -26,6 +26,7 @@
 #include "GPU_Pace.h"
 #include "OpenGLSupport.h"
 #include "GPU3D_GLStats.h"
+#include "GPU3D_CaptureReadback.h"
 #include "GPU3D_Hash3D.h"
 #include "GLThread.h"
 #include "GPU3D_OpenGLTexHeap.h"
@@ -166,7 +167,6 @@ private:
     }
     void ResetState(GPU& gpu);
     void ApplyOutputNeed(const GPU& gpu, int frontendNeed) noexcept;
-    void MapCaptureFrame(GLuint pixelBuffer) noexcept;
     void QueueCaptureMap() noexcept;
     void ConvertLine(int line) noexcept;
     void BlitFrame(const GPU& gpu, const GLBlitInputs& in) noexcept;
@@ -231,7 +231,7 @@ private:
     void KeepColorBuffer() noexcept;
     void ResolveDepth(const GPU3D& gpu3d) noexcept;
     void FreeDepthOut() noexcept;
-    void ReadBackCaptureFrame(GLuint pixelBuffer) noexcept;
+    void ReadBackCaptureFrame(CaptureReadback::Buffer& buffer) noexcept;
     void BlitNativeToDownscale() noexcept;
     void BuildPolygons(RendererPolygon* polygons, int npolys);
     struct SunFrame;
@@ -615,9 +615,8 @@ private:
     // The early readback is still what line 0 would read; anything drawing into the 3D frame clears it.
     bool EarlyCapture = false;
     GLuint DownScaleBufferTex {};
-    // The buffer GetLine maps and the early readback's, swapped when line 0 takes it.
-    GLuint PixelbufferID {};
-    GLuint EarlyPixelbufferID {};
+    // only used on the thread that has the context, the swap of its buffers too
+    CaptureReadback Readback;
 
     GLuint MainFramebuffer {}, DownscaleFramebuffer {};
     u32 Framebuffer[256*192] {};

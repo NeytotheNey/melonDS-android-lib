@@ -133,6 +133,10 @@ if (ENABLE_OGLRENDERER)
         GPU3D_OpenGL_Present.cpp
         GPU3D_OpenGLTexHeap.cpp
         GPU3D_OpenGLTexHeap.h
+        GPU3D_CaptureHardwareBuffer.h
+        GPU3D_CaptureReadLog.h
+        GPU3D_CaptureReadback.cpp
+        GPU3D_CaptureReadback.h
         GPU3D_Compute.cpp
         GPU3D_Compute_Debug.cpp
         GPU3D_Compute_Fuse.cpp
@@ -144,6 +148,10 @@ if (ENABLE_OGLRENDERER)
         GPU3D_TexcacheOpenGL.h
         GPU3D_OpenGL_shaders.h
         OpenGLSupport.cpp)
+
+    if (ANDROID)
+        target_sources(core PRIVATE GPU3D_CaptureHardwareBuffer_Android.cpp)
+    endif()
 
     target_compile_definitions(core PUBLIC OGLRENDERER_ENABLED)
 endif()

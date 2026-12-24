@@ -58,7 +58,7 @@ void GLRenderer::GLFrameDone(const GPU& gpu)
 
 void GLRenderer::PrepareCaptureFrame()
 {
-    OnGL(GLThread::Kind_Readback, [this, pixelBuffer = PixelbufferID]() { ReadBackCaptureFrame(pixelBuffer); });
+    OnGL(GLThread::Kind_Readback, [this]() { ReadBackCaptureFrame(Readback.Line0); });
     QueueCaptureMap();
 }
 
@@ -67,9 +67,9 @@ void GLRenderer::QueueCaptureMap() noexcept
 {
     if (!Worker)
         return;
-    WorkerMapTicket = Worker->Post(GLThread::Kind_Map, [this, pixelBuffer = PixelbufferID]()
+    WorkerMapTicket = Worker->Post(GLThread::Kind_Map, [this]()
     {
-        MapCaptureFrame(pixelBuffer);
+        Readback.Read(Readback.Line0, Framebuffer, 0);
         for (int line = 0; line < 192; line++)
             ConvertLine(line);
     });
@@ -91,7 +91,7 @@ void GLRenderer::BlitNativeToDownscale() noexcept
 }
 
 // The downscale target is only read back, so the early readback writing it changes nothing a capture sees.
-void GLRenderer::ReadBackCaptureFrame(GLuint pixelBuffer) noexcept
+void GLRenderer::ReadBackCaptureFrame(CaptureReadback::Buffer& buffer) noexcept
 {
 #ifdef MELONADE_DEBUG_TOOLS
     if (Timers)
@@ -102,9 +102,11 @@ void GLRenderer::ReadBackCaptureFrame(GLuint pixelBuffer) noexcept
 #endif
     BlitNativeToDownscale();
 
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, pixelBuffer);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer.ID);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, DownscaleFramebuffer);
     glReadPixels(0, 0, 256, 192, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    // the map call waits for the GPU, so only hardware buffers get a fence
+    Readback.NoteReadback(buffer, false);
 #ifdef MELONADE_DEBUG_TOOLS
     if (Timers)
         Timers->EndSet();
@@ -254,7 +256,7 @@ void GLRenderer::BlitFrame(const GPU& gpu, const GLBlitInputs& in) noexcept
 // BlitAfterReadback: line 0's readback into the early buffer, cleared by anything that changes the frame.
 void GLRenderer::PrepareEarlyCaptureFrame()
 {
-    OnGL(GLThread::Kind_Readback, [this, pixelBuffer = EarlyPixelbufferID]() { ReadBackCaptureFrame(pixelBuffer); });
+    OnGL(GLThread::Kind_Readback, [this]() { ReadBackCaptureFrame(Readback.Early); });
     EarlyCapture = true;
 }
 
@@ -268,7 +270,8 @@ bool GLRenderer::TakeEarlyCaptureFrame(bool use)
     EarlyCapture = false;
     if (early)
     {
-        std::swap(PixelbufferID, EarlyPixelbufferID);
+        // in order with the readbacks, which write the buffers' fences
+        OnGL(GLThread::Kind_Readback, [this]() { std::swap(Readback.Line0, Readback.Early); });
         QueueCaptureMap();
     }
     return early;
@@ -323,7 +326,7 @@ u32* GLRenderer::GetLine(int line)
     }
     else if (line == 0)
     {
-        OnGLNow(GLThread::Reason_Readback, [this]() { MapCaptureFrame(PixelbufferID); });
+        OnGLNow(GLThread::Reason_Readback, [this]() { Readback.Read(Readback.Line0, Framebuffer, 0); });
         WorkerLineReady.fill(false);
     }
 
@@ -332,15 +335,6 @@ u32* GLRenderer::GetLine(int line)
     else
         ConvertLine(line);
     return &Framebuffer[256 * line];
-}
-
-// the whole 3D image from the pixel buffer into Framebuffer, not converted yet
-void GLRenderer::MapCaptureFrame(GLuint pixelBuffer) noexcept
-{
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, pixelBuffer);
-    u8* data = (u8*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 4 * 256 * 192, GL_MAP_READ_BIT);
-    if (data) memcpy(&Framebuffer[0], data, 4 * 256 * 192);
-    glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
 }
 
 void GLRenderer::ConvertLine(int line) noexcept
