@@ -196,12 +196,8 @@ std::unique_ptr<ComputeRenderer> ComputeRenderer::New()
         glTexImage2D(GL_TEXTURE_2D, 0, GL_R32UI, 256, 256, 0, GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
     }
 
-    glGenBuffers(1, &result->PixelBuffer);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, result->PixelBuffer);
-    glBufferData(GL_PIXEL_PACK_BUFFER, 256*192*4, NULL, GL_DYNAMIC_READ);
-    glGenBuffers(1, &result->EarlyPixelBuffer);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, result->EarlyPixelBuffer);
-    glBufferData(GL_PIXEL_PACK_BUFFER, 256*192*4, NULL, GL_DYNAMIC_READ);
+    result->Readback.Create();
+    result->Readback.Allocate();
 
     glGenFramebuffers(1, &result->CaptureFrameBuffer);
 
@@ -223,11 +219,14 @@ ComputeRenderer::~ComputeRenderer()
     PaceFences.Drop();
     Texcache.Reset();
 
+    // 0 is left out below, as a hardware buffer can't be shrunk
+    const GLuint line0Buffer = Readback.Line0.Hardware ? 0 : Readback.Line0.ID;
+    const GLuint earlyBuffer = Readback.Early.Hardware ? 0 : Readback.Early.ID;
     std::pair<GLint64, GLuint> buffers[] = {
         { 0, TileMemory[0] }, { 0, TileMemory[1] }, { 0, TileMemory[2] }, { 0, XSpanSetupMemory },
         { 0, FinalTileMemory }, { 0, WorkDescMemory }, { 0, BinResultMemory },
         { 0, YSpanIndicesTextureMemory }, { 0, YSpanSetupMemory }, { 0, RenderPolygonMemory },
-        { 0, PixelBuffer }, { 0, EarlyPixelBuffer }, { 0, MetaUniformMemory } };
+        { 0, line0Buffer }, { 0, earlyBuffer }, { 0, MetaUniformMemory } };
     for (auto& [size, buffer] : buffers)
     {
         if (buffer == 0)
@@ -269,13 +268,8 @@ ComputeRenderer::~ComputeRenderer()
 
     glDeleteSamplers(9, Samplers);
     glDeleteTextures(2, ClearBitmapTex);
-    glDeleteBuffers(1, &PixelBuffer);
-    glDeleteBuffers(1, &EarlyPixelBuffer);
+    Readback.Delete();
     glDeleteFramebuffers(1, &CaptureFrameBuffer);
-    if (CaptureFence)
-        glDeleteSync(CaptureFence);
-    if (EarlyCaptureFence)
-        glDeleteSync(EarlyCaptureFence);
 
     DeleteShaders();
     DeleteSporkObjects();
@@ -302,6 +296,7 @@ void ComputeRenderer::Reset(GPU& gpu)
     SporkBatchDrawsWanted = gpu.SporkBatchDraws;
     SporkRowBinWanted = gpu.SporkRowBin;
     CaptureSpinUs = ResolveCaptureSpinUs(gpu.CaptureSpinUs);
+    Readback.PickBuffers(gpu.CaptureBuffer);
     UpdateSporkMode(gpu);
     UpdateFuseMode(gpu);
     // Homebrew and no-cart have no rooms; DSiWare loads as a cart (MelonInstance::loadRom) so it has them.
@@ -1894,6 +1889,7 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     if (gpu.ComputeTimers || gpu.ComputePeaks || gpu.ComputeSync || Stats)
         UpdateStats(gpu);
     Hash3DFullOn = gpu.Hash3DFullLogging;
+    Readback.Log.Frame(gpu.CaptureReadTiming, "compute", Readback.UsesHardware());
 #endif
     CaptureSpinUs = ResolveCaptureSpinUs(gpu.CaptureSpinUs);
     // the COMPWHY log tells a swap with the same scene from one with a new scene
@@ -2163,33 +2159,12 @@ u32* ComputeRenderer::GetLine(int line)
 #ifdef MELONADE_DEBUG_TOOLS
         s64 start = SteadyNowNs();
 #endif
-        if (CaptureFence)
-        {
-            // wait for the readback on the CPU, polling up to CaptureSpinUs so the emulator thread's clock doesn't drop in the map.
-            s64 deadline = SteadyNowNs() + (s64)CaptureSpinUs * 1000;
-            GLbitfield flags = GL_SYNC_FLUSH_COMMANDS_BIT;
-            while (glClientWaitSync(CaptureFence, flags, 0) == GL_TIMEOUT_EXPIRED && SteadyNowNs() < deadline)
-            {
-                flags = 0;
-                std::this_thread::yield();
-            }
-            glDeleteSync(CaptureFence);
-            CaptureFence = nullptr;
-        }
-#ifdef MELONADE_DEBUG_TOOLS
-        s64 mapStart = SteadyNowNs();
-#endif
-
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, PixelBuffer);
-        u8* data = (u8*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 4 * stride * 192, GL_MAP_READ_BIT);
-        if (data) memcpy(&FramebufferCPU[0], data, 4*stride*192);
-        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-
+        Readback.Read(Readback.Line0, FramebufferCPU, CaptureSpinUs);
 #ifdef MELONADE_DEBUG_TOOLS
         s64 end = SteadyNowNs();
         CaptureMapCount++;
-        CaptureSpinNs += mapStart - start;
-        CaptureMapWaitNs += end - mapStart;
+        CaptureSpinNs += Readback.WaitNs;
+        CaptureMapWaitNs += end - start - Readback.WaitNs;
         // the SPORK line's capture wait: the poll and the map
         if (SporkLastDrawn)
             SporkLog.CaptureNs += end - start;
@@ -2209,25 +2184,19 @@ void ComputeRenderer::SetupAccelFrame()
 
 void ComputeRenderer::PrepareCaptureFrame()
 {
-    ReadBackCaptureFrame(PixelBuffer, CaptureFence);
+    ReadBackCaptureFrame(Readback.Line0);
 }
 
-void ComputeRenderer::ReadBackCaptureFrame(GLuint pixelBuffer, GLsync& fence) noexcept
+void ComputeRenderer::ReadBackCaptureFrame(CaptureReadback::Buffer& buffer) noexcept
 {
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, pixelBuffer);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer.ID);
     glBindFramebuffer(GL_FRAMEBUFFER, CaptureFrameBuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, LowResFramebuffer, 0);
     glReadPixels(0, 0, 256, 192, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, nullptr);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     // GetLine(0) polls this before it maps the readback; CaptureSpinUs 0 skips the fence and lets the map sleep.
-    if (fence)
-    {
-        glDeleteSync(fence);
-        fence = nullptr;
-    }
-    if (CaptureSpinUs > 0)
-        fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    Readback.NoteReadback(buffer, CaptureSpinUs > 0);
 }
 
 // The target width RenderFrame sizes for; targets shrink only once the game builds geometry at the new width.
@@ -2286,7 +2255,7 @@ void ComputeRenderer::KeepFramebuffer() noexcept
 // BlitAfterReadback: line 0's readback into an early buffer with its own fence, dropped if anything changes the image.
 void ComputeRenderer::PrepareEarlyCaptureFrame()
 {
-    ReadBackCaptureFrame(EarlyPixelBuffer, EarlyCaptureFence);
+    ReadBackCaptureFrame(Readback.Early);
     EarlyCapture = true;
 }
 
@@ -2302,11 +2271,7 @@ bool ComputeRenderer::TakeEarlyCaptureFrame(bool use)
         return false;
     }
 
-    std::swap(PixelBuffer, EarlyPixelBuffer);
-    if (CaptureFence)
-        glDeleteSync(CaptureFence);
-    CaptureFence = EarlyCaptureFence;
-    EarlyCaptureFence = nullptr;
+    std::swap(Readback.Line0, Readback.Early);
     EarlyCapture = false;
     return true;
 }
@@ -2314,11 +2279,7 @@ bool ComputeRenderer::TakeEarlyCaptureFrame(bool use)
 void ComputeRenderer::DropEarlyCapture() noexcept
 {
     EarlyCapture = false;
-    if (EarlyCaptureFence)
-    {
-        glDeleteSync(EarlyCaptureFence);
-        EarlyCaptureFence = nullptr;
-    }
+    CaptureReadback::DropFence(Readback.Early);
 }
 
 void ComputeRenderer::FlushCommands()

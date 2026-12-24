@@ -40,7 +40,7 @@ void GLRenderer::Stop(const GPU& gpu)
 
 void GLRenderer::PrepareCaptureFrame()
 {
-    ReadBackCaptureFrame(PixelbufferID);
+    ReadBackCaptureFrame(Readback.Line0);
 }
 
 // Leaves MainFramebuffer bound for reading and DownscaleFramebuffer for drawing, with the downscaled 256x192 in it.
@@ -59,7 +59,7 @@ void GLRenderer::BlitNativeToDownscale() noexcept
 }
 
 // The downscale target is only read back, so the early readback writing it changes nothing a capture sees.
-void GLRenderer::ReadBackCaptureFrame(GLuint pixelBuffer) noexcept
+void GLRenderer::ReadBackCaptureFrame(CaptureReadback::Buffer& buffer) noexcept
 {
 #ifdef MELONADE_DEBUG_TOOLS
     if (Timers)
@@ -70,9 +70,11 @@ void GLRenderer::ReadBackCaptureFrame(GLuint pixelBuffer) noexcept
 #endif
     BlitNativeToDownscale();
 
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, pixelBuffer);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer.ID);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, DownscaleFramebuffer);
     glReadPixels(0, 0, 256, 192, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    // the map call waits for the GPU, so only hardware buffers get a fence
+    Readback.NoteReadback(buffer, false);
 #ifdef MELONADE_DEBUG_TOOLS
     if (Timers)
         Timers->EndSet();
@@ -202,7 +204,7 @@ void GLRenderer::Blit(const GPU& gpu)
 // BlitAfterReadback: line 0's readback into the early buffer, cleared by anything that changes the frame.
 void GLRenderer::PrepareEarlyCaptureFrame()
 {
-    ReadBackCaptureFrame(EarlyPixelbufferID);
+    ReadBackCaptureFrame(Readback.Early);
     EarlyCapture = true;
 }
 
@@ -215,7 +217,7 @@ bool GLRenderer::TakeEarlyCaptureFrame(bool use)
     bool early = use && EarlyCapture;
     EarlyCapture = false;
     if (early)
-        std::swap(PixelbufferID, EarlyPixelbufferID);
+        std::swap(Readback.Line0, Readback.Early);
     return early;
 }
 
@@ -263,12 +265,7 @@ u32* GLRenderer::GetLine(int line)
     int stride = 256;
 
     if (line == 0)
-    {
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, PixelbufferID);
-        u8* data = (u8*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 4 * stride * 192, GL_MAP_READ_BIT);
-        if (data) memcpy(&Framebuffer[stride*0], data, 4*stride*192);
-        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-    }
+        Readback.Read(Readback.Line0, Framebuffer, 0);
 
     u64* ptr = (u64*)&Framebuffer[stride * line];
     for (int i = 0; i < stride; i+=2)
