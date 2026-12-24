@@ -33,9 +33,27 @@ namespace melonDS
 class GPU;
 struct OutputLayout;
 struct Shadow2DRecorder;
+struct HiresCaptureRecord;
 struct RenderSettings;
 class GLRenderer;
 class Renderer3D;
+
+// What a Blit reads that the emulated frame changes later, kept by value as a GLThread can run it later.
+struct GLBlitInputs
+{
+    GLBlitInputs(const GPU& gpu) noexcept;
+
+    int BackBuf;
+    u8 HiresCapWrites, HiresCapWritesInCapture, NativeCapturedSincePass;
+    bool ScreenSwap;
+    bool WideWeatherFrame;
+    bool Comp1xFrontend;
+    int CompShownHalves;
+    const HiresCaptureRecord* Record;
+    // false when the GPU 2D shadow can't draw a line, and then nothing reads its recorder
+    bool Shadow2D = true;
+};
+
 class GLCompositor
 {
 public:
@@ -67,7 +85,14 @@ public:
     bool PrepareWide() noexcept;
 
     void Stop(const GPU& gpu) noexcept;
-    void RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept;
+    void RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept { RenderFrame(gpu, renderer, GLBlitInputs(gpu)); }
+    void RenderFrame(const GPU& gpu, Renderer3D& renderer, const GLBlitInputs& in) noexcept;
+    // Whether PrepareShadow2D could draw a line of this back buffer or logs, which reads live 2D memory.
+    [[nodiscard]] bool MayDrawShadow2D(const GPU& gpu, int backbuf) const noexcept;
+    // PrepareWide's program is built or failed, so calling it again makes no GL calls
+    [[nodiscard]] bool IsWideTried() const noexcept { return CompShaderWide || CompShaderWideFailed; }
+    // a bit for each failed build that changes SetOutputNeed's outcome
+    [[nodiscard]] int GetFailedBits() const noexcept { return (Shadow.Failed ? 1 : 0) | (Filter2D.Failed ? 2 : 0); }
     void SetOutputTexture(int buf, GLuint texture);
     void BindOutputTexture(int buf);
     // see Renderer3D::SetOutputDepthTexture
@@ -105,6 +130,9 @@ public:
     struct Filter2DRowRun { int First, Last; };
 private:
     GLCompositor(GLuint CompShader) noexcept;
+
+    // the inputs of the RenderFrame that runs now
+    const GLBlitInputs* In = nullptr;
 
     // Debug only: the renderer whose GPU timers time the compositor's parts; null otherwise.
     Renderer3D* GPUTimers = nullptr;

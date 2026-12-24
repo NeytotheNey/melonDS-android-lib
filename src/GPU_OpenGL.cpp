@@ -555,7 +555,7 @@ void GLCompositor::PickComp1x(const GPU& gpu, int backbuf, bool hasFramebuffers,
     {
         bool check = gpu.Comp1x == 3;
         int off = Comp1xOn;
-        if (!check && !gpu.Comp1xFrontend)
+        if (!check && !In->Comp1xFrontend)
             off = Comp1xOffFront;
         else if (Scale < 2)
             off = Comp1xOffScale;
@@ -734,9 +734,20 @@ void GLCompositor::UploadFrameInputs(const GPU& gpu, int backbuf, bool hasFrameb
     }
 }
 
-void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
+GLBlitInputs::GLBlitInputs(const GPU& gpu) noexcept
+    : BackBuf(gpu.FrontBuffer ^ 1), HiresCapWrites(gpu.HiresCapWrites), HiresCapWritesInCapture(gpu.HiresCapWritesInCapture),
+      NativeCapturedSincePass(0), ScreenSwap(gpu.ScreenSwap), WideWeatherFrame(gpu.WideWeatherFrame),
+      Comp1xFrontend(gpu.Comp1xFrontend), CompShownHalves(gpu.CompShownHalves), Record(gpu.HiresCapRecord.get())
 {
-    int backbuf = gpu.FrontBuffer ^ 1;
+    // The record has its own copy, and the 2D thread can still write this one while there is a record.
+    if (!Record)
+        NativeCapturedSincePass = gpu.NativeCapturedSincePass;
+}
+
+void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer, const GLBlitInputs& in) noexcept
+{
+    In = &in;
+    int backbuf = in.BackBuf;
     bool hasFramebuffers = gpu.Framebuffer[backbuf][0] && gpu.Framebuffer[backbuf][1];
 
     // nothing to do while the frontend passes its own output texture
@@ -745,7 +756,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     // Hi-res capture: a bank written since the last Blit loses its copy; folded in every frame so no write is forgotten.
     for (int bank = 0; bank < 4; bank++)
     {
-        if (gpu.HiresCapWrites & (1 << bank))
+        if (in.HiresCapWrites & (1 << bank))
             HiresCap.Banks[bank].Valid = false;
     }
 
@@ -780,7 +791,7 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer) noexcept
     BeginGPUTimer(ComputePass::CompExtra);
     int shadowLines = PrepareShadow2D(gpu, backbuf, hasFramebuffers, hiresDisplay, ctrlCopied);
 
-    int drawHalves = (gpu.CompSkipHidden && (gpu.CompShownHalves & 3) != 0) ? (gpu.CompShownHalves & 3) : 3;
+    int drawHalves = (gpu.CompSkipHidden && (in.CompShownHalves & 3) != 0) ? (in.CompShownHalves & 3) : 3;
     // Check modes compare full output against reference, and CopyHeldWings saves newly drawn wings
     if (gpu.Comp1x == 3 || (gpu.Shadow2D && gpu.Shadow2D->Check) || (gpu.WideField & 4) != 0)
         drawHalves = 3;

@@ -62,8 +62,8 @@ bool GLCompositor::PrepareHiresDisplay(const GPU& gpu, int backbuf, bool ctrlCop
     if (!gpu.HiresCapture || !RunsHiresCapture(gpu.HiresCaptureDebug))
         return false;
 
-    const HiresCaptureRecord* record = gpu.HiresCapRecord.get();
-    u8 stale = record ? record->StaleMask : gpu.NativeCapturedSincePass;
+    const HiresCaptureRecord* record = In->Record;
+    u8 stale = record ? record->StaleMask : In->NativeCapturedSincePass;
     u8 offsetCapture = record ? record->OffsetMask : 0;
 
     // debug only, see GPU_CaptureReads.h: the banks whose lines show the copy or stay native
@@ -109,8 +109,8 @@ bool GLCompositor::PrepareHiresDisplay(const GPU& gpu, int backbuf, bool ctrlCop
 
     PrepareHiresStream(gpu, backbuf);
 
-    bool swapped = HiresCap.LastScreenSwap >= 0 && HiresCap.LastScreenSwap != (int)gpu.ScreenSwap;
-    HiresCap.LastScreenSwap = gpu.ScreenSwap;
+    bool swapped = HiresCap.LastScreenSwap >= 0 && HiresCap.LastScreenSwap != (int)In->ScreenSwap;
+    HiresCap.LastScreenSwap = In->ScreenSwap;
     if (swapped && HiresCap.ShowBank >= 0 && HiresCap.StreamMissed)
     {
         for (u32& ctrl : CtrlWords)
@@ -177,7 +177,7 @@ void GLCompositor::PrepareHiresStream(const GPU& gpu, int backbuf) noexcept
 // The capture pass: redoes this frame's display capture at the 3D scale into the destination bank's copy, dropping old copies first.
 void GLCompositor::RunHiresCapture(const GPU& gpu, int backbuf) noexcept
 {
-    const HiresCaptureRecord* record = gpu.HiresCapRecord.get();
+    const HiresCaptureRecord* record = In->Record;
     if (!record || !record->DstMask)
         return;
 
@@ -202,7 +202,7 @@ void GLCompositor::RunHiresCapture(const GPU& gpu, int backbuf) noexcept
         }
     }
 
-    if (gpu.HiresCapWritesInCapture & (1 << dst))
+    if (In->HiresCapWritesInCapture & (1 << dst))
         skip |= HiresCapSkip_Written;
     // The check mode runs the pass at 1x to compare with native capture; it only catches lines held across a change.
     if (Scale == 1 && gpu.HiresCaptureDebug < 2)
