@@ -619,6 +619,8 @@ bool GLRenderer::ResizeTargets(bool betterpolygons, int scale, const TargetView&
     glDeleteTextures(1, &lastColorTex);
 
     Readback.Allocate();
+    // a map job from before read the old storage
+    WorkerMapTicket = 0;
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 

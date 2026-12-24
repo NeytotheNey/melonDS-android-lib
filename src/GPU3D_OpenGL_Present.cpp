@@ -43,8 +43,8 @@ void GLRenderer::SetGLThread(const GPU& gpu, GLThread* thread)
 {
     Worker = thread;
     WorkerRenderTicket = 0;
+    // the lines the map job converted stay so
     WorkerMapTicket = 0;
-    WorkerLineReady = {};
     WorkerOutputNeed = {};
     GLFrameDone(gpu);
 }
@@ -67,11 +67,12 @@ void GLRenderer::QueueCaptureMap() noexcept
 {
     if (!Worker)
         return;
-    WorkerMapTicket = Worker->Post(GLThread::Kind_Map, [this]()
+    // into the other image, as lines can still ask for the last one when line 0 doesn't
+    WorkerMapTicket = Worker->Post(GLThread::Kind_Map, [this, image = Framebuffer[CurFramebuffer ^ 1]]()
     {
-        Readback.Read(Readback.Line0, Framebuffer, 0);
+        Readback.Read(Readback.Line0, image, 0);
         for (int line = 0; line < 192; line++)
-            ConvertLine(line);
+            ConvertLine(image, line);
     });
 }
 
@@ -318,29 +319,30 @@ void GLRenderer::SavestateLoaded()
 
 u32* GLRenderer::GetLine(int line)
 {
-    if (WorkerMapTicket)
+    if (line == 0 && WorkerMapTicket)
     {
         Worker->WaitFor(GLThread::Reason_Readback, WorkerMapTicket);
         WorkerMapTicket = 0;
+        CurFramebuffer ^= 1;
         WorkerLineReady.fill(true);
     }
     else if (line == 0)
     {
-        OnGLNow(GLThread::Reason_Readback, [this]() { Readback.Read(Readback.Line0, Framebuffer, 0); });
+        OnGLNow(GLThread::Reason_Readback, [this]() { Readback.Read(Readback.Line0, Framebuffer[CurFramebuffer], 0); });
         WorkerLineReady.fill(false);
     }
 
     if (WorkerLineReady[line])
         WorkerLineReady[line] = false;
     else
-        ConvertLine(line);
-    return &Framebuffer[256 * line];
+        ConvertLine(Framebuffer[CurFramebuffer], line);
+    return &Framebuffer[CurFramebuffer][256 * line];
 }
 
-void GLRenderer::ConvertLine(int line) noexcept
+void GLRenderer::ConvertLine(u32* image, int line) noexcept
 {
     int stride = 256;
-    u64* ptr = (u64*)&Framebuffer[stride * line];
+    u64* ptr = (u64*)&image[stride * line];
     for (int i = 0; i < stride; i+=2)
     {
         // Data is in BGRA format but we need to convert it to RGBA
