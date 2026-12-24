@@ -444,9 +444,10 @@ void Usage()
         "  --hash2d       log GPU::LogHash2D's HASH2D line every frame to hash2d.log\n"
         "  --hash3d       log the software 3D image's HASH3D line every frame to hash3d.log\n"
         "  --emu-log N    to compare two builds: a line of emulator state after every frame to emu.tsv, with\n"
-        "                 the hash of a savestate every N frames (1 = all; a large N shows if saving itself\n"
-        "                 changes anything). run both builds with the same options, then diff the files\n"
-        "  --view-width W WideMelon on with the view W wide (even, 256..768), software 3D and WideMelon's own\n"
+        "                 the hash of a savestate every N frames and at the end (1 = all; a large N shows if saving\n"
+        "                 itself changes anything). run both builds with the same options, then diff the files.\n"
+        "                 drawn pixels are not in it, see --hash2d and --hash3d. not with --wide-check\n"
+        "  --view-width W WideMelon on with the view W wide (even, 256..768, 256 = off), software 3D and WideMelon's own\n"
         "                 timing and box tests. display capture gets a fixed pattern for the 3D layer, and\n"
         "                 screenshots are unusable, as with --accel (not with --accel or --wide-check)\n"
         "  --scenestats   GPU::SceneStats 1: a SCENESTATS line once a second (wall clock) to the core log\n"
@@ -729,8 +730,9 @@ int main(int argc, char** argv)
         else if (arg == "--hash3d") hash3d = true;
         else if (arg == "--emu-log")
         {
-            emulog = strtoul(next().c_str(), nullptr, 0);
-            if (!emulog)
+            long long n = strtoll(next().c_str(), nullptr, 0);
+            emulog = (u32)n;
+            if (n < 1 || n > 0xFFFFFFFFll)
             {
                 fprintf(stderr, "bad --emu-log, must be 1 or more\n");
                 return 1;
@@ -805,6 +807,12 @@ int main(int argc, char** argv)
     if (viewwidth && (accel || widecheck))
     {
         fprintf(stderr, "--view-width doesn't go with --accel or --wide-check, they set the width too\n");
+        return 1;
+    }
+
+    if (emulog && widecheck)
+    {
+        fprintf(stderr, "--emu-log doesn't go with --wide-check, which writes its own log\n");
         return 1;
     }
 
@@ -1122,6 +1130,7 @@ int main(int argc, char** argv)
 
     nds->Start();
 
+    u32 emulated = 0;
     auto t0 = std::chrono::steady_clock::now();
     for (u32 frame = 0; frame < frames && !StopRequested; frame++)
     {
@@ -1144,6 +1153,7 @@ int main(int argc, char** argv)
             nds->ReleaseScreen();
 
         nds->RunFrame();
+        emulated++;
 
         if (emufile)
         {
@@ -1152,7 +1162,7 @@ int main(int argc, char** argv)
             fprintf(emufile, "%u\t%016llx\t%llu\t%llu\t%llu\t%08X\t%u\t", frame + 1, (unsigned long long)gpu3d.HashRenderScene(),
                 (unsigned long long)nds->ARM9Timestamp, (unsigned long long)nds->ARM7Timestamp,
                 (unsigned long long)gpu3d.Timestamp, gpu3d.GXStat, gpu3d.CmdFIFO.Level());
-            if (((frame + 1) % emulog) == 0)
+            if (((frame + 1) % emulog) == 0 || frame + 1 == frames)
             {
                 Savestate st;
                 if (st.Error || !nds->DoSavestate(&st) || st.Error)
@@ -1249,6 +1259,12 @@ int main(int argc, char** argv)
     if (emufile && (fflush(emufile) != 0 || ferror(emufile) || fclose(emufile) != 0))
     {
         fprintf(stderr, "can't write %s/emu.tsv\n", outdir.c_str());
+        return 1;
+    }
+    if (emulog && emulated < frames)
+    {
+        // two short logs could compare equal
+        fprintf(stderr, "emu.tsv is short, the emulator stopped after %u of %u frames\n", emulated, frames);
         return 1;
     }
     if (framelog) fclose(framelog);
