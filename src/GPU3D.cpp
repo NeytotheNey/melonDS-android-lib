@@ -27,6 +27,7 @@
 #include "GPU3D_Soft.h"
 #include "Platform.h"
 #include "GPU3D.h"
+#include "GPU3D_PolygonSort.h"
 #define XXH_STATIC_LINKING_ONLY
 #include "xxhash/xxhash.h"
 
@@ -2707,18 +2708,6 @@ void GPU3D::Stop(const GPU& gpu) noexcept
 }
 
 
-bool YSort(Polygon* a, Polygon* b)
-{
-    // polygon sorting rules:
-    // * opaque polygons come first
-    // * polygons with lower bottom Y come first
-    // * upon equal bottom Y, polygons with lower top Y come first
-    // * upon equal bottom AND top Y, original ordering is used
-    // the SortKey is calculated as to implement these rules
-
-    return a->SortKey < b->SortKey;
-}
-
 // whether the registers a render reads are the ones the last render was latched with
 bool GPU3D::RenderRegsSame() const noexcept
 {
@@ -2918,22 +2907,29 @@ void GPU3D::VBlank() noexcept
                 if (NumPolygons)
                 {
                     // separate translucent polygons from opaque ones
+                    // the sort below gets each SortKey with the polygon's index, so that it doesn't read the polygons
 
+                    u64 entries[PolygonRAMSize], scratch[PolygonRAMSize];
                     u32 io = 0, it = NumOpaquePolygons;
                     for (u32 i = 0; i < NumPolygons; i++)
                     {
                         Polygon* poly = &CurPolygonRAM[i];
-                        if (poly->Translucent)
-                            RenderPolygonRAM[it++] = poly;
-                        else
-                            RenderPolygonRAM[io++] = poly;
+                        u32 pos = poly->Translucent ? it++ : io++;
+                        RenderPolygonRAM[pos] = poly;
+                        entries[pos] = ((u64)poly->SortKey << 32) | i;
                     }
 
-                    // apply Y-sorting
+                    // apply Y-sorting:
+                    // * opaque polygons come first
+                    // * polygons with lower bottom Y come first
+                    // * upon equal bottom Y, polygons with lower top Y come first
+                    // * upon equal bottom AND top Y, original ordering is used
+                    // the SortKey is calculated as to implement these rules
 
-                    std::stable_sort(RenderPolygonRAM.begin(),
-                        RenderPolygonRAM.begin() + ((FlushAttributes & 0x1) ? NumOpaquePolygons : NumPolygons),
-                        YSort);
+                    u32 numSorted = (FlushAttributes & 0x1) ? NumOpaquePolygons : NumPolygons;
+                    const u64* sorted = SortPolygonEntries(entries, scratch, numSorted);
+                    for (u32 i = 0; i < numSorted; i++)
+                        RenderPolygonRAM[i] = &CurPolygonRAM[(u32)sorted[i]];
                 }
 
                 RenderNumPolygons = NumPolygons;
