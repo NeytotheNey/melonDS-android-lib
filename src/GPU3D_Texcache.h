@@ -3,6 +3,7 @@
 
 #include "types.h"
 #include "GPU.h"
+#include "NDS.h"
 #include "GPU3D_TexUpscale.h"
 
 #include <assert.h>
@@ -164,6 +165,8 @@ public:
         if (filter == Upscale)
             return false;
         DropTextures();
+        if (Upscale == TexUpscale_Off)
+            PrepareTexUpscale();
         Upscale = filter;
         return true;
     }
@@ -277,13 +280,15 @@ public:
 
         u32* texels = DecodingBuffer;
         u32 storedWidth = width, storedHeight = height;
-        // a layer that would pass MaxArrayBytes stays at its own size
-        if (Upscale && width*height*4 * TexUpscaleFactor*TexUpscaleFactor <= MaxArrayBytes)
+        if (Upscale && HasUpscaledRoom(widthLog2, heightLog2))
         {
-            texels = UpscaledTexels(texParam, width, height).data();
-            storedWidth *= TexUpscaleFactor;
-            storedHeight *= TexUpscaleFactor;
-            entry.Upscaled = true;
+            if (std::vector<u32>* upscaled = UpscaledTexels(key, gpu.NDS.NumFrames, texParam, width, height))
+            {
+                texels = upscaled->data();
+                storedWidth *= TexUpscaleFactor;
+                storedHeight *= TexUpscaleFactor;
+                entry.Upscaled = true;
+            }
         }
 
         auto& texArrays = TexArrays[entry.Upscaled][widthLog2][heightLog2];
@@ -294,7 +299,9 @@ public:
             texArrays.resize(texArrays.size()+1);
             TexHandleT& array = texArrays[texArrays.size()-1];
 
-            u32 layers = std::min<u32>(MaxArrayBytes / (storedWidth*storedHeight*4), 64);
+            const u32 layers = ArrayLayers(storedWidth, storedHeight);
+            if (entry.Upscaled)
+                UpscaledArrayBytes += layers*storedWidth*storedHeight*4;
 
             // allocate new array texture
             //printf("allocating new layer set for %d %d %d %d\n", width, height, texArrays.size()-1, array.ImageDescriptor);
@@ -328,6 +335,22 @@ public:
 private:
     static constexpr u32 MaxArrayBytes = 8*1024*1024;
     static constexpr size_t MaxPictureBytes = 256*1024*1024;
+    static constexpr u32 MaxUpscaledArrayBytes = 512*1024*1024;
+
+    static u32 ArrayLayers(u32 width, u32 height)
+    {
+        return std::min<u32>(MaxArrayBytes / (width*height*4), 64);
+    }
+
+    // Whether an upscaled texture has a free layer, or a new array for it stays within the limits.
+    bool HasUpscaledRoom(u32 widthLog2, u32 heightLog2) const
+    {
+        if (!FreeTextures[1][widthLog2][heightLog2].empty())
+            return true;
+        const u32 width = (8 << widthLog2) * TexUpscaleFactor, height = (8 << heightLog2) * TexUpscaleFactor;
+        const u32 layers = ArrayLayers(width, height);
+        return layers > 0 && UpscaledArrayBytes + layers*width*height*4 <= MaxUpscaledArrayBytes;
+    }
 
     void DropTextures()
     {
@@ -344,20 +367,25 @@ private:
                 }
             }
         }
+        UpscaledArrayBytes = 0;
         Cache.clear();
+        Guard.Clear();
     }
 
-    // The upscaled texels of the picture in DecodingBuffer, kept by content as animated textures cycle through a few pictures.
-    std::vector<u32>& UpscaledTexels(u32 texParam, u32 width, u32 height)
+    // DecodingBuffer's picture upscaled, kept by content as animations cycle through a few; null when the guard leaves it as it is.
+    std::vector<u32>* UpscaledTexels(u64 textureKey, u32 frame, u32 texParam, u32 width, u32 height)
     {
         const u32 fmt = TextureFormat(texParam);
         const bool softAlpha = fmt == 1 || fmt == 6;
         const u32 wrapAndSize = (texParam >> 16) & 0x3FF;
-        const u64 key = XXH64(DecodingBuffer, width*height*4, wrapAndSize | (softAlpha << 10) | (Upscale << 11));
+        const u64 pictureKey = XXH64(DecodingBuffer, width*height*4, wrapAndSize | (softAlpha << 10) | (Upscale << 11));
 
-        auto it = UpscaledPictures.find(key);
-        if (it != UpscaledPictures.end())
-            return it->second;
+        auto it = UpscaledPictures.find(pictureKey);
+        const bool known = it != UpscaledPictures.end();
+        if (!Guard.NoteDecode(textureKey, frame, known))
+            return nullptr;
+        if (known)
+            return &it->second;
 
         std::vector<u32> texels = UpscaleTexture(DecodingBuffer, width, height, wrapAndSize & 0xF, softAlpha, Upscale);
         const size_t bytes = texels.size() * sizeof(u32);
@@ -367,7 +395,7 @@ private:
             UpscaledPictureBytes = 0;
         }
         UpscaledPictureBytes += bytes;
-        return UpscaledPictures.emplace(key, std::move(texels)).first->second;
+        return &UpscaledPictures.emplace(pictureKey, std::move(texels)).first->second;
     }
 
     struct TexArrayEntry
@@ -400,6 +428,8 @@ private:
     int Upscale = TexUpscale_Off;
     std::unordered_map<u64, std::vector<u32>> UpscaledPictures;
     size_t UpscaledPictureBytes = 0;
+    u32 UpscaledArrayBytes = 0;
+    TexUpscaleGuard Guard;
 
     u32 DecodingBuffer[1024*1024];
 };

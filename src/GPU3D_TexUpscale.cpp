@@ -89,4 +89,35 @@ std::vector<u32> UpscaleTexture(const u32* texels, u32 width, u32 height, u32 wr
     return out;
 }
 
+void PrepareTexUpscale()
+{
+    // xBRZ makes the table at its first color comparison, which four texels that all differ bring about
+    const u32 pixels[4] = {0xFF000000, 0xFFFF0000, 0xFF00FF00, 0xFF0000FF};
+    u32 scaled[4 * TexUpscaleFactor * TexUpscaleFactor];
+    xbrz::scale(TexUpscaleFactor, pixels, scaled, 2, 2, xbrz::ColorFormat::ARGB);
+}
+
+bool TexUpscaleGuard::NoteDecode(u64 key, u32 frame, bool known)
+{
+    auto it = Histories.find(key);
+    if (it == Histories.end())
+    {
+        // dropping the counts only lets a texture have a few more pictures upscaled
+        if (Histories.size() >= MaxTextures)
+            Histories.clear();
+        it = Histories.emplace(key, History{frame, 0}).first;
+    }
+
+    History& history = it->second;
+    if (known || frame - history.Frame > SoonFrames)
+        history.NewPictures = 0;
+    history.Frame = frame;
+    if (known)
+        return true;
+    if (history.NewPictures >= MaxNewPictures)
+        return false;
+    history.NewPictures++;
+    return true;
+}
+
 }
