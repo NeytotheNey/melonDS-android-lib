@@ -19,7 +19,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
-#include <type_traits>
 #include "NDS.h"
 #include "GPU.h"
 #include "WideMelon.h"
@@ -28,6 +27,7 @@
 #include "GPU3D_Soft.h"
 #include "Platform.h"
 #include "GPU3D.h"
+#include "GPU3D_Clip.h"
 #include "GPU3D_PolygonSort.h"
 #define XXH_STATIC_LINKING_ONLY
 #include "xxhash/xxhash.h"
@@ -719,179 +719,7 @@ void GPU3D::StallPolygonPipeline(s32 delay, s32 nonstalldelay) noexcept
 
 
 
-template<int comp, s32 plane, bool attribs, typename V>
-void ClipSegment(V* outbuf, V* vin, V* vout)
-{
-    s64 factor_num = vin->Position[3] - (plane*vin->Position[comp]);
-    s32 factor_den = factor_num - (vout->Position[3] - (plane*vout->Position[comp]));
-
-#define INTERPOLATE(var)  { outbuf->var = (vin->var + ((vout->var - vin->var) * factor_num) / factor_den); }
-
-    if (comp != 0) INTERPOLATE(Position[0]);
-    if (comp != 1) INTERPOLATE(Position[1]);
-    if (comp != 2) INTERPOLATE(Position[2]);
-    INTERPOLATE(Position[3]);
-    outbuf->Position[comp] = plane*outbuf->Position[3];
-
-    if constexpr (attribs)
-    {
-        INTERPOLATE(Color[0]);
-        INTERPOLATE(Color[1]);
-        INTERPOLATE(Color[2]);
-
-        INTERPOLATE(TexCoords[0]);
-        INTERPOLATE(TexCoords[1]);
-    }
-
-    outbuf->Clipped = true;
-
-#undef INTERPOLATE
-}
-
-template<int comp, bool attribs, typename V>
-int ClipAgainstPlane(const GPU3D& gpu, V* vertices, int nverts, int clipstart)
-{
-    if (nverts >= clipstart)
-    {
-        bool allInside = true;
-        for (int i = clipstart; i < nverts; i++)
-        {
-            const s32 w = vertices[i].Position[3];
-            const s32 p = vertices[i].Position[comp];
-            if (w < 0 || p > w || p < -w)
-            {
-                allInside = false;
-                break;
-            }
-        }
-        if (allInside)
-            return nverts;
-    }
-
-    V temp[10];
-    int prev, next;
-    int c = clipstart;
-
-    if (clipstart == 2)
-    {
-        temp[0] = vertices[0];
-        temp[1] = vertices[1];
-    }
-
-    for (int i = clipstart; i < nverts; i++)
-    {
-        prev = i-1; if (prev < 0) prev = nverts-1;
-        next = i+1; if (next >= nverts) next = 0;
-
-        V vtx = vertices[i];
-        if (vtx.Position[comp] > vtx.Position[3])
-        {
-            if ((comp == 2) && (!(gpu.CurPolygonAttr & (1<<12)))) return 0;
-
-            V* vprev = &vertices[prev];
-            if (vprev->Position[comp] <= vprev->Position[3])
-            {
-                ClipSegment<comp, 1, attribs>(&temp[c], &vtx, vprev);
-                c++;
-            }
-
-            V* vnext = &vertices[next];
-            if (vnext->Position[comp] <= vnext->Position[3])
-            {
-                ClipSegment<comp, 1, attribs>(&temp[c], &vtx, vnext);
-                c++;
-            }
-        }
-        else
-            temp[c++] = vtx;
-    }
-
-    nverts = c; c = clipstart;
-    for (int i = clipstart; i < nverts; i++)
-    {
-        prev = i-1; if (prev < 0) prev = nverts-1;
-        next = i+1; if (next >= nverts) next = 0;
-
-        V vtx = temp[i];
-        if (vtx.Position[comp] < -vtx.Position[3])
-        {
-            V* vprev = &temp[prev];
-            if (vprev->Position[comp] >= -vprev->Position[3])
-            {
-                ClipSegment<comp, -1, attribs>(&vertices[c], &vtx, vprev);
-                c++;
-            }
-
-            V* vnext = &temp[next];
-            if (vnext->Position[comp] >= -vnext->Position[3])
-            {
-                ClipSegment<comp, -1, attribs>(&vertices[c], &vtx, vnext);
-                c++;
-            }
-        }
-        else
-            vertices[c++] = vtx;
-    }
-
-    // checkme
-    if constexpr (std::is_same_v<V, Vertex>)
-    {
-        for (int i = 0; i < c; i++)
-        {
-            Vertex* vtx = &vertices[i];
-
-            vtx->Color[0] &= ~0xFFF; vtx->Color[0] += 0xFFF;
-            vtx->Color[1] &= ~0xFFF; vtx->Color[1] += 0xFFF;
-            vtx->Color[2] &= ~0xFFF; vtx->Color[2] += 0xFFF;
-        }
-    }
-
-    return c;
-}
-
-template<bool attribs, typename V>
-int ClipPolygon(GPU3D& gpu, V* vertices, int nverts, int clipstart)
-{
-    // clip.
-    // for each vertex:
-    // if it's outside, check if the previous and next vertices are inside
-    // if so, place a new vertex at the edge of the view volume
-
-    // TODO: check for 1-dot polygons
-    // TODO: the hardware seems to use a different algorithm. it reacts differently to vertices with W=0
-    // some vertices that should get Y=-0x1000 get Y=0x1000 for some reason on hardware. it doesn't make sense.
-    // clipping seems to process the Y plane before the X plane.
-
-    // Skip all three clipping passes when every vertex is already inside the positive-W frustum.
-    bool allInside = true;
-    for (int i = clipstart; i < nverts; i++)
-    {
-        const s32 w = vertices[i].Position[3];
-        if (w < 0 ||
-            vertices[i].Position[0] > w || vertices[i].Position[0] < -w ||
-            vertices[i].Position[1] > w || vertices[i].Position[1] < -w ||
-            vertices[i].Position[2] > w || vertices[i].Position[2] < -w)
-        {
-            allInside = false;
-            break;
-        }
-    }
-    if (allInside)
-        return nverts;
-
-    // Z clipping
-    nverts = ClipAgainstPlane<2, attribs>(gpu, vertices, nverts, clipstart);
-
-    // Y clipping
-    nverts = ClipAgainstPlane<1, attribs>(gpu, vertices, nverts, clipstart);
-
-    // X clipping
-    nverts = ClipAgainstPlane<0, attribs>(gpu, vertices, nverts, clipstart);
-
-    return nverts;
-}
-
-bool ClipCoordsEqual(Vertex* a, Vertex* b)
+static bool ClipCoordsEqual(const Vertex* a, const Vertex* b)
 {
     return a->Position[0] == b->Position[0] &&
            a->Position[1] == b->Position[1] &&
@@ -927,8 +755,9 @@ static s64 CullingDot(const Vertex* v, const s32* x, const s32* y)
 
 void GPU3D::SubmitPolygon() noexcept
 {
-    Vertex clippedvertices[10];
     Vertex* reusedvertices[2];
+    // the polygon's vertices, where they are until it's kept
+    const Vertex* verts[MaxClipVertices];
     int clipstart = 0;
     int lastpolyverts = 0;
 
@@ -1054,24 +883,31 @@ void GPU3D::SubmitPolygon() noexcept
             reusedvertices[0] = LastStripPolygon->Vertices[id0];
             reusedvertices[1] = LastStripPolygon->Vertices[id1];
 
-            clippedvertices[0] = *reusedvertices[0];
-            clippedvertices[1] = *reusedvertices[1];
+            verts[0] = reusedvertices[0];
+            verts[1] = reusedvertices[1];
 
             clipstart = 2;
         }
     }
 
     for (int i = clipstart; i < nverts; i++)
-        clippedvertices[i] = TempVertexBuffer[i];
+        verts[i] = &TempVertexBuffer[i];
+
+    const ClipResult clipresult = TestClip(verts, nverts, clipstart);
+    if (clipresult == ClipResult::Outside)
+    {
+        LastStripPolygon = NULL;
+        return;
+    }
 
     // detect lines, for the OpenGL renderer
 
     int polytype = 0;
     if (nverts == 3)
     {
-        if (ClipCoordsEqual(&clippedvertices[0], &clippedvertices[1]) ||
-            ClipCoordsEqual(&clippedvertices[0], &clippedvertices[2]) ||
-            ClipCoordsEqual(&clippedvertices[1], &clippedvertices[2]))
+        if (ClipCoordsEqual(verts[0], verts[1]) ||
+            ClipCoordsEqual(verts[0], verts[2]) ||
+            ClipCoordsEqual(verts[1], verts[2]))
         {
             polytype = 1;
         }
@@ -1083,12 +919,20 @@ void GPU3D::SubmitPolygon() noexcept
 
     // clipping
 
-    nverts = ClipPolygon<true>(*this, clippedvertices, nverts, clipstart);
-    if (nverts == 0)
+    Vertex clippool[ClipPoolSize];
+    if (clipresult == ClipResult::Crosses)
     {
-        LastStripPolygon = NULL;
-        return;
+        nverts = ClipToPlanes<true>(verts, clippool, nverts, clipstart, (CurPolygonAttr & (1<<12)) != 0);
+        if (nverts == 0)
+        {
+            LastStripPolygon = NULL;
+            return;
+        }
     }
+
+    Vertex clippedvertices[MaxClipVertices];
+    for (int i = 0; i < nverts; i++)
+        clippedvertices[i] = *verts[i];
 
     // The native view's vertex count for this polygon (0 if clipped away); zero-dot polygons are rechecked below.
     int nativeclip = (wide || WideListOn) ? NativeClipVertices(sentverts, nverts, clippedvertices, nativeclipped) : 0;
@@ -1514,30 +1358,34 @@ int GPU3D::NativeClipVertices(int sentverts, int wideverts, const Vertex* widecl
     }
     if (left == sentverts || right == sentverts || below == sentverts || above == sentverts) return 0;
 
-    ClipPosition* native = NativeClipped;
+    NativeClipPolygon(sentverts);
+    for (int i = 0; i < NativeClippedCount; i++)
+        clippedmask |= NativeClipped[i].Clipped << i;
+    return NativeClippedCount;
+}
+
+// Clips the polygon as sent to the native view, into NativeClipped.
+void GPU3D::NativeClipPolygon(int sentverts) noexcept
+{
+    ClipPosition sent[4], pool[ClipPoolSize];
+    const ClipPosition* verts[MaxClipVertices];
     for (int i = 0; i < sentverts; i++)
     {
-        native[i] = {{TempVertexNativeX[i], TempVertexNativeY[i], TempVertexBuffer[i].Position[2], TempVertexBuffer[i].Position[3]}, false};
+        sent[i] = {{TempVertexNativeX[i], TempVertexNativeY[i], TempVertexBuffer[i].Position[2], TempVertexBuffer[i].Position[3]}, false};
+        verts[i] = &sent[i];
     }
-    int n = NativeClippedCount = ClipPolygon<false>(*this, native, sentverts, 0);
-    for (int i = 0; i < n; i++)
-        clippedmask |= native[i].Clipped << i;
-    return n;
+    NativeClippedCount = ClipPolygon<false>(verts, pool, sentverts, 0, (CurPolygonAttr & (1<<12)) != 0);
+    for (int i = 0; i < NativeClippedCount; i++)
+        NativeClipped[i] = *verts[i];
 }
 
 // Whether SubmitPolygon's zero-dot check would reject this polygon in the native view.
 bool GPU3D::NativeZeroDot(int sentverts) noexcept
 {
-    ClipPosition* native = NativeClipped;
-    int n = NativeClippedCount;
     if (NativeClipSame)
-    {
-        for (int i = 0; i < sentverts; i++)
-        {
-            native[i] = {{TempVertexNativeX[i], TempVertexNativeY[i], TempVertexBuffer[i].Position[2], TempVertexBuffer[i].Position[3]}, false};
-        }
-        n = ClipPolygon<false>(*this, native, sentverts, 0);
-    }
+        NativeClipPolygon(sentverts);
+    const ClipPosition* native = NativeClipped;
+    const int n = NativeClippedCount;
 
     // the viewport transform as SubmitPolygon does it
     u32 firstX = 0, firstY = 0;
@@ -1782,16 +1630,17 @@ void GPU3D::CalculateLighting() noexcept
 
 
 // whether any face of the box (clip space corners, see BoxTest) is left after clipping
-static bool BoxTestHits(GPU3D& gpu, const Vertex* cube)
+static bool BoxTestHits(const Vertex* cube, bool clipfar)
 {
     // front (-Z), back (+Z), left (-X), right (+X), bottom (-Y), top (+Y)
     static const u8 faces[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 3, 4, 5}, {1, 2, 7, 6}, {0, 1, 6, 5}, {2, 3, 4, 7}};
-    Vertex face[10];
+    Vertex pool[ClipPoolSize];
     for (const u8* f : faces)
     {
+        const Vertex* face[MaxClipVertices];
         for (int i = 0; i < 4; i++)
-            face[i] = cube[f[i]];
-        if (ClipPolygon<false>(gpu, face, 4, 0) > 0)
+            face[i] = &cube[f[i]];
+        if (ClipPolygon<false>(face, pool, 4, 0, clipfar) > 0)
             return true;
     }
     return false;
@@ -1837,7 +1686,8 @@ void GPU3D::BoxTest(const u32* params) noexcept
         cube[i].Position[3] = ((s64)x*ClipMatrix[3] + (s64)y*ClipMatrix[7] + (s64)z*ClipMatrix[11] + (s64)0x1000*ClipMatrix[15]) >> 12;
     }
 
-    bool hit = BoxTestHits(*this, cube);
+    const bool clipfar = (CurPolygonAttr & (1<<12)) != 0;
+    bool hit = BoxTestHits(cube, clipfar);
 
     // A box that misses the native view gets one more try against the wide view plus about 4 px a side.
     if (!hit && ViewWidth != WideMelon::NativeWidth && (!WideCheck || WideCheckSqueezeBoxTest))
@@ -1849,7 +1699,7 @@ void GPU3D::BoxTest(const u32* params) noexcept
             if (ViewMargin != 0)
                 cube[i].Position[1] = WideMelon::ProjectY(cube[i].Position[1], cube[i].Position[3], ViewHeight() + 8, ViewShiftY);
         }
-        hit = BoxTestHits(*this, cube);
+        hit = BoxTestHits(cube, clipfar);
         if (WideCheck) WideCheckBoxRetryHits += hit;
     }
 

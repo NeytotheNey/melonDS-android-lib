@@ -372,6 +372,7 @@ private:
     // The native view's last strip polygon: vertex count and clipped-vertex bits, for strip sharing.
     u32 NativeStripVerts = 0, NativeStripClipped = 0;
     int NativeClipVertices(int sentverts, int wideverts, const Vertex* wideclipped, u32& clippedmask) noexcept;
+    void NativeClipPolygon(int sentverts) noexcept;
     bool NativeZeroDot(int sentverts) noexcept;
     // Whether the last NativeClipVertices matched the squeezed view's clip, else the polygon it clipped.
     bool NativeClipSame = false;
