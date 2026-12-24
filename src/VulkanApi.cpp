@@ -51,6 +51,11 @@ void CloseLibrary(void* library)
 #else
 void* OpenSystemLibrary()
 {
+#ifndef __ANDROID__
+    // the name without a version often comes with the development package only
+    if (void* library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL))
+        return library;
+#endif
     return dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
 }
 

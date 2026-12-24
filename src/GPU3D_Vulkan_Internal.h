@@ -103,6 +103,8 @@ struct VulkanRenderer::State
 
     // 0 before the first SetRenderSettings
     int ScaleFactor = 0;
+    // VulkanSharing::BlitTexel at ScaleFactor
+    VkOffset2D CaptureTexel {};
     // the scale the next render sizes the targets for
     int RequestedScale = 0;
     int RequestedViewWidth = 256;
@@ -130,7 +132,7 @@ struct VulkanRenderer::State
         int MaxPending = 0;
         VkCallTime Pace;      // WaitForPace
         VkCallTime Begin;     // the fence of the render before the last
-        VkCallTime GLDone;    // BeforeSubmit, which on Windows waits for GL
+        VkCallTime GLDone;    // BeforeSubmit, which on the desktop waits for GL
         VkCallTime Submit;    // the submit and AfterSubmit
         VkCallTime Handoff;   // BindForGL and EndGLUse
         VkCallTime Readback;  // GetLine(0)

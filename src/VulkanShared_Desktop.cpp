@@ -16,19 +16,25 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-// Windows handles, with a semaphore to OpenGL and a GL fence back
+// Windows handles or Linux file descriptors, with a semaphore to OpenGL and a GL fence back
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "VulkanShared.h"
 
 #include <iterator>
 #include <string.h>
 
+#ifdef _WIN32
 #include <vulkan/vulkan_win32.h>
+#endif
 
 namespace melonDS
 {
@@ -36,19 +42,7 @@ namespace melonDS
 namespace
 {
 
-constexpr VkExternalMemoryHandleTypeFlagBits kMemoryHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-constexpr VkExternalSemaphoreHandleTypeFlagBits kSemaphoreHandle = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
 constexpr VkImageUsageFlags kUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-
-const char* const kDeviceExtensions[] = {VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME};
-const char* const kGLExtensions[] = {"GL_EXT_memory_object", "GL_EXT_memory_object_win32", "GL_EXT_semaphore", "GL_EXT_semaphore_win32"};
-
-#define GL_SHARING_FUNCTIONS(X) \
-    X(PFNGLCREATEMEMORYOBJECTSEXTPROC, glCreateMemoryObjectsEXT) X(PFNGLDELETEMEMORYOBJECTSEXTPROC, glDeleteMemoryObjectsEXT) \
-    X(PFNGLMEMORYOBJECTPARAMETERIVEXTPROC, glMemoryObjectParameterivEXT) \
-    X(PFNGLIMPORTMEMORYWIN32HANDLEEXTPROC, glImportMemoryWin32HandleEXT) X(PFNGLTEXSTORAGEMEM2DEXTPROC, glTexStorageMem2DEXT) \
-    X(PFNGLGENSEMAPHORESEXTPROC, glGenSemaphoresEXT) X(PFNGLDELETESEMAPHORESEXTPROC, glDeleteSemaphoresEXT) \
-    X(PFNGLIMPORTSEMAPHOREWIN32HANDLEEXTPROC, glImportSemaphoreWin32HandleEXT) X(PFNGLWAITSEMAPHOREEXTPROC, glWaitSemaphoreEXT)
 
 template <class T>
 bool LoadGL(T& function, const char* name)
@@ -56,6 +50,89 @@ bool LoadGL(T& function, const char* name)
     function = (T)MELONDS_GL_GET_PROC_ADDRESS(name);
     return function;
 }
+
+#ifdef _WIN32
+using Handle = HANDLE;
+constexpr Handle kNoHandle = nullptr;
+constexpr VkExternalMemoryHandleTypeFlagBits kMemoryHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+constexpr VkExternalSemaphoreHandleTypeFlagBits kSemaphoreHandle = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+constexpr GLenum kGLHandle = GL_HANDLE_TYPE_OPAQUE_WIN32_EXT;
+const char* const kDeviceExtensions[] = {VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME};
+const char* const kGLExtensions[] = {"GL_EXT_memory_object", "GL_EXT_memory_object_win32", "GL_EXT_semaphore", "GL_EXT_semaphore_win32"};
+
+using MemoryGetInfo = VkMemoryGetWin32HandleInfoKHR;
+using SemaphoreGetInfo = VkSemaphoreGetWin32HandleInfoKHR;
+constexpr VkStructureType kMemoryGetInfo = VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR;
+constexpr VkStructureType kSemaphoreGetInfo = VK_STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR;
+#define VK_EXPORT_FUNCTIONS(X) X(GetMemoryHandle, vkGetMemoryWin32HandleKHR) X(GetSemaphoreHandle, vkGetSemaphoreWin32HandleKHR)
+#define GL_IMPORT_FUNCTIONS(X) \
+    X(PFNGLIMPORTMEMORYWIN32HANDLEEXTPROC, ImportMemoryHandle, glImportMemoryWin32HandleEXT) \
+    X(PFNGLIMPORTSEMAPHOREWIN32HANDLEEXTPROC, ImportSemaphoreHandle, glImportSemaphoreWin32HandleEXT)
+
+// Open as long as the image lives: AMD's GL opens them some time after the import calls, and crashes on a closed one.
+void AfterImport(Handle&) {}
+
+void Close(Handle handle)
+{
+    (void)CloseHandle(handle);
+}
+
+bool GetGLLuid(GLubyte* luid)
+{
+    PFNGLGETUNSIGNEDBYTEVEXTPROC getBytes;
+    if (!LoadGL(getBytes, "glGetUnsignedBytevEXT"))
+        return false;
+    getBytes(GL_DEVICE_LUID_EXT, luid);
+    return true;
+}
+#else
+using Handle = int;
+constexpr Handle kNoHandle = -1;
+constexpr VkExternalMemoryHandleTypeFlagBits kMemoryHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+constexpr VkExternalSemaphoreHandleTypeFlagBits kSemaphoreHandle = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
+constexpr GLenum kGLHandle = GL_HANDLE_TYPE_OPAQUE_FD_EXT;
+const char* const kDeviceExtensions[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME};
+const char* const kGLExtensions[] = {"GL_EXT_memory_object", "GL_EXT_memory_object_fd", "GL_EXT_semaphore", "GL_EXT_semaphore_fd"};
+
+using MemoryGetInfo = VkMemoryGetFdInfoKHR;
+using SemaphoreGetInfo = VkSemaphoreGetFdInfoKHR;
+constexpr VkStructureType kMemoryGetInfo = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
+constexpr VkStructureType kSemaphoreGetInfo = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
+#define VK_EXPORT_FUNCTIONS(X) X(GetMemoryHandle, vkGetMemoryFdKHR) X(GetSemaphoreHandle, vkGetSemaphoreFdKHR)
+#define GL_IMPORT_FUNCTIONS(X) \
+    X(PFNGLIMPORTMEMORYFDEXTPROC, ImportMemoryHandle, glImportMemoryFdEXT) \
+    X(PFNGLIMPORTSEMAPHOREFDEXTPROC, ImportSemaphoreHandle, glImportSemaphoreFdEXT)
+
+// An import that worked owns the descriptor.
+void AfterImport(Handle& handle)
+{
+    handle = kNoHandle;
+}
+
+void Close(Handle handle)
+{
+    (void)close(handle);
+}
+
+// Linux has no LUIDs, so Vulkan's isn't valid either and never compared.
+bool GetGLLuid(GLubyte*)
+{
+    return true;
+}
+#endif
+
+#define X(member, name) constexpr const char* k##member = #name;
+VK_EXPORT_FUNCTIONS(X)
+#undef X
+#define X(type, member, name) constexpr const char* k##member = #name;
+GL_IMPORT_FUNCTIONS(X)
+#undef X
+
+#define GL_SHARING_FUNCTIONS(X) \
+    X(PFNGLCREATEMEMORYOBJECTSEXTPROC, glCreateMemoryObjectsEXT) X(PFNGLDELETEMEMORYOBJECTSEXTPROC, glDeleteMemoryObjectsEXT) \
+    X(PFNGLMEMORYOBJECTPARAMETERIVEXTPROC, glMemoryObjectParameterivEXT) X(PFNGLTEXSTORAGEMEM2DEXTPROC, glTexStorageMem2DEXT) \
+    X(PFNGLGENSEMAPHORESEXTPROC, glGenSemaphoresEXT) X(PFNGLDELETESEMAPHORESEXTPROC, glDeleteSemaphoresEXT) \
+    X(PFNGLWAITSEMAPHOREEXTPROC, glWaitSemaphoreEXT)
 
 // Errors from before a call that is checked aren't its own; the limit is for a lost context, which never runs out of them.
 void DropGLErrors()
@@ -67,6 +144,14 @@ bool CheckGL(VulkanDevice& device, const char* where)
 {
     GLenum error = glGetError();
     return error == GL_NO_ERROR || device.Fail(error == GL_OUT_OF_MEMORY ? VulkanError::OutOfMemory : VulkanError::Other, where, (int)error);
+}
+
+// Check for an export, whose handle has no defined value when it fails.
+bool CheckExported(VulkanDevice& device, VkResult result, Handle& handle, const char* where)
+{
+    if (result != VK_SUCCESS)
+        handle = kNoHandle;
+    return device.Check(result, where);
 }
 
 // What GL's current context lacks of kGLExtensions, null when nothing.
@@ -104,8 +189,12 @@ VkImageMemoryBarrier ColorBarrier(VkImage image, VkImageLayout from, VkImageLayo
 
 struct VulkanSharing::Native
 {
-    PFN_vkGetMemoryWin32HandleKHR vkGetMemoryWin32HandleKHR = nullptr;
-    PFN_vkGetSemaphoreWin32HandleKHR vkGetSemaphoreWin32HandleKHR = nullptr;
+#define X(member, name) PFN_##name member = nullptr;
+    VK_EXPORT_FUNCTIONS(X)
+#undef X
+#define X(type, member, name) type member = nullptr;
+    GL_IMPORT_FUNCTIONS(X)
+#undef X
 #define X(type, name) type name = nullptr;
     GL_SHARING_FUNCTIONS(X)
 #undef X
@@ -116,8 +205,8 @@ struct VulkanSharedImage::Native
     VkDeviceMemory Memory = VK_NULL_HANDLE;
     // signaled by each submit, waited for by GL
     VkSemaphore Ready = VK_NULL_HANDLE;
-    // open as long as the image lives: AMD's GL opens them some time after the import calls, and crashes on a closed one
-    HANDLE MemoryHandle = nullptr, ReadyHandle = nullptr;
+    // ours to close until AfterImport says otherwise
+    Handle MemoryHandle = kNoHandle, ReadyHandle = kNoHandle;
     GLuint GLMemory = 0, GLReady = 0;
     // after GL's last use, null before the first
     GLsync LastUse = nullptr;
@@ -180,20 +269,21 @@ bool VulkanSharedImage::Native::ImportImage(VulkanSharedImage& image, VkDeviceSi
 {
     VulkanDevice& device = image.Sharing.Device;
     const VulkanSharing::Native& api = *image.Sharing.N;
-    VkMemoryGetWin32HandleInfoKHR get {VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR};
+    MemoryGetInfo get {kMemoryGetInfo};
     get.memory = Memory;
     get.handleType = kMemoryHandle;
-    if (!device.CheckMade(api.vkGetMemoryWin32HandleKHR(device.Device, &get, &MemoryHandle), MemoryHandle, "vkGetMemoryWin32HandleKHR"))
+    if (!CheckExported(device, api.GetMemoryHandle(device.Device, &get, &MemoryHandle), MemoryHandle, kGetMemoryHandle))
         return false;
 
     DropGLErrors();
     api.glCreateMemoryObjectsEXT(1, &GLMemory);
     const GLint dedicated = GL_TRUE;
     api.glMemoryObjectParameterivEXT(GLMemory, GL_DEDICATED_MEMORY_OBJECT_EXT, &dedicated);
-    api.glImportMemoryWin32HandleEXT(GLMemory, size, GL_HANDLE_TYPE_OPAQUE_WIN32_EXT, MemoryHandle);
+    api.ImportMemoryHandle(GLMemory, size, kGLHandle, MemoryHandle);
     // checked on its own, as the storage call mustn't get a memory object without memory
-    if (!CheckGL(device, "glImportMemoryWin32HandleEXT"))
+    if (!CheckGL(device, kImportMemoryHandle))
         return false;
+    AfterImport(MemoryHandle);
     glGenTextures(1, &image.Texture);
     glBindTexture(GL_TEXTURE_2D, image.Texture);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_TILING_EXT, GL_OPTIMAL_TILING_EXT);
@@ -213,15 +303,18 @@ bool VulkanSharedImage::Native::CreateReady(VulkanSharing& sharing)
     VkSemaphoreCreateInfo info {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &exported};
     if (!device.CheckMade(device.Vk.vkCreateSemaphore(device.Device, &info, nullptr, &Ready), Ready, "vkCreateSemaphore (shared)"))
         return false;
-    VkSemaphoreGetWin32HandleInfoKHR get {VK_STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR};
+    SemaphoreGetInfo get {kSemaphoreGetInfo};
     get.semaphore = Ready;
     get.handleType = kSemaphoreHandle;
-    if (!device.CheckMade(sharing.N->vkGetSemaphoreWin32HandleKHR(device.Device, &get, &ReadyHandle), ReadyHandle, "vkGetSemaphoreWin32HandleKHR"))
+    if (!CheckExported(device, sharing.N->GetSemaphoreHandle(device.Device, &get, &ReadyHandle), ReadyHandle, kGetSemaphoreHandle))
         return false;
     DropGLErrors();
     sharing.N->glGenSemaphoresEXT(1, &GLReady);
-    sharing.N->glImportSemaphoreWin32HandleEXT(GLReady, GL_HANDLE_TYPE_OPAQUE_WIN32_EXT, ReadyHandle);
-    return CheckGL(device, "glImportSemaphoreWin32HandleEXT");
+    sharing.N->ImportSemaphoreHandle(GLReady, kGLHandle, ReadyHandle);
+    if (!CheckGL(device, kImportSemaphoreHandle))
+        return false;
+    AfterImport(ReadyHandle);
+    return true;
 }
 
 bool VulkanSharedImage::Native::FenceGL(VulkanDevice& device)
@@ -264,10 +357,10 @@ VulkanSharedImage::~VulkanSharedImage()
     device.Vk.vkDestroyImageView(device.Device, View, nullptr);
     device.Vk.vkDestroyImage(device.Device, Image, nullptr);
     device.FreeMemory(N->Memory);
-    for (HANDLE handle : {N->MemoryHandle, N->ReadyHandle})
+    for (Handle handle : {N->MemoryHandle, N->ReadyHandle})
     {
-        if (handle)
-            (void)CloseHandle(handle);
+        if (handle != kNoHandle)
+            Close(handle);
     }
     // so GL lets go of the memory now and not at some later flush
     glFlush();
@@ -368,20 +461,77 @@ bool VulkanSharing::CheckDevice(const VulkanApi& vk, VkPhysicalDevice physical)
 
 bool VulkanSharing::MatchesGL(const VulkanApi& vk, VkPhysicalDevice physical)
 {
-    PFNGLGETUNSIGNEDBYTEVEXTPROC getBytes;
     PFNGLGETUNSIGNEDBYTEI_VEXTPROC getIndexedBytes;
-    if (MissingGLExtension() || !LoadGL(getBytes, "glGetUnsignedBytevEXT") || !LoadGL(getIndexedBytes, "glGetUnsignedBytei_vEXT"))
+    if (MissingGLExtension() || !LoadGL(getIndexedBytes, "glGetUnsignedBytei_vEXT"))
         return false;
     GLubyte uuid[GL_UUID_SIZE_EXT] {}, luid[GL_LUID_SIZE_EXT] {};
     DropGLErrors();
     getIndexedBytes(GL_DEVICE_UUID_EXT, 0, uuid);
-    getBytes(GL_DEVICE_LUID_EXT, luid);
-    if (glGetError() != GL_NO_ERROR)
+    if (!GetGLLuid(luid) || glGetError() != GL_NO_ERROR)
         return false;
     VkPhysicalDeviceIDProperties id {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
     VkPhysicalDeviceProperties2 properties {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id};
     vk.vkGetPhysicalDeviceProperties2(physical, &properties);
     return !memcmp(id.deviceUUID, uuid, sizeof(uuid)) || (id.deviceLUIDValid && !memcmp(id.deviceLUID, luid, sizeof(luid)));
+}
+
+// Looks at one pixel of a blit of the whole native size, as Mesa's rounding between the two texels depends on the blit's shape.
+VkOffset2D VulkanSharing::BlitTexel(int scale)
+{
+    const VkOffset2D middle {scale / 2, scale / 2};
+    // an odd scale has one texel in the middle
+    if (scale & 1)
+        return middle;
+
+    constexpr GLenum bindings[] = {GL_READ_FRAMEBUFFER_BINDING, GL_DRAW_FRAMEBUFFER_BINDING, GL_TEXTURE_BINDING_2D, GL_PIXEL_UNPACK_BUFFER_BINDING,
+        GL_PIXEL_PACK_BUFFER_BINDING};
+    GLint before[std::size(bindings)] {};
+    for (size_t i = 0; i < std::size(bindings); i++)
+        glGetIntegerv(bindings[i], &before[i]);
+    const bool scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+
+    constexpr int pixelX = 128, pixelY = 96;
+    // that pixel's texels and its right neighbor's, so rows are a multiple of 4 bytes: x in the low 4 bits, y in the high
+    u8 texels[2 * 16 * 16];
+    for (int i = 0; i < 2 * scale * scale; i++)
+        texels[i] = (u8)(i % scale | i / (2 * scale) << 4);
+
+    GLuint textures[2] {}, framebuffers[2] {};
+    glGenTextures(2, textures);
+    glGenFramebuffers(2, framebuffers);
+    for (int i = 0; i < 2; i++)
+    {
+        const GLenum target = i ? GL_DRAW_FRAMEBUFFER : GL_READ_FRAMEBUFFER;
+        const int size = i ? 1 : scale;
+        glBindTexture(GL_TEXTURE_2D, textures[i]);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, 256 * size, 192 * size);
+        glBindFramebuffer(target, framebuffers[i]);
+        glFramebufferTexture2D(target, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 0);
+    }
+    glBindTexture(GL_TEXTURE_2D, textures[0]);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, pixelX * scale, pixelY * scale, 2 * scale, scale, GL_RED, GL_UNSIGNED_BYTE, texels);
+    glBlitFramebuffer(0, 0, 256 * scale, 192 * scale, 0, 0, 256, 192, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffers[1]);
+    u8 pixel[4] {};
+    glReadPixels(pixelX, pixelY, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+
+    glDeleteFramebuffers(2, framebuffers);
+    glDeleteTextures(2, textures);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, before[0]);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, before[1]);
+    glBindTexture(GL_TEXTURE_2D, before[2]);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, before[3]);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, before[4]);
+    if (scissor)
+        glEnable(GL_SCISSOR_TEST);
+
+    const VkOffset2D texel {pixel[0] & 15, pixel[0] >> 4};
+    const auto isNextToMiddle = [scale](int offset) { return offset == scale / 2 - 1 || offset == scale / 2; };
+    // anything else is a blit that failed
+    return isNextToMiddle(texel.x) && isNextToMiddle(texel.y) ? texel : middle;
 }
 
 VulkanSharing::VulkanSharing(VulkanDevice& device) : Device(device), N(std::make_unique<Native>()) {}
@@ -393,11 +543,15 @@ std::unique_ptr<VulkanSharing> VulkanSharing::New(VulkanDevice& device)
     std::unique_ptr<VulkanSharing> sharing(new VulkanSharing(device));
     Native& api = *sharing->N;
     const char* missing = MissingGLExtension();
-#define X(name) \
-    if (!(api.name = (PFN_##name)device.Vk.vkGetDeviceProcAddr(device.Device, #name))) \
+#define X(member, name) \
+    if (!(api.member = (PFN_##name)device.Vk.vkGetDeviceProcAddr(device.Device, #name))) \
         missing = #name;
-    X(vkGetMemoryWin32HandleKHR)
-    X(vkGetSemaphoreWin32HandleKHR)
+    VK_EXPORT_FUNCTIONS(X)
+#undef X
+#define X(type, member, name) \
+    if (!LoadGL(api.member, #name)) \
+        missing = #name;
+    GL_IMPORT_FUNCTIONS(X)
 #undef X
 #define X(type, name) \
     if (!LoadGL(api.name, #name)) \

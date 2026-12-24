@@ -119,7 +119,7 @@ void VulkanReadback::Destroy()
     Device = nullptr;
 }
 
-void VulkanReadback::Record(const VkFrame& frame, VkImage color, VkImageView view, int left, int top, int scale)
+void VulkanReadback::Record(const VkFrame& frame, VkImage color, VkImageView view, int left, int top, int scale, VkOffset2D texel)
 {
     const VulkanApi& vk = Device->Vk;
     const VkDescriptorImageInfo image {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -133,8 +133,8 @@ void VulkanReadback::Record(const VkFrame& frame, VkImage color, VkImageView vie
         color, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     vk.vkCmdPipelineBarrier(frame.Cmd, drawing, computing, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 
-    // the texel OpenGL's nearest blit takes; vkCmdBlitImage doesn't always, as at even scales it samples between two
-    const Push push {{left * scale + scale / 2, top * scale + scale / 2}, scale};
+    // a shader, as vkCmdBlitImage can take another texel than OpenGL's blit at even scales, where both sample between two
+    const Push push {{left * scale + texel.x, top * scale + texel.y}, scale};
     vk.vkCmdBindPipeline(frame.Cmd, VK_PIPELINE_BIND_POINT_COMPUTE, Pipeline);
     vk.vkCmdBindDescriptorSets(frame.Cmd, VK_PIPELINE_BIND_POINT_COMPUTE, Layout, 0, 1, &Sets[frame.Index], 0, nullptr);
     vk.vkCmdPushConstants(frame.Cmd, Layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
