@@ -97,27 +97,40 @@ void PrepareTexUpscale()
     xbrz::scale(TexUpscaleFactor, pixels, scaled, 2, 2, xbrz::ColorFormat::ARGB);
 }
 
-bool TexUpscaleGuard::NoteDecode(u64 key, u32 frame, bool known)
+bool TexUpscaleGuard::NoteDecode(u64 textureKey, u64 pictureKey, u32 frame, bool upscaledBefore)
 {
-    auto it = Histories.find(key);
+    auto it = Histories.find(textureKey);
     if (it == Histories.end())
     {
         // dropping the counts only lets a texture have a few more pictures upscaled
         if (Histories.size() >= MaxTextures)
             Histories.clear();
-        it = Histories.emplace(key, History{frame, 0}).first;
+        it = Histories.emplace(textureKey, History{frame, 0}).first;
     }
 
+    // a refused picture that comes back is part of a loop, not of a video
+    const bool repeat = upscaledBefore || Refused.erase(pictureKey) > 0;
     History& history = it->second;
-    if (known || frame - history.Frame > SoonFrames)
+    if (repeat || frame - history.Frame > SoonFrames)
         history.NewPictures = 0;
     history.Frame = frame;
-    if (known)
+    if (repeat)
         return true;
     if (history.NewPictures >= MaxNewPictures)
+    {
+        if (Refused.size() >= MaxRefused)
+            Refused.clear();
+        Refused.insert(pictureKey);
         return false;
+    }
     history.NewPictures++;
     return true;
+}
+
+void TexUpscaleGuard::Clear()
+{
+    Histories.clear();
+    Refused.clear();
 }
 
 }

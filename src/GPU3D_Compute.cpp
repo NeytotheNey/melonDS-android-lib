@@ -1303,6 +1303,9 @@ bool ComputeRenderer::DecideRender(GPU& gpu, bool keep, bool captured, u8& clrBi
         TexcacheEmptied = true;
         ForceRender = true;
     }
+    // before this render takes any layers, and forced, as a scene that stands still isn't drawn again
+    if (!redraw && Texcache.DropSettled(gpu.NDS.NumFrames))
+        ForceRender = true;
     bool texInvalidated = false;
     bool vramDirty = !redraw && Texcache.Update(gpu, clrBitmapDirty, texInvalidated);
     SLOW_LAP(Texcache);

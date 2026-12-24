@@ -159,16 +159,41 @@ public:
         return false;
     }
 
-    // Sets the filter new textures are upscaled with (a TexUpscale_ value); a change drops the textures and returns true.
+    // Sets the filter new textures are upscaled with (a TexUpscale_ value); a change resets the cache and returns true.
     bool SetUpscale(int filter)
     {
         if (filter == Upscale)
             return false;
-        DropTextures();
+        Reset();
         if (Upscale == TexUpscale_Off)
             PrepareTexUpscale();
         Upscale = filter;
         return true;
+    }
+
+    // Drops textures the guard refused whose picture then stayed, so that their next use upscales them; returns whether there were any.
+    bool DropSettled(u32 frame)
+    {
+        if (!AnyRefused)
+            return false;
+        AnyRefused = false;
+        bool dropped = false;
+        for (auto it = Cache.begin(); it != Cache.end();)
+        {
+            const TexCacheEntry& entry = it->second;
+            if (entry.Refused && frame - entry.RefusedFrame > TexUpscaleGuard::SoonFrames)
+            {
+                FreeTextures[entry.Upscaled][entry.WidthLog2][entry.HeightLog2].push_back(entry.Texture);
+                it = Cache.erase(it);
+                dropped = true;
+            }
+            else
+            {
+                AnyRefused |= entry.Refused;
+                it++;
+            }
+        }
+        return dropped;
     }
 
     void GetTexture(GPU& gpu, u32 texParam, u32 palBase, TexHandleT& textureHandle, u32& layer, u32*& helper)
@@ -289,6 +314,11 @@ public:
                 storedHeight *= TexUpscaleFactor;
                 entry.Upscaled = true;
             }
+            else
+            {
+                entry.Refused = AnyRefused = true;
+                entry.RefusedFrame = gpu.NDS.NumFrames;
+            }
         }
 
         auto& texArrays = TexArrays[entry.Upscaled][widthLog2][heightLog2];
@@ -328,9 +358,25 @@ public:
 
     void Reset()
     {
-        DropTextures();
+        for (u32 upscaled = 0; upscaled < 2; upscaled++)
+        {
+            for (u32 i = 0; i < 8; i++)
+            {
+                for (u32 j = 0; j < 8; j++)
+                {
+                    for (TexHandleT& array : TexArrays[upscaled][i][j])
+                        TexLoader.DeleteTexture(array);
+                    TexArrays[upscaled][i][j].clear();
+                    FreeTextures[upscaled][i][j].clear();
+                }
+            }
+        }
+        UpscaledArrayBytes = 0;
+        Cache.clear();
         UpscaledPictures.clear();
         UpscaledPictureBytes = 0;
+        Guard.Clear();
+        AnyRefused = false;
     }
 private:
     static constexpr u32 MaxArrayBytes = 8*1024*1024;
@@ -349,42 +395,23 @@ private:
             return true;
         const u32 width = (8 << widthLog2) * TexUpscaleFactor, height = (8 << heightLog2) * TexUpscaleFactor;
         const u32 layers = ArrayLayers(width, height);
+        // no layer fits when one alone would pass MaxArrayBytes
         return layers > 0 && UpscaledArrayBytes + layers*width*height*4 <= MaxUpscaledArrayBytes;
     }
 
-    void DropTextures()
-    {
-        for (u32 upscaled = 0; upscaled < 2; upscaled++)
-        {
-            for (u32 i = 0; i < 8; i++)
-            {
-                for (u32 j = 0; j < 8; j++)
-                {
-                    for (TexHandleT& array : TexArrays[upscaled][i][j])
-                        TexLoader.DeleteTexture(array);
-                    TexArrays[upscaled][i][j].clear();
-                    FreeTextures[upscaled][i][j].clear();
-                }
-            }
-        }
-        UpscaledArrayBytes = 0;
-        Cache.clear();
-        Guard.Clear();
-    }
-
-    // DecodingBuffer's picture upscaled, kept by content as animations cycle through a few; null when the guard leaves it as it is.
+    // DecodingBuffer's picture upscaled, kept by content as animations cycle through a few; null when the guard refuses it.
     std::vector<u32>* UpscaledTexels(u64 textureKey, u32 frame, u32 texParam, u32 width, u32 height)
     {
         const u32 fmt = TextureFormat(texParam);
         const bool softAlpha = fmt == 1 || fmt == 6;
         const u32 wrapAndSize = (texParam >> 16) & 0x3FF;
-        const u64 pictureKey = XXH64(DecodingBuffer, width*height*4, wrapAndSize | (softAlpha << 10) | (Upscale << 11));
+        const u64 pictureKey = XXH64(DecodingBuffer, width*height*4, wrapAndSize | (softAlpha << 10));
 
         auto it = UpscaledPictures.find(pictureKey);
-        const bool known = it != UpscaledPictures.end();
-        if (!Guard.NoteDecode(textureKey, frame, known))
+        const bool upscaledBefore = it != UpscaledPictures.end();
+        if (!Guard.NoteDecode(textureKey, pictureKey, frame, upscaledBefore))
             return nullptr;
-        if (known)
+        if (upscaledBefore)
             return &it->second;
 
         std::vector<u32> texels = UpscaleTexture(DecodingBuffer, width, height, wrapAndSize & 0xF, softAlpha, Upscale);
@@ -412,6 +439,8 @@ private:
         u32 TexPalStart {}, TexPalSize {};
         u8 WidthLog2 {}, HeightLog2 {};
         bool Upscaled {};
+        bool Refused {}; // by the guard, at RefusedFrame
+        u32 RefusedFrame {};
         TexArrayEntry Texture {};
 
         u64 TextureHash[2] {};
@@ -430,6 +459,7 @@ private:
     size_t UpscaledPictureBytes = 0;
     u32 UpscaledArrayBytes = 0;
     TexUpscaleGuard Guard;
+    bool AnyRefused = false; // whether Cache may hold a refused texture
 
     u32 DecodingBuffer[1024*1024];
 };

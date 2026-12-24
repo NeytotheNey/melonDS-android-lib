@@ -2,6 +2,7 @@
 #define GPU3D_TEXUPSCALE_H
 
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "types.h"
@@ -32,10 +33,11 @@ public:
     static constexpr u32 MaxNewPictures = 4;
     static constexpr u32 SoonFrames = 8;
     static constexpr size_t MaxTextures = 1024;
+    static constexpr size_t MaxRefused = 1024;
 
-    // Notes a decode of the texture with this cache key; returns whether to upscale its picture, always true for a known one.
-    bool NoteDecode(u64 key, u32 frame, bool known);
-    void Clear() { Histories.clear(); }
+    // Notes a decode of a texture; returns whether to upscale its picture, always true for one that was upscaled or refused before.
+    bool NoteDecode(u64 textureKey, u64 pictureKey, u32 frame, bool upscaledBefore);
+    void Clear();
 
 private:
     struct History
@@ -43,7 +45,8 @@ private:
         u32 Frame;
         u32 NewPictures; // in a row, each soon after the texture's decode before it
     };
-    std::unordered_map<u64, History> Histories;
+    std::unordered_map<u64, History> Histories; // by texture key
+    std::unordered_set<u64> Refused; // picture keys
 };
 
 }
