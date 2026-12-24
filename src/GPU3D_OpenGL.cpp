@@ -262,8 +262,7 @@ std::unique_ptr<GLRenderer> GLRenderer::New() noexcept
     glEnable(GL_BLEND);
     glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
 
-    glGenBuffers(1, &result->PixelbufferID);
-    glGenBuffers(1, &result->EarlyPixelbufferID);
+    result->Readback.Create();
 
     glActiveTexture(GL_TEXTURE0);
     glGenTextures(1, &result->TexMemID);
@@ -330,8 +329,7 @@ GLRenderer::~GLRenderer()
     glDeleteTextures(1, &DepthBufferTex);
     glDeleteTextures(1, &AttrBufferTex);
     glDeleteTextures(1, &DownScaleBufferTex);
-    glDeleteBuffers(1, &PixelbufferID);
-    glDeleteBuffers(1, &EarlyPixelbufferID);
+    Readback.Delete();
 
     glDeleteVertexArrays(1, &VertexArrayID);
     glDeleteBuffers(1, &VertexBufferID);
@@ -385,6 +383,7 @@ void GLRenderer::Reset(GPU& gpu)
         TexHashes->Clear();
     TargetsChanged = true;
     EarlyCapture = false;
+    Readback.PickBuffers(gpu.CaptureBuffer);
     // pacing starts over with the new console
     PaceFences.Drop();
     ResetAdaptive();
@@ -595,10 +594,7 @@ bool GLRenderer::ResizeTargets(bool betterpolygons, int scale, const TargetView&
     glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, DownScaleBufferTex, 0);
     glDeleteTextures(1, &lastColorTex);
 
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, PixelbufferID);
-    glBufferData(GL_PIXEL_PACK_BUFFER, 256*192*4, NULL, GL_DYNAMIC_READ);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, EarlyPixelbufferID);
-    glBufferData(GL_PIXEL_PACK_BUFFER, 256*192*4, NULL, GL_DYNAMIC_READ);
+    Readback.Allocate();
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
@@ -1879,6 +1875,7 @@ static bool AnyDirty(const NonStupidBitField<Size>& dirty, u32 start, u32 count)
 // The discovery stats objects follow their switches here, at the start of each RenderFrame.
 void GLRenderer::UpdateDebugStatsObjects(const GPU& gpu)
 {
+    Readback.Log.Frame(gpu.CaptureReadTiming, "gl", Readback.UsesHardware());
     if (gpu.GLTimers || Timers || gpu.SceneStats == 2 || FragCounter)
         UpdateDebugStats(gpu);
 

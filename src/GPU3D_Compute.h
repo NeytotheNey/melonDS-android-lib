@@ -38,6 +38,7 @@
 #include "GPU3D_ComputeStats.h"
 #include "GPU3D_ComputeRooms.h"
 #include "GPU3D_GLStats.h"
+#include "GPU3D_CaptureReadback.h"
 #include "GPU3D_Hash3D.h"
 
 #include "NonStupidBitfield.h"
@@ -354,15 +355,10 @@ private:
     // set by KeepFrameForBlit for the next RenderFrame, which clears it
     bool KeepRequested = false;
     GLuint LowResFramebuffer {};
-    // The buffer GetLine maps and the early readback's, swapped with their fences at line 0.
-    GLuint PixelBuffer {};
-    GLuint EarlyPixelBuffer {};
+    CaptureReadback Readback;
     GLuint CaptureFrameBuffer {};
     // resolved capture spin budget in µs, 0 on Tegra when GPU::CaptureSpinUs is -1
     int CaptureSpinUs = 0;
-    // fences after the capture readback, polled before the map while CaptureSpinUs > 0
-    GLsync CaptureFence = nullptr;
-    GLsync EarlyCaptureFence = nullptr;
     // The early readback is still what line 0 would read; anything drawing into the low-res image clears it.
     bool EarlyCapture = false;
 #ifdef MELONADE_DEBUG_TOOLS
@@ -582,7 +578,7 @@ private:
     void GrowWorkBuffers(u32 workTiles, u32 spans);
     int FrameTargetWidth(const GPU& gpu) noexcept;
     void KeepFramebuffer() noexcept;
-    void ReadBackCaptureFrame(GLuint pixelBuffer, GLsync& fence) noexcept;
+    void ReadBackCaptureFrame(CaptureReadback::Buffer& buffer) noexcept;
     [[nodiscard]] int ResolveCaptureSpinUs(int requested) const noexcept;
     void DropEarlyCapture() noexcept;
     s32 WideVertexX(s32 hiresx) const;
