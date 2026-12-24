@@ -40,8 +40,8 @@ public:
     // The GPU has to be done with them; nothing without Create.
     void Destroy();
 
-    // Records a texel for each native pixel, from DS pixel (left, top) of color on; color is sampled and stays in COLOR_ATTACHMENT_OPTIMAL.
-    void Record(const VkFrame& frame, VkImage color, VkImageView view, int left, int top, int scale);
+    // Records each native pixel's texel at offset texel, from DS pixel (left, top) of color on; color is sampled and stays in COLOR_ATTACHMENT_OPTIMAL.
+    void Record(const VkFrame& frame, VkImage color, VkImageView view, int left, int top, int scale, VkOffset2D texel);
 
     // Renderer3D::GetLine, owned here and never null; line 0 waits for the last frame recorded; after a failure it keeps the picture before, at once.
     u32* GetLine(int line);

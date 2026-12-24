@@ -265,6 +265,8 @@ bool VulkanRenderer::State::ResizeTargets(int scale, int width, int margin)
         return false;
 
     Compositor->SetRenderSettings(GLCompositor::CappedScale(scale, OutputNeed, OutputAnyRatio), scale, width, margin);
+    if (scale != ScaleFactor)
+        CaptureTexel = VulkanSharing::BlitTexel(scale);
     ScaleFactor = scale;
     TargetWidth = width;
     TargetMargin = margin;
@@ -422,7 +424,7 @@ bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirt
     image.RecordAcquire(frame->Cmd);
     if (!RecordVkScene(*Device, Pipelines, Targets, *frame, *Scene, *Draws))
         return false;
-    Readback.Record(*frame, image.Image, image.View, input.TargetLeft(), input.TargetTop(), ScaleFactor);
+    Readback.Record(*frame, image.Image, image.View, input.TargetLeft(), input.TargetTop(), ScaleFactor, CaptureTexel);
     image.RecordRelease(frame->Cmd);
     return SubmitFrame(*frame, image);
 }

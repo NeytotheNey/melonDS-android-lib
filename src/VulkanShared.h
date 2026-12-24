@@ -35,7 +35,7 @@ class VulkanSharing;
 class VulkanSharedImage
 {
 public:
-    // The caller has waited for the last submit into it; Windows waits for GL as long as WaitFence would, Android's driver keeps the memory for GL.
+    // The caller has waited for the last submit into it; the desktop waits for GL as long as WaitFence would, Android's driver keeps the memory for GL.
     ~VulkanSharedImage();
     VulkanSharedImage(const VulkanSharedImage&) = delete;
     VulkanSharedImage& operator=(const VulkanSharedImage&) = delete;
@@ -85,6 +85,10 @@ public:
 
     // What the GL side lacks as far as that shows without a GL context, a string literal, or null for nothing; any thread.
     static const char* FindMissing();
+    // The first GL extension sharing needs that the current context lacks, null for none, static memory; the desktop only.
+    static const char* MissingGLExtension();
+    // The texel of each native pixel OpenGL's nearest blit takes from a native-size picture at scale, 1 to 16; GL thread, GL state as before.
+    static VkOffset2D BlitTexel(int scale);
 
     // GL thread; null after Fail, when the GL context or the driver lacks a function.
     static std::unique_ptr<VulkanSharing> New(VulkanDevice& device);

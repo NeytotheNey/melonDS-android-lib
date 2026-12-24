@@ -455,6 +455,11 @@ const char* VulkanSharing::FindMissing()
     return egl.LoadEgl();
 }
 
+VkOffset2D VulkanSharing::BlitTexel(int scale)
+{
+    return {scale / 2, scale / 2};
+}
+
 VulkanSharing::VulkanSharing(VulkanDevice& device) : Device(device), N(std::make_unique<Native>()) {}
 
 VulkanSharing::~VulkanSharing() = default;
