@@ -1297,6 +1297,12 @@ bool ComputeRenderer::DecideRender(GPU& gpu, bool keep, bool captured, u8& clrBi
         || ((OptMask & ComputeOpt_SwapSkip) && gpu.GPU3D.RenderSceneRepeated);
     // New targets are empty and a frame after a paced skip is never the same; a redraw leaves the texture cache alone.
     bool redraw = PaceRedraw && PaceStale;
+    // At internal resolution 1x upscaled texels wouldn't show, and display capture would read them.
+    if (!redraw && Texcache.SetUpscale(ScaleFactor > 1 ? std::clamp(gpu.TexUpscale, 0, (int)TexUpscale_Painted) : TexUpscale_Off))
+    {
+        TexcacheEmptied = true;
+        ForceRender = true;
+    }
     bool texInvalidated = false;
     bool vramDirty = !redraw && Texcache.Update(gpu, clrBitmapDirty, texInvalidated);
     SLOW_LAP(Texcache);
