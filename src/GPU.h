@@ -913,6 +913,8 @@ public:
     bool WidePolys = true;
     // Precise depth (off by default): full-precision Z-buffered vertex depth, not the DS's 0x200 steps; latched at a polygon RAM swap.
     bool PreciseDepth = false;
+    // Compute above internal resolution 1x: draws 3D textures at 4 times their size; 0 off, 1 xBRZ, 2 xBRZ with the original cut-out edges.
+    int TexUpscale = 0;
     // WideMelon camera stage 2: false treats the renderers' vertical margin as 0, for A/Bs.
     bool WideY = true;
     // Logs a HASH3D line per frame with a checksum of the 3D image at native resolution.

@@ -3,6 +3,8 @@
 
 #include "types.h"
 #include "GPU.h"
+#include "NDS.h"
+#include "GPU3D_TexUpscale.h"
 
 #include <assert.h>
 #include <unordered_map>
@@ -144,7 +146,7 @@ public:
                 continue;
             invalidate:
                 invalidated = true;
-                FreeTextures[entry.WidthLog2][entry.HeightLog2].push_back(entry.Texture);
+                FreeTextures[entry.Upscaled][entry.WidthLog2][entry.HeightLog2].push_back(entry.Texture);
 
                 //printf("invalidating texture %d\n", entry.ImageDescriptor);
 
@@ -157,10 +159,47 @@ public:
         return false;
     }
 
+    // Sets the filter new textures are upscaled with (a TexUpscale_ value); a change resets the cache and returns true.
+    bool SetUpscale(int filter)
+    {
+        if (filter == Upscale)
+            return false;
+        Reset();
+        if (Upscale == TexUpscale_Off)
+            PrepareTexUpscale();
+        Upscale = filter;
+        return true;
+    }
+
+    // Drops textures the guard refused whose picture then stayed, so that their next use upscales them; returns whether there were any.
+    bool DropSettled(u32 frame)
+    {
+        if (!AnyRefused)
+            return false;
+        AnyRefused = false;
+        bool dropped = false;
+        for (auto it = Cache.begin(); it != Cache.end();)
+        {
+            const TexCacheEntry& entry = it->second;
+            if (entry.Refused && frame - entry.RefusedFrame > TexUpscaleGuard::SoonFrames)
+            {
+                FreeTextures[entry.Upscaled][entry.WidthLog2][entry.HeightLog2].push_back(entry.Texture);
+                it = Cache.erase(it);
+                dropped = true;
+            }
+            else
+            {
+                AnyRefused |= entry.Refused;
+                it++;
+            }
+        }
+        return dropped;
+    }
+
     void GetTexture(GPU& gpu, u32 texParam, u32 palBase, TexHandleT& textureHandle, u32& layer, u32*& helper)
     {
-        // remove sampling and texcoord gen params
-        texParam &= ~0xC00F0000;
+        // remove the texcoord gen params, and the sampling ones unless a filter reads past the border
+        texParam &= Upscale ? ~0xC0000000 : ~0xC00F0000;
 
         u32 fmt = TextureFormat(texParam);
         u64 key = texParam;
@@ -264,19 +303,39 @@ public:
             entry.TexPalHash = MaskedHash(gpu.VRAMFlat_TexPal, sizeof(gpu.VRAMFlat_TexPal),
                 entry.TexPalStart, entry.TexPalSize);
 
-        auto& texArrays = TexArrays[widthLog2][heightLog2];
-        auto& freeTextures = FreeTextures[widthLog2][heightLog2];
+        u32* texels = DecodingBuffer;
+        u32 storedWidth = width, storedHeight = height;
+        if (Upscale && HasUpscaledRoom(widthLog2, heightLog2))
+        {
+            if (std::vector<u32>* upscaled = UpscaledTexels(key, gpu.NDS.NumFrames, texParam, width, height))
+            {
+                texels = upscaled->data();
+                storedWidth *= TexUpscaleFactor;
+                storedHeight *= TexUpscaleFactor;
+                entry.Upscaled = true;
+            }
+            else
+            {
+                entry.Refused = AnyRefused = true;
+                entry.RefusedFrame = gpu.NDS.NumFrames;
+            }
+        }
+
+        auto& texArrays = TexArrays[entry.Upscaled][widthLog2][heightLog2];
+        auto& freeTextures = FreeTextures[entry.Upscaled][widthLog2][heightLog2];
 
         if (freeTextures.size() == 0)
         {
             texArrays.resize(texArrays.size()+1);
             TexHandleT& array = texArrays[texArrays.size()-1];
 
-            u32 layers = std::min<u32>((8*1024*1024) / (width*height*4), 64);
+            const u32 layers = ArrayLayers(storedWidth, storedHeight);
+            if (entry.Upscaled)
+                UpscaledArrayBytes += layers*storedWidth*storedHeight*4;
 
             // allocate new array texture
             //printf("allocating new layer set for %d %d %d %d\n", width, height, texArrays.size()-1, array.ImageDescriptor);
-            array = TexLoader.GenerateTexture(width, height, layers);
+            array = TexLoader.GenerateTexture(storedWidth, storedHeight, layers);
 
             for (u32 i = 0; i < layers; i++)
             {
@@ -289,7 +348,7 @@ public:
 
         entry.Texture = storagePlace;
 
-        TexLoader.UploadTexture(storagePlace.TextureID, width, height, storagePlace.Layer, DecodingBuffer);
+        TexLoader.UploadTexture(storagePlace.TextureID, storedWidth, storedHeight, storagePlace.Layer, texels);
         //printf("using storage place %d %d | %d %d (%d)\n", width, height, storagePlace.TexArrayIdx, storagePlace.LayerIdx, array.ImageDescriptor);
 
         textureHandle = storagePlace.TextureID;
@@ -299,19 +358,73 @@ public:
 
     void Reset()
     {
-        for (u32 i = 0; i < 8; i++)
+        for (u32 upscaled = 0; upscaled < 2; upscaled++)
         {
-            for (u32 j = 0; j < 8; j++)
+            for (u32 i = 0; i < 8; i++)
             {
-                for (u32 k = 0; k < TexArrays[i][j].size(); k++)
-                    TexLoader.DeleteTexture(TexArrays[i][j][k]);
-                TexArrays[i][j].clear();
-                FreeTextures[i][j].clear();
+                for (u32 j = 0; j < 8; j++)
+                {
+                    for (TexHandleT& array : TexArrays[upscaled][i][j])
+                        TexLoader.DeleteTexture(array);
+                    TexArrays[upscaled][i][j].clear();
+                    FreeTextures[upscaled][i][j].clear();
+                }
             }
         }
+        UpscaledArrayBytes = 0;
         Cache.clear();
+        UpscaledPictures.clear();
+        UpscaledPictureBytes = 0;
+        Guard.Clear();
+        AnyRefused = false;
     }
 private:
+    static constexpr u32 MaxArrayBytes = 8*1024*1024;
+    static constexpr size_t MaxPictureBytes = 256*1024*1024;
+    static constexpr u32 MaxUpscaledArrayBytes = 512*1024*1024;
+
+    static u32 ArrayLayers(u32 width, u32 height)
+    {
+        return std::min<u32>(MaxArrayBytes / (width*height*4), 64);
+    }
+
+    // Whether an upscaled texture has a free layer, or a new array for it stays within the limits.
+    bool HasUpscaledRoom(u32 widthLog2, u32 heightLog2) const
+    {
+        if (!FreeTextures[1][widthLog2][heightLog2].empty())
+            return true;
+        const u32 width = (8 << widthLog2) * TexUpscaleFactor, height = (8 << heightLog2) * TexUpscaleFactor;
+        const u32 layers = ArrayLayers(width, height);
+        // no layer fits when one alone would pass MaxArrayBytes
+        return layers > 0 && UpscaledArrayBytes + layers*width*height*4 <= MaxUpscaledArrayBytes;
+    }
+
+    // DecodingBuffer's picture upscaled, kept by content as animations cycle through a few; null when the guard refuses it.
+    std::vector<u32>* UpscaledTexels(u64 textureKey, u32 frame, u32 texParam, u32 width, u32 height)
+    {
+        const u32 fmt = TextureFormat(texParam);
+        const bool softAlpha = fmt == 1 || fmt == 6;
+        const u32 wrapAndSize = (texParam >> 16) & 0x3FF;
+        const u64 pictureKey = XXH64(DecodingBuffer, width*height*4, wrapAndSize | (softAlpha << 10));
+
+        auto it = UpscaledPictures.find(pictureKey);
+        const bool upscaledBefore = it != UpscaledPictures.end();
+        if (!Guard.NoteDecode(textureKey, pictureKey, frame, upscaledBefore))
+            return nullptr;
+        if (upscaledBefore)
+            return &it->second;
+
+        std::vector<u32> texels = UpscaleTexture(DecodingBuffer, width, height, wrapAndSize & 0xF, softAlpha, Upscale);
+        const size_t bytes = texels.size() * sizeof(u32);
+        if (UpscaledPictureBytes + bytes > MaxPictureBytes)
+        {
+            UpscaledPictures.clear();
+            UpscaledPictureBytes = 0;
+        }
+        UpscaledPictureBytes += bytes;
+        return &UpscaledPictures.emplace(pictureKey, std::move(texels)).first->second;
+    }
+
     struct TexArrayEntry
     {
         TexHandleT TextureID {};
@@ -325,6 +438,9 @@ private:
         u32 TextureRAMStart[2] {}, TextureRAMSize[2] {};
         u32 TexPalStart {}, TexPalSize {};
         u8 WidthLog2 {}, HeightLog2 {};
+        bool Upscaled {};
+        bool Refused {}; // by the guard, at RefusedFrame
+        u32 RefusedFrame {};
         TexArrayEntry Texture {};
 
         u64 TextureHash[2] {};
@@ -334,8 +450,16 @@ private:
 
     TexLoaderT TexLoader;
 
-    std::vector<TexArrayEntry> FreeTextures[8][8];
-    std::vector<TexHandleT> TexArrays[8][8];
+    // by [upscaled][WidthLog2][HeightLog2], with the texture's own size for both kinds
+    std::vector<TexArrayEntry> FreeTextures[2][8][8];
+    std::vector<TexHandleT> TexArrays[2][8][8];
+
+    int Upscale = TexUpscale_Off;
+    std::unordered_map<u64, std::vector<u32>> UpscaledPictures;
+    size_t UpscaledPictureBytes = 0;
+    u32 UpscaledArrayBytes = 0;
+    TexUpscaleGuard Guard;
+    bool AnyRefused = false; // whether Cache may hold a refused texture
 
     u32 DecodingBuffer[1024*1024];
 };
