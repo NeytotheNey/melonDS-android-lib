@@ -571,6 +571,8 @@ bool VulkanDevice::IsSupported()
     Problem problem = OpenInstance(vk, nullptr, errors, instance);
     if (!problem.Where)
         problem = ListGpus(vk, instance, gpus, count);
+    if (const char* missing = problem.Where ? nullptr : VulkanSharing::FindMissing())
+        problem = Missing(missing);
     bool supported = false;
     for (u32 i = 0; i < count && !problem.Where && !supported; i++)
     {

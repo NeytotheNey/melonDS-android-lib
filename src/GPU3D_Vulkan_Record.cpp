@@ -170,11 +170,13 @@ bool RecordVkScene(VulkanDevice& device, VulkanPipelines& pipelines, const Vulka
     clears[2].depthStencil = {scene.ClearDepth, kVkClearStencil};
 
     Recorder recorder(device, pipelines, targets, frame);
-    recorder.SetFrameState(frame, scene);
+    const u32 numDraws = std::min(draws.NumDraws, VkDrawList::MaxDraws);
+    // Adreno 640's driver 512.502 crashes in the readback's vkCmdDispatch after a viewport or scissor with no graphics pipeline bound
+    if (numDraws > 0 || edge || fog)
+        recorder.SetFrameState(frame, scene);
     BeginPass(device, frame.Cmd, targets, edge || fog || targets.Keep ? pipelines.SceneKeepPass : pipelines.ScenePass,
               targets.SceneFramebuffers[frame.Index], &clears);
     bool ok = true;
-    const u32 numDraws = std::min(draws.NumDraws, VkDrawList::MaxDraws);
     for (u32 i = 0; i < numDraws && ok; i++)
         ok = recorder.Draw(draws.Draws[i]);
     // also after a failure, so that the command buffer can still be ended

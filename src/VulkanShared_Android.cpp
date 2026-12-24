@@ -45,6 +45,9 @@ constexpr VkExternalSemaphoreHandleTypeFlagBits kSemaphoreHandle = VK_EXTERNAL_S
 constexpr EGLTimeKHR kReadWaitNs = VulkanDevice::kWaitNs * VulkanDevice::kWaitTries;
 constexpr VkImageSubresourceRange kWholeImage {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
+// eglQueryString of the driver itself, which the NDK's headers lack
+using QueryDriverString = const char* (EGLAPIENTRYP)(EGLDisplay display, EGLint name);
+
 bool HasWord(const char* list, const char* word)
 {
     const size_t length = strlen(word);
@@ -106,6 +109,8 @@ struct VulkanSharing::Native
     PFN_vkGetSemaphoreFdKHR GetSemaphoreFd = nullptr;
 
     bool OpenVulkan(VulkanDevice& device);
+    // Everything of Display's that takes no context; what is missing, a string literal, or null.
+    const char* LoadEgl();
     bool OpenEgl(VulkanDevice& device);
 };
 
@@ -395,21 +400,32 @@ bool VulkanSharing::Native::OpenVulkan(VulkanDevice& device)
         || device.Fail(VulkanError::NotSupported, "Vulkan's sharing functions");
 }
 
+const char* VulkanSharing::Native::LoadEgl()
+{
+    const char* extensions = eglQueryString(Display, EGL_EXTENSIONS);
+    // Android's list leaves out native fences on the Shield TV, and the driver's never has the client buffers, which are Android's own
+    const auto queryDriver = (QueryDriverString)eglGetProcAddress("eglQueryStringImplementationANDROID");
+    const char* driverExtensions = queryDriver ? queryDriver(Display, EGL_EXTENSIONS) : nullptr;
+    for (const char* name : {"EGL_ANDROID_native_fence_sync", "EGL_KHR_wait_sync", "EGL_ANDROID_get_native_client_buffer",
+                             "EGL_ANDROID_image_native_buffer"})
+        if (!HasWord(extensions, name) && !HasWord(driverExtensions, name))
+            return name;
+    ImageTargetTexture = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    if (!ImageTargetTexture)
+        return "glEGLImageTargetTexture2DOES";
+    DupNativeFenceFd = (PFNEGLDUPNATIVEFENCEFDANDROIDPROC)eglGetProcAddress("eglDupNativeFenceFDANDROID");
+    return DupNativeFenceFd ? nullptr : "eglDupNativeFenceFDANDROID";
+}
+
 bool VulkanSharing::Native::OpenEgl(VulkanDevice& device)
 {
     Display = eglGetCurrentDisplay();
     if (Display == EGL_NO_DISPLAY)
         return device.Fail(VulkanError::NotSupported, "an EGL context");
-    const char* extensions = eglQueryString(Display, EGL_EXTENSIONS);
-    for (const char* name : {"EGL_ANDROID_native_fence_sync", "EGL_KHR_wait_sync", "EGL_ANDROID_get_native_client_buffer",
-                             "EGL_ANDROID_image_native_buffer"})
-        if (!HasWord(extensions, name))
-            return device.Fail(VulkanError::NotSupported, name);
-    if (!HasWord((const char*)glGetString(GL_EXTENSIONS), "GL_OES_EGL_image"))
-        return device.Fail(VulkanError::NotSupported, "GL_OES_EGL_image");
-    ImageTargetTexture = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
-    DupNativeFenceFd = (PFNEGLDUPNATIVEFENCEFDANDROIDPROC)eglGetProcAddress("eglDupNativeFenceFDANDROID");
-    return (ImageTargetTexture && DupNativeFenceFd) || device.Fail(VulkanError::NotSupported, "EGL's sharing functions");
+    if (const char* missing = LoadEgl())
+        return device.Fail(VulkanError::NotSupported, missing);
+    return HasWord((const char*)glGetString(GL_EXTENSIONS), "GL_OES_EGL_image")
+        || device.Fail(VulkanError::NotSupported, "GL_OES_EGL_image");
 }
 
 const char* const* VulkanSharing::DeviceExtensions(u32& count)
@@ -427,6 +443,16 @@ bool VulkanSharing::CheckDevice(const VulkanApi& vk, VkPhysicalDevice physical)
 bool VulkanSharing::MatchesGL(const VulkanApi& vk, VkPhysicalDevice physical)
 {
     return true;
+}
+
+const char* VulkanSharing::FindMissing()
+{
+    Native egl;
+    egl.Display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    // never terminated, as the UI's renderer uses the same display
+    if (egl.Display == EGL_NO_DISPLAY || !eglInitialize(egl.Display, nullptr, nullptr))
+        return "an EGL display";
+    return egl.LoadEgl();
 }
 
 VulkanSharing::VulkanSharing(VulkanDevice& device) : Device(device), N(std::make_unique<Native>()) {}

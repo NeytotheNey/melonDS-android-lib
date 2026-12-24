@@ -384,6 +384,12 @@ bool VulkanSharing::MatchesGL(const VulkanApi& vk, VkPhysicalDevice physical)
     return !memcmp(id.deviceUUID, uuid, sizeof(uuid)) || (id.deviceLUIDValid && !memcmp(id.deviceLUID, luid, sizeof(luid)));
 }
 
+const char* VulkanSharing::FindMissing()
+{
+    // WGL has no functions without a context, so New finds out
+    return nullptr;
+}
+
 VulkanSharing::VulkanSharing(VulkanDevice& device) : Device(device), N(std::make_unique<Native>()) {}
 
 VulkanSharing::~VulkanSharing() = default;
