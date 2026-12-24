@@ -303,6 +303,7 @@ private:
     void NextVertexSlot() noexcept;
     void StallPolygonPipeline(s32 delay, s32 nonstalldelay) noexcept;
     void SubmitPolygon() noexcept;
+    void StretchHiresPosition(const s32* pos, u32 w, s32* hires) const noexcept;
     void SubmitVertex() noexcept;
     void CalculateLighting() noexcept;
     void BoxTest(const u32* params) noexcept;
@@ -376,7 +377,7 @@ private:
     u32 NativeNumPolygons = 0, NativeNumVertices = 0;
     // The native view's last strip polygon: vertex count and clipped-vertex bits, for strip sharing.
     u32 NativeStripVerts = 0, NativeStripClipped = 0;
-    int NativeClipVertices(int sentverts, int wideverts, const Vertex* wideclipped, u32& clippedmask) noexcept;
+    int NativeClipVertices(int sentverts, int wideverts, const Vertex* const* wideclipped, u32& clippedmask) noexcept;
     void NativeClipPolygon(int sentverts) noexcept;
     bool NativeZeroDot(int sentverts) noexcept;
     // Whether the last NativeClipVertices matched the squeezed view's clip, else the polygon it clipped.

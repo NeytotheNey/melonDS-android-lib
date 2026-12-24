@@ -753,6 +753,33 @@ static s64 CullingDot(const Vertex* v, const s32* x, const s32* y)
     return ((s64)x[1] * normalX) + ((s64)y[1] * normalY) + ((s64)v[1].Position[3] * normalZ);
 }
 
+// WideMelon's hi-res position of a vertex that SubmitVertex squeezed, W truncated to 24 bits and not 0.
+void GPU3D::StretchHiresPosition(const s32* pos, u32 w, s32* hires) const noexcept
+{
+    if (ViewWidth != WideMelon::NativeWidth)
+    {
+        // X was squeezed by 256/W around clip X = 0, so stretch it back by W/256 around the same point.
+        s64 centre = ((s64)Viewport[0] << 4) + ((s64)Viewport[4] << 3) + ((ViewWidth - WideMelon::NativeWidth) << 3)
+                     + (s64)ViewShiftX * 16;
+        s64 num = ((s64)pos[0] * ViewWidth - (s64)2 * ViewShiftX * (s64)w) * Viewport[4];
+        s64 den = (s64)w << 5;
+        s64 wideX = centre + (num >= 0 ? num / den : -((den - 1 - num) / den));
+
+        // the native formula can't go negative, but a wrapped viewport (x1 < x0) can here
+        hires[0] = std::clamp<s64>(wideX, 0, 0x3FFF);
+    }
+    if (ViewMargin != 0)
+    {
+        // The same for Y (camera stage 2): stretch back by H/192 around clip Y = 0.
+        s64 centre = ((s64)Viewport[3] << 4) + ((s64)Viewport[5] << 3) + ((s64)ViewMargin << 4) + (s64)ViewShiftY * 16;
+        s64 num = -((s64)pos[1] * ViewHeight() + (s64)2 * ViewShiftY * (s64)w) * Viewport[5];
+        s64 den = (s64)w * 24;
+        s64 wideY = centre + (num >= 0 ? num / den : -((den - 1 - num) / den));
+
+        hires[1] = std::clamp<s64>(wideY, 0, 0x3FFF);
+    }
+}
+
 void GPU3D::SubmitPolygon() noexcept
 {
     Vertex* reusedvertices[2];
@@ -762,7 +789,6 @@ void GPU3D::SubmitPolygon() noexcept
     int lastpolyverts = 0;
 
     int nverts = PolygonMode & 0x1 ? 4:3;
-    int prev, next;
 
     // submitting a polygon starts the polygon pipeline
     // noting that for now we are only reserving one vertex slot
@@ -773,7 +799,7 @@ void GPU3D::SubmitPolygon() noexcept
 
     // Wide check: time every polygon as kept in both runs so the geometry engines stay in step.
     const bool equaltiming = WideCheck && WideCheckEqualTiming;
-    if (equaltiming)
+    if (equaltiming) [[unlikely]]
     {
         PolygonPipeline = (nverts == 4) ? 35 : 26;
         VertexSlotsFree = (nverts == 4) ? ((PolygonMode & 0x2) ? 0b11100 : 0b11110) : ((PolygonMode & 0x2) ? 0b1000 : 0b1110);
@@ -781,6 +807,7 @@ void GPU3D::SubmitPolygon() noexcept
 
     // WideMelon: the native view's counts and timing, so the game sees stock geometry timing.
     const bool wide = ViewWidth != WideMelon::NativeWidth;
+    const bool tracknative = wide || WideListOn;
     const int sentverts = nverts;
     // a kept polygon keeps the pipeline busy by its clipped vertex count
     auto startpipeline = [this](int n)
@@ -805,7 +832,12 @@ void GPU3D::SubmitPolygon() noexcept
     // the wide list's wing budget has room for a polygon of [n] vertices
     auto fitswing = [this](int n) { return WingNumPolygons < NativePolygonRAMSize && WingNumVertices + n <= NativeVertexRAMSize; };
     // the native view's last strip polygon: this one's from here on, which stays none unless that view keeps it
-    const u32 nativeprevverts = NativeStripVerts, nativeprevclipped = NativeStripClipped;
+    u32 nativeprevverts = 0, nativeprevclipped = 0;
+    if (tracknative)
+    {
+        nativeprevverts = NativeStripVerts;
+        nativeprevclipped = NativeStripClipped;
+    }
     NativeStripVerts = 0;
     u32 nativeclipped = 0;
     auto keepnative = [&](int n, bool reused)
@@ -890,7 +922,7 @@ void GPU3D::SubmitPolygon() noexcept
         }
     }
 
-    for (int i = clipstart; i < nverts; i++)
+    for (int i = clipstart; i < 4; i++)
         verts[i] = &TempVertexBuffer[i];
 
     const ClipResult clipresult = TestClip(verts, nverts, clipstart);
@@ -920,7 +952,7 @@ void GPU3D::SubmitPolygon() noexcept
     // clipping
 
     Vertex clippool[ClipPoolSize];
-    if (clipresult == ClipResult::Crosses)
+    if (clipresult == ClipResult::Crosses) [[unlikely]]
     {
         nverts = ClipToPlanes<true>(verts, clippool, nverts, clipstart, (CurPolygonAttr & (1<<12)) != 0);
         if (nverts == 0)
@@ -930,18 +962,19 @@ void GPU3D::SubmitPolygon() noexcept
         }
     }
 
-    Vertex clippedvertices[MaxClipVertices];
-    for (int i = 0; i < nverts; i++)
-        clippedvertices[i] = *verts[i];
-
     // The native view's vertex count for this polygon (0 if clipped away); zero-dot polygons are rechecked below.
-    int nativeclip = (wide || WideListOn) ? NativeClipVertices(sentverts, nverts, clippedvertices, nativeclipped) : 0;
-    int nativeverts = fitsnative(nativeclip);
-    bool nativereused = nativestrip && nativeverts == lastpolyverts;
+    int nativeclip = 0, nativeverts = 0;
+    bool nativereused = false;
+    if (tracknative) [[unlikely]]
+    {
+        nativeclip = NativeClipVertices(sentverts, nverts, verts, nativeclipped);
+        nativeverts = fitsnative(nativeclip);
+        nativereused = nativestrip && nativeverts == lastpolyverts;
+    }
 
     // reject the polygon if it's not going to fit in polygon/vertex RAM
 
-    if (WideListOn)
+    if (WideListOn) [[unlikely]]
     {
         // A polygon the native view drops is dropped from the wide view too; wing-only polygons use the wing budget.
         bool listfull = NumPolygons >= PolygonRAMSize || NumVertices+nverts > VertexRAMSize;
@@ -980,7 +1013,7 @@ void GPU3D::SubmitPolygon() noexcept
             return;
         }
     }
-    else if (NumPolygons >= 2048 || NumVertices+nverts > 6144)
+    else if (NumPolygons >= 2048 || NumVertices+nverts > 6144) [[unlikely]]
     {
         DroppedPolygons++;
         // the native view has room: its zero-dot check is next (as below)
@@ -1001,21 +1034,34 @@ void GPU3D::SubmitPolygon() noexcept
         return;
     }
 
-    // compute screen coordinates
+    // compute screen coordinates, which stay here until it's clear that the polygon is kept
 
+    struct ScreenVertex
+    {
+        s32 FinalPosition[2];
+        s32 HiresPosition[2]; // not set for reused vertices
+        s32 W;
+    } screen[MaxClipVertices];
+    for (int i = 0; i < clipstart; i++)
+    {
+        screen[i].FinalPosition[0] = verts[i]->FinalPosition[0];
+        screen[i].FinalPosition[1] = verts[i]->FinalPosition[1];
+        screen[i].W = verts[i]->Position[3];
+    }
     for (int i = clipstart; i < nverts; i++)
     {
-        Vertex* vtx = &clippedvertices[i];
+        const s32* pos = verts[i]->Position;
+        ScreenVertex* vtx = &screen[i];
 
         // W is truncated to 24 bits at this point
         // if this W is zero, the polygon isn't rendered
-        vtx->Position[3] &= 0x00FFFFFF;
+        vtx->W = pos[3] & 0x00FFFFFF;
 
         // viewport transform
         // note: the DS performs these divisions using a 32-bit divider
         // thus, if W is greater than 0xFFFF, some precision is sacrificed
         // to make the numbers fit into the divider
-        u32 w = vtx->Position[3];
+        u32 w = vtx->W;
         if (w == 0)
         {
             vtx->FinalPosition[0] = 0;
@@ -1025,8 +1071,8 @@ void GPU3D::SubmitPolygon() noexcept
         }
         else
         {
-            u32 rawX = (u32)(vtx->Position[0] + w);
-            u32 rawY = (u32)(-vtx->Position[1] + w);
+            u32 rawX = (u32)(pos[0] + w);
+            u32 rawY = (u32)(-pos[1] + w);
             if (w <= 0xFFFF && (rawX | rawY) < 0x800000)
             {
                 // Derive both native and hi-res positions from one division per axis.
@@ -1050,29 +1096,14 @@ void GPU3D::SubmitPolygon() noexcept
                 vtx->HiresPosition[0] = hposX & 0x1FFF;
                 vtx->HiresPosition[1] = hposY & 0xFFF;
             }
-
-            if (ViewWidth != WideMelon::NativeWidth)
-            {
-                // X was squeezed by 256/W around clip X = 0, so stretch it back by W/256 around the same point.
-                s64 centre = ((s64)Viewport[0] << 4) + ((s64)Viewport[4] << 3) + ((ViewWidth - WideMelon::NativeWidth) << 3)
-                             + (s64)ViewShiftX * 16;
-                s64 num = ((s64)vtx->Position[0] * ViewWidth - (s64)2 * ViewShiftX * (s64)w) * Viewport[4];
-                s64 den = (s64)w << 5;
-                s64 wideX = centre + (num >= 0 ? num / den : -((den - 1 - num) / den));
-
-                // the native formula can't go negative, but a wrapped viewport (x1 < x0) can here
-                vtx->HiresPosition[0] = std::clamp<s64>(wideX, 0, 0x3FFF);
-            }
-            if (ViewMargin != 0)
-            {
-                // The same for Y (camera stage 2): stretch back by H/192 around clip Y = 0.
-                s64 centre = ((s64)Viewport[3] << 4) + ((s64)Viewport[5] << 3) + ((s64)ViewMargin << 4) + (s64)ViewShiftY * 16;
-                s64 num = -((s64)vtx->Position[1] * ViewHeight() + (s64)2 * ViewShiftY * (s64)w) * Viewport[5];
-                s64 den = (s64)w * 24;
-                s64 wideY = centre + (num >= 0 ? num / den : -((den - 1 - num) / den));
-
-                vtx->HiresPosition[1] = std::clamp<s64>(wideY, 0, 0x3FFF);
-            }
+        }
+    }
+    if (wide || ViewMargin != 0) [[unlikely]]
+    {
+        for (int i = clipstart; i < nverts; i++)
+        {
+            if (screen[i].W != 0)
+                StretchHiresPosition(verts[i]->Position, screen[i].W, screen[i].HiresPosition);
         }
     }
 
@@ -1088,16 +1119,16 @@ void GPU3D::SubmitPolygon() noexcept
 
         for (int i = 0; i < nverts; i++)
         {
-            Vertex* vtx = &clippedvertices[i];
+            const ScreenVertex* vtx = &screen[i];
 
-            if (vtx->FinalPosition[0] != clippedvertices[0].FinalPosition[0] ||
-                vtx->FinalPosition[1] != clippedvertices[0].FinalPosition[1])
+            if (vtx->FinalPosition[0] != screen[0].FinalPosition[0] ||
+                vtx->FinalPosition[1] != screen[0].FinalPosition[1])
             {
                 zerodot = false;
                 break;
             }
 
-            if (vtx->Position[3] <= ZeroDotWLimit)
+            if ((u32)vtx->W <= ZeroDotWLimit)
             {
                 allbehind = false;
                 break;
@@ -1105,21 +1136,21 @@ void GPU3D::SubmitPolygon() noexcept
         }
 
         // Only a polygon at most a pixel wide with every W past the limit can be zero-dot in one view only.
-        if (nativeverts && ZeroDotWLimit < 0xFFFFFF)
+        if (nativeverts && ZeroDotWLimit < 0xFFFFFF) [[unlikely]]
         {
             bool check = true;
             if (NativeClipSame)
             {
-                s32 x0 = clippedvertices[0].FinalPosition[0], x1 = x0, y = clippedvertices[0].FinalPosition[1];
+                s32 x0 = screen[0].FinalPosition[0], x1 = x0, y = screen[0].FinalPosition[1];
                 for (int i = 1; i < nverts && check; i++)
                 {
-                    s32 x = clippedvertices[i].FinalPosition[0];
+                    s32 x = screen[i].FinalPosition[0];
                     x0 = std::min(x0, x);
                     x1 = std::max(x1, x);
-                    check = clippedvertices[i].FinalPosition[1] == y && x1 - x0 <= 1;
+                    check = screen[i].FinalPosition[1] == y && x1 - x0 <= 1;
                 }
                 for (int i = 0; i < nverts && check; i++)
-                    check = clippedvertices[i].Position[3] > ZeroDotWLimit;
+                    check = (u32)screen[i].W > ZeroDotWLimit;
             }
             if (check && NativeZeroDot(sentverts))
                 nativeverts = 0;
@@ -1166,14 +1197,10 @@ void GPU3D::SubmitPolygon() noexcept
     poly->Camera = CurSceneCamera;
     if (CurSceneCamera != NoSceneCamera) SceneCameras[CurSceneCamera].Polygons++;
     else                                 OtherCameraPolygons++;
-    poly->NumVertices = 0;
 
     poly->Attr = CurPolygonAttr;
     poly->TexParam = TexParam;
     poly->TexPalette = TexPalette;
-
-    poly->Degenerate = false;
-    poly->Type = 0;
 
     poly->FacingView = facingview;
 
@@ -1188,7 +1215,7 @@ void GPU3D::SubmitPolygon() noexcept
 
     poly->Type = polytype;
 
-    if (LastStripPolygon && clipstart > 0)
+    if (clipstart > 0)
     {
         if (nverts == lastpolyverts)
         {
@@ -1206,26 +1233,43 @@ void GPU3D::SubmitPolygon() noexcept
             poly->Vertices[1] = &CurVertexRAM[NumVertices+1];
             NumVertices += 2;
         }
-
-        poly->NumVertices += 2;
     }
+    poly->NumVertices = nverts;
 
+    Vertex* vtxram = &CurVertexRAM[NumVertices];
+    NumVertices += nverts - clipstart;
+    u32 wmask = 0;
     for (int i = clipstart; i < nverts; i++)
     {
-        Vertex* vtx = &CurVertexRAM[NumVertices];
-        *vtx = clippedvertices[i];
+        const Vertex* from = verts[i];
+        Vertex* vtx = vtxram++;
         poly->Vertices[i] = vtx;
 
-        NumVertices++;
-        poly->NumVertices++;
+        vtx->Position[0] = from->Position[0];
+        vtx->Position[1] = from->Position[1];
+        vtx->Position[2] = from->Position[2];
+        vtx->Position[3] = screen[i].W;
+        wmask |= (u32)screen[i].W;
 
-        vtx->FinalColor[0] = vtx->Color[0] >> 12;
-        if (vtx->FinalColor[0]) vtx->FinalColor[0] = ((vtx->FinalColor[0] << 4) + 0xF);
-        vtx->FinalColor[1] = vtx->Color[1] >> 12;
-        if (vtx->FinalColor[1]) vtx->FinalColor[1] = ((vtx->FinalColor[1] << 4) + 0xF);
-        vtx->FinalColor[2] = vtx->Color[2] >> 12;
-        if (vtx->FinalColor[2]) vtx->FinalColor[2] = ((vtx->FinalColor[2] << 4) + 0xF);
+        for (int j = 0; j < 3; j++)
+        {
+            const s32 color = from->Color[j];
+            const s32 final = color >> 12;
+            vtx->Color[j] = color;
+            vtx->FinalColor[j] = final ? ((final << 4) + 0xF) : 0;
+        }
+        vtx->TexCoords[0] = from->TexCoords[0];
+        vtx->TexCoords[1] = from->TexCoords[1];
+        vtx->Clipped = from->Clipped;
+
+        vtx->FinalPosition[0] = screen[i].FinalPosition[0];
+        vtx->FinalPosition[1] = screen[i].FinalPosition[1];
+        vtx->HiresPosition[0] = screen[i].HiresPosition[0];
+        vtx->HiresPosition[1] = screen[i].HiresPosition[1];
     }
+    // read after the writes above, which can hit them in a strip that goes on two scenes later
+    for (int i = 0; i < clipstart; i++)
+        wmask |= (u32)poly->Vertices[i]->Position[3];
 
     if (wingpoly)
     {
@@ -1233,19 +1277,25 @@ void GPU3D::SubmitPolygon() noexcept
         WingNumVertices += NumVertices - vertsbefore;
     }
 
-    // determine bounds of the polygon
-    // also determine the W shift and normalize W
+    // determine the W shift for all vertices, then the polygon's bounds, and normalize W
     // normalization works both ways
     // (ie two W's that span 12 bits or less will be brought to 16 bits)
+
+    const u32 wsize = wmask ? (((31u - (u32)__builtin_clz(wmask)) & ~3u) + 4u) : 0u;
+    const u32 wleft = wsize < 16 ? 16 - wsize : 0, wright = wsize < 16 ? 0 : wsize - 16;
+
+    poly->WBuffer = (FlushAttributes & 0x2);
+    poly->PreciseDepth = PreciseDepthOn && !poly->WBuffer;
+    const bool wbuffer = poly->WBuffer, precisedepth = poly->PreciseDepth;
+    bool degenerate = false;
 
     u32 vtop = 0, vbot = 0;
     s32 ytop = 192, ybot = 0;
     s32 xtop = 256, xbot = 0;
-    u32 wmask = 0;
 
     for (int i = 0; i < nverts; i++)
     {
-        Vertex* vtx = poly->Vertices[i];
+        const Vertex* vtx = poly->Vertices[i];
 
         if (vtx->FinalPosition[1] < ytop)
         {
@@ -1260,58 +1310,27 @@ void GPU3D::SubmitPolygon() noexcept
             vbot = i;
         }
 
-        u32 w = (u32)vtx->Position[3];
-        if (w == 0) poly->Degenerate = true;
-
-        wmask |= w;
-    }
-
-    u32 wsize = wmask ? (((31u - (u32)__builtin_clz(wmask)) & ~3u) + 4u) : 0u;
-
-    poly->VTop = vtop; poly->VBottom = vbot;
-    poly->YTop = ytop; poly->YBottom = ybot;
-    poly->XTop = xtop; poly->XBottom = xbot;
-
-    if (ybot > 192) poly->Degenerate = true;
-
-    poly->SortKey = (ybot << 8) | ytop;
-    if (poly->Translucent) poly->SortKey |= 0x10000;
-
-    poly->WBuffer = (FlushAttributes & 0x2);
-    poly->PreciseDepth = PreciseDepthOn && !poly->WBuffer;
-
-    for (int i = 0; i < nverts; i++)
-    {
-        Vertex* vtx = poly->Vertices[i];
-        s32 w, wshifted;
+        const s32 origw = vtx->Position[3];
+        if (origw == 0) degenerate = true;
 
         // W is normalized, such that all the polygon's W values fit within 16 bits
         // the viewport transform for X/Y/Z uses the original W values, but
         // when W-buffering is used, the normalized W is used
         // W normalization is applied to separate polygons, even within strips
 
-        if (wsize < 16)
-        {
-            w = vtx->Position[3] << (16 - wsize);
-            wshifted = w >> (16 - wsize);
-        }
-        else
-        {
-            w = vtx->Position[3] >> (wsize - 16);
-            wshifted = w << (wsize - 16);
-        }
+        const s32 w = (origw << wleft) >> wright;
 
         s32 z;
-        if (FlushAttributes & 0x2)
-            z = wshifted;
-        else if (vtx->Position[3] && poly->PreciseDepth)
+        if (wbuffer)
+            z = (w >> wleft) << wright;
+        else if (origw && precisedepth)
         {
             // GPU::PreciseDepth: the same depth without truncating it to 0x200 steps first
-            s64 pz = (((s64)vtx->Position[2] * 0x800000) / vtx->Position[3]) + 0x7FFE00;
+            s64 pz = (((s64)vtx->Position[2] * 0x800000) / origw) + 0x7FFE00;
             z = (s32)std::clamp<s64>(pz, 0, 0xFFFFFF);
         }
-        else if (vtx->Position[3])
-            z = ((((s64)vtx->Position[2] * 0x4000) / vtx->Position[3]) + 0x3FFF) * 0x200;
+        else if (origw)
+            z = ((((s64)vtx->Position[2] * 0x4000) / origw) + 0x3FFF) * 0x200;
         else
             z = 0x7FFE00;
 
@@ -1323,6 +1342,15 @@ void GPU3D::SubmitPolygon() noexcept
         poly->FinalW[i] = w;
     }
 
+    poly->VTop = vtop; poly->VBottom = vbot;
+    poly->YTop = ytop; poly->YBottom = ybot;
+    poly->XTop = xtop; poly->XBottom = xbot;
+
+    poly->Degenerate = degenerate || ybot > 192;
+
+    poly->SortKey = (ybot << 8) | ytop;
+    if (poly->Translucent) poly->SortKey |= 0x10000;
+
     if (PolygonMode >= 2)
         LastStripPolygon = poly;
     else
@@ -1330,7 +1358,7 @@ void GPU3D::SubmitPolygon() noexcept
 }
 
 // The vertex count the polygon would have after clipping with the native view, 0 if clipped away.
-int GPU3D::NativeClipVertices(int sentverts, int wideverts, const Vertex* wideclipped, u32& clippedmask) noexcept
+int GPU3D::NativeClipVertices(int sentverts, int wideverts, const Vertex* const* wideclipped, u32& clippedmask) noexcept
 {
     clippedmask = 0;
     NativeClipSame = false;
@@ -1353,7 +1381,7 @@ int GPU3D::NativeClipVertices(int sentverts, int wideverts, const Vertex* widecl
     {
         NativeClipSame = true;
         for (int i = 0; i < wideverts; i++)
-            clippedmask |= wideclipped[i].Clipped << i;
+            clippedmask |= wideclipped[i]->Clipped << i;
         return wideverts;
     }
     if (left == sentverts || right == sentverts || below == sentverts || above == sentverts) return 0;
