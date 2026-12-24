@@ -1040,8 +1040,8 @@ void GPU::StartScanline(u32 line) noexcept
             GPU2D_B.VBlank();
             if (GLWorker)
             {
-                // the render job reads the scene this replaces
-                GLWorker->WaitFor(GLThread::Reason_VBlank, GLSceneTicket);
+                // The render reads the scene this replaces, and a Blit from before a VCount write sets what GLFrameDone reads.
+                GLWorker->WaitFor(GLThread::Reason_VBlank, std::max(GLSceneTicket, GLBlitTicket));
                 GPU3D.GetCurrentRenderer().GLFrameDone(*this);
             }
             GPU3D.VBlank();
