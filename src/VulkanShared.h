@@ -83,6 +83,8 @@ public:
     // Whether a GPU is the one the current GL context runs on; true for the only one on Android.
     static bool MatchesGL(const VulkanApi& vk, VkPhysicalDevice physical);
 
+    // The first GL extension sharing needs that the current context lacks, null for none, static memory; the desktop only.
+    static const char* MissingGLExtension();
     // The texel of each native pixel OpenGL's nearest blit takes from a native-size picture at scale, 1 to 16; GL thread, GL state as before.
     static VkOffset2D BlitTexel(int scale);
 

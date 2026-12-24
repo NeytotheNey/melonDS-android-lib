@@ -154,26 +154,6 @@ bool CheckExported(VulkanDevice& device, VkResult result, Handle& handle, const 
     return device.Check(result, where);
 }
 
-// What GL's current context lacks of kGLExtensions, null when nothing.
-const char* MissingGLExtension()
-{
-    bool found[std::size(kGLExtensions)] {};
-    GLint count = 0;
-    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
-    for (GLint i = 0; i < count; i++)
-    {
-        const char* name = (const char*)glGetStringi(GL_EXTENSIONS, (GLuint)i);
-        for (size_t e = 0; name && e < std::size(kGLExtensions); e++)
-            found[e] |= !strcmp(name, kGLExtensions[e]);
-    }
-    for (size_t e = 0; e < std::size(kGLExtensions); e++)
-    {
-        if (!found[e])
-            return kGLExtensions[e];
-    }
-    return nullptr;
-}
-
 VkImageMemoryBarrier ColorBarrier(VkImage image, VkImageLayout from, VkImageLayout to)
 {
     VkImageMemoryBarrier barrier {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -457,6 +437,25 @@ bool VulkanSharing::CheckDevice(const VulkanApi& vk, VkPhysicalDevice physical)
     VkExternalSemaphoreProperties semaphoreProperties {VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES};
     vk.vkGetPhysicalDeviceExternalSemaphoreProperties(physical, &semaphore, &semaphoreProperties);
     return semaphoreProperties.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT;
+}
+
+const char* VulkanSharing::MissingGLExtension()
+{
+    bool found[std::size(kGLExtensions)] {};
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; i < count; i++)
+    {
+        const char* name = (const char*)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+        for (size_t e = 0; name && e < std::size(kGLExtensions); e++)
+            found[e] |= !strcmp(name, kGLExtensions[e]);
+    }
+    for (size_t e = 0; e < std::size(kGLExtensions); e++)
+    {
+        if (!found[e])
+            return kGLExtensions[e];
+    }
+    return nullptr;
 }
 
 bool VulkanSharing::MatchesGL(const VulkanApi& vk, VkPhysicalDevice physical)
