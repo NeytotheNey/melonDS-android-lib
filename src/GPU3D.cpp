@@ -24,9 +24,11 @@
 #include "GPU.h"
 #include "WideMelon.h"
 #include "FIFO.h"
+#include "GLThread.h"
 #include "GPU3D_Soft.h"
 #include "Platform.h"
 #include "GPU3D.h"
+#include "GPU3D_PolygonSort.h"
 #define XXH_STATIC_LINKING_ONLY
 #include "xxhash/xxhash.h"
 
@@ -466,6 +468,10 @@ void GPU3D::Reset() noexcept
 
 void GPU3D::SetEnabled(bool geometry, bool rendering) noexcept
 {
+    // a queued render job reads the state cleared below
+    if (!rendering && NDS.GPU.GLWorker)
+        NDS.GPU.GLWorker->Wait(GLThread::Reason_State);
+
     // The engine going off empties the scene, so the last image cannot stand as identical; draw the empty scene once.
     if (!rendering && RenderingEnabled)
         MarkRenderStateReplaced();
@@ -1170,6 +1176,8 @@ void GPU3D::SubmitPolygon() noexcept
         {
             vtx->FinalPosition[0] = 0;
             vtx->FinalPosition[1] = 0;
+            vtx->HiresPosition[0] = 0;
+            vtx->HiresPosition[1] = 0;
         }
         else
         {
@@ -1885,15 +1893,17 @@ void GPU3D::VecTest(u32 param) noexcept
 
 
 
-[[gnu::always_inline]] inline bool GPU3D::CmdFIFOWriteInline(const CmdFIFOEntry& entry) noexcept
+// The FIFO, the pipe, GXSTAT and the counts are the members, or a burst's locals.
+template<typename TFIFO, typename TPIPE>
+[[gnu::always_inline]] inline bool GPU3D::CmdFIFOWriteTo(TFIFO& fifo, TPIPE& pipe, u32& gxStat, u32& numPushPop, u32& numTest, const CmdFIFOEntry& entry) noexcept
 {
-    if (CmdFIFO.IsEmpty() && !CmdPIPE.IsFull())
+    if (fifo.IsEmpty() && !pipe.IsFull())
     {
-        CmdPIPE.Write(entry);
+        pipe.Write(entry);
     }
     else
     {
-        if (CmdFIFO.IsFull()) [[unlikely]]
+        if (fifo.IsFull()) [[unlikely]]
         {
             // store it to the stall queue. stall the system.
             // worst case is if a STMxx opcode causes this, which is why our stall queue
@@ -1904,23 +1914,28 @@ void GPU3D::VecTest(u32 param) noexcept
             return true;
         }
 
-        CmdFIFO.Write(entry);
+        fifo.Write(entry);
     }
 
-    GXStat |= (1<<27);
+    gxStat |= (1<<27);
 
     if (entry.Command == 0x11 || entry.Command == 0x12)
     {
-        GXStat |= (1<<14); // push/pop matrix
-        NumPushPopCommands++;
+        gxStat |= (1<<14); // push/pop matrix
+        numPushPop++;
     }
     else if (entry.Command == 0x70 || entry.Command == 0x71 || entry.Command == 0x72)
     {
-        GXStat |= (1<<0); // box/pos/vec test
-        NumTestCommands++;
+        gxStat |= (1<<0); // box/pos/vec test
+        numTest++;
     }
 
     return false;
+}
+
+[[gnu::always_inline]] inline bool GPU3D::CmdFIFOWriteInline(const CmdFIFOEntry& entry) noexcept
+{
+    return CmdFIFOWriteTo(CmdFIFO, CmdPIPE, GXStat, NumPushPopCommands, NumTestCommands, entry);
 }
 
 void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
@@ -1934,10 +1949,7 @@ void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
 
     if (CmdPIPE.Level() <= 2)
     {
-        if (!CmdFIFO.IsEmpty())
-            CmdPIPE.Write(CmdFIFO.Read());
-        if (!CmdFIFO.IsEmpty())
-            CmdPIPE.Write(CmdFIFO.Read());
+        CmdPIPE.Refill(CmdFIFO, 2);
 
         // empty stall queue if needed
         // CmdFIFO should not be full at this point.
@@ -2637,8 +2649,12 @@ void GPU3D::Run() noexcept
     {
         while (CycleCount <= 0 && !CmdPIPE.IsEmpty())
         {
-            if (NumPushPopCommands == 0) GXStat &= ~(1<<14);
-            if (NumTestCommands == 0)    GXStat &= ~(1<<0);
+            // both bits are usually clear already
+            if (GXStat & ((1<<14) | (1<<0))) [[unlikely]]
+            {
+                if (NumPushPopCommands == 0) GXStat &= ~(1<<14);
+                if (NumTestCommands == 0)    GXStat &= ~(1<<0);
+            }
 
             CmdFIFOEntry entry = CmdFIFOReadInline();
             if (HalfCam) [[unlikely]] HalfCam->Record(entry.Command, entry.Param);
@@ -2696,18 +2712,6 @@ void GPU3D::Stop(const GPU& gpu) noexcept
         CurrentRenderer->Stop(gpu);
 }
 
-
-bool YSort(Polygon* a, Polygon* b)
-{
-    // polygon sorting rules:
-    // * opaque polygons come first
-    // * polygons with lower bottom Y come first
-    // * upon equal bottom Y, polygons with lower top Y come first
-    // * upon equal bottom AND top Y, original ordering is used
-    // the SortKey is calculated as to implement these rules
-
-    return a->SortKey < b->SortKey;
-}
 
 // whether the registers a render reads are the ones the last render was latched with
 bool GPU3D::RenderRegsSame() const noexcept
@@ -2908,22 +2912,29 @@ void GPU3D::VBlank() noexcept
                 if (NumPolygons)
                 {
                     // separate translucent polygons from opaque ones
+                    // the sort below gets each SortKey with the polygon's index, so that it doesn't read the polygons
 
+                    u64 entries[PolygonRAMSize], scratch[PolygonRAMSize];
                     u32 io = 0, it = NumOpaquePolygons;
                     for (u32 i = 0; i < NumPolygons; i++)
                     {
                         Polygon* poly = &CurPolygonRAM[i];
-                        if (poly->Translucent)
-                            RenderPolygonRAM[it++] = poly;
-                        else
-                            RenderPolygonRAM[io++] = poly;
+                        u32 pos = poly->Translucent ? it++ : io++;
+                        RenderPolygonRAM[pos] = poly;
+                        entries[pos] = ((u64)poly->SortKey << 32) | i;
                     }
 
-                    // apply Y-sorting
+                    // apply Y-sorting:
+                    // * opaque polygons come first
+                    // * polygons with lower bottom Y come first
+                    // * upon equal bottom Y, polygons with lower top Y come first
+                    // * upon equal bottom AND top Y, original ordering is used
+                    // the SortKey is calculated as to implement these rules
 
-                    std::stable_sort(RenderPolygonRAM.begin(),
-                        RenderPolygonRAM.begin() + ((FlushAttributes & 0x1) ? NumOpaquePolygons : NumPolygons),
-                        YSort);
+                    u32 numSorted = (FlushAttributes & 0x1) ? NumOpaquePolygons : NumPolygons;
+                    const u64* sorted = SortPolygonEntries(entries, scratch, numSorted);
+                    for (u32 i = 0; i < numSorted; i++)
+                        RenderPolygonRAM[i] = &CurPolygonRAM[(u32)sorted[i]];
                 }
 
                 RenderNumPolygons = NumPolygons;
@@ -3320,6 +3331,17 @@ u32 GPU3D::WriteToGXFIFOBurst(const u8* mainRAM, u32 mainRAMMask, u32 curSrc, u3
     u32 paramCount = ParamCount;
     u32 totalParams = TotalParams;
 
+    // nothing reads these during the burst, not even a stall
+    decltype(CmdFIFO)::Writer fifo(CmdFIFO);
+    decltype(CmdPIPE)::Writer pipe(CmdPIPE);
+    u32 gxStat = GXStat;
+    u32 numPushPop = NumPushPopCommands;
+    u32 numTest = NumTestCommands;
+
+    // The words of a few bursts later: a display list is often not in the cache, and reading it stalls the CPU.
+    for (u32 offset = 0; offset < maxWords * 4; offset += 64)
+        __builtin_prefetch(&mainRAM[(curSrc + 256 + offset) & mainRAMMask]);
+
     u32 done = 0;
     stalled = false;
 
@@ -3354,7 +3376,7 @@ u32 GPU3D::WriteToGXFIFOBurst(const u8* mainRAM, u32 mainRAMMask, u32 curSrc, u3
                 entry._contents = 0;
                 entry.Command = curCommand & 0xFF;
                 entry.Param = val;
-                wordStalled |= CmdFIFOWriteInline(entry);
+                wordStalled |= CmdFIFOWriteTo(fifo, pipe, gxStat, numPushPop, numTest, entry);
             }
 
             if (paramCount >= totalParams)
@@ -3377,6 +3399,12 @@ u32 GPU3D::WriteToGXFIFOBurst(const u8* mainRAM, u32 mainRAMMask, u32 curSrc, u3
             break;
         }
     }
+
+    fifo.Finish();
+    pipe.Finish();
+    GXStat = gxStat;
+    NumPushPopCommands = numPushPop;
+    NumTestCommands = numTest;
 
     NumCommands = numCommands;
     CurCommand = curCommand;

@@ -259,8 +259,8 @@ public: // TODO: Encapsulate the rest of these members
     u8 ARM7MemTimings[0x20000][4];
     u32 ARM7Regions[0x20000];
 
-    u32 NumFrames;
-    u32 NumLagFrames;
+    u32 NumFrames = 0;
+    u32 NumLagFrames = 0;
     bool LagFrameFlag;
 
     // no need to worry about those overflowing, they can keep going for atleast 4350 years
@@ -518,13 +518,13 @@ protected:
     FIFO<u32, 16> IPCFIFO9; // FIFO in which the ARM9 writes
     FIFO<u32, 16> IPCFIFO7;
     u16 DivCnt;
-    alignas(u64) u32 DivNumerator[2];
-    alignas(u64) u32 DivDenominator[2];
-    alignas(u64) u32 DivQuotient[2];
-    alignas(u64) u32 DivRemainder[2];
+    alignas(u64) u32 DivNumerator[2] {};
+    alignas(u64) u32 DivDenominator[2] {};
+    alignas(u64) u32 DivQuotient[2] {};
+    alignas(u64) u32 DivRemainder[2] {};
     u16 SqrtCnt;
-    alignas(u64) u32 SqrtVal[2];
-    u32 SqrtRes;
+    alignas(u64) u32 SqrtVal[2] {};
+    u32 SqrtRes = 0;
     u16 KeyCnt[2];
     bool Running;
     bool RunningGame;

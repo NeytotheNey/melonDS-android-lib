@@ -223,7 +223,7 @@ void GLCompositor::CopyHeldWings(int backbuf) noexcept
 // The frame's weather layer, from the top screen's buffer where unit A stayed all frame (WideWeatherFrame set at the Blit).
 bool GLCompositor::PrepareWideWeather(const GPU& gpu, int backbuf) noexcept
 {
-    if (!gpu.WideWeatherFrame)
+    if (!In->WideWeatherFrame)
         return false;
 
     glActiveTexture(GL_TEXTURE0 + WideWeatherUnit);

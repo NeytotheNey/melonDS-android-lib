@@ -24,6 +24,7 @@
 #include <algorithm>
 
 #include "GPU.h"
+#include "GPU_Threaded2D.h"
 #include "GPU3D_ComputeStats.h"
 #include "GPU3D_OpenGL_Internal.h"
 #include "Platform.h"
@@ -34,13 +35,45 @@ namespace melonDS
 
 void GLRenderer::Stop(const GPU& gpu)
 {
-    CurGLCompositor.Stop(gpu);
+    OnGLNow(GLThread::Reason_State, [&]() { CurGLCompositor.Stop(gpu); });
     EarlyCapture = false;
+}
+
+void GLRenderer::SetGLThread(const GPU& gpu, GLThread* thread)
+{
+    Worker = thread;
+    WorkerRenderTicket = 0;
+    // the lines the map job converted stay so
+    WorkerMapTicket = 0;
+    WorkerOutputNeed = {};
+    GLFrameDone(gpu);
+}
+
+// Line 192: no job that writes these runs now.
+void GLRenderer::GLFrameDone(const GPU& gpu)
+{
+    WorkerRunsHiresCapture = CurGLCompositor.RunsHiresCapture(gpu.HiresCaptureDebug);
+    WorkerFailedBits = CurGLCompositor.GetFailedBits();
 }
 
 void GLRenderer::PrepareCaptureFrame()
 {
-    ReadBackCaptureFrame(Readback.Line0);
+    OnGL(GLThread::Kind_Readback, [this]() { ReadBackCaptureFrame(Readback.Line0); });
+    QueueCaptureMap();
+}
+
+// With a GLThread the buffer is mapped at line 0, so the wait for the GPU is over when GetLine needs it.
+void GLRenderer::QueueCaptureMap() noexcept
+{
+    if (!Worker)
+        return;
+    // into the other image, as lines can still ask for the last one when line 0 doesn't
+    WorkerMapTicket = Worker->Post(GLThread::Kind_Map, [this, image = Framebuffer[CurFramebuffer ^ 1]]()
+    {
+        Readback.Read(Readback.Line0, image, 0);
+        for (int line = 0; line < 192; line++)
+            ConvertLine(image, line);
+    });
 }
 
 // Leaves MainFramebuffer bound for reading and DownscaleFramebuffer for drawing, with the downscaled 256x192 in it.
@@ -83,7 +116,7 @@ void GLRenderer::ReadBackCaptureFrame(CaptureReadback::Buffer& buffer) noexcept
 
 void GLRenderer::FlushCommands()
 {
-    glFlush();
+    OnGL(GLThread::Kind_Readback, []() { glFlush(); });
 }
 
 // GLPace drops finished fences in order and logs once a second; a failed poll counts as done.
@@ -116,7 +149,7 @@ void GLRenderer::UpdatePace(const GPU& gpu) noexcept
     }
 }
 
-// GLPace holds the emulator thread until at most one earlier frame is unfinished, 100 ms at most.
+// GLPace holds the thread that draws until at most one earlier frame is unfinished, 100 ms at most.
 void GLRenderer::WaitForPace() noexcept
 {
     s64 start = PaceNowNs();
@@ -160,6 +193,26 @@ void GLRenderer::ResetAdaptive() noexcept
 
 void GLRenderer::Blit(const GPU& gpu)
 {
+    GLBlitInputs in(gpu);
+    if (!Worker)
+    {
+        BlitFrame(gpu, in);
+        return;
+    }
+
+    in.Shadow2D = CurGLCompositor.MayDrawShadow2D(gpu, in.BackBuf);
+    u64 ticket = Worker->Post(GLThread::Kind_Blit, [this, &gpu, in]()
+    {
+        gpu.WaitDrawn2DJobs(in.Last2DJob, Spin2DBlitUs);
+        BlitFrame(gpu, in);
+    });
+    // the shadow uploads live 2D memory and clears its recorder's dirty pages
+    if (in.Shadow2D)
+        Worker->WaitFor(GLThread::Reason_Shadow2D, ticket);
+}
+
+void GLRenderer::BlitFrame(const GPU& gpu, const GLBlitInputs& in) noexcept
+{
     // GLPace: the frame before the last must be done before this compositor is queued.
     if (gpu.GLPace != 0 || PaceFences.Count != 0)
         UpdatePace(gpu);
@@ -173,7 +226,7 @@ void GLRenderer::Blit(const GPU& gpu)
     if (Timers)
         Timers->BeginSet(GLTimerStats::Set_Blit);
 #endif
-    CurGLCompositor.RenderFrame(gpu, *this);
+    CurGLCompositor.RenderFrame(gpu, *this, in);
 #ifdef MELONADE_DEBUG_TOOLS
     if (Timers)
         Timers->EndSet();
@@ -204,7 +257,7 @@ void GLRenderer::Blit(const GPU& gpu)
 // BlitAfterReadback: line 0's readback into the early buffer, cleared by anything that changes the frame.
 void GLRenderer::PrepareEarlyCaptureFrame()
 {
-    ReadBackCaptureFrame(Readback.Early);
+    OnGL(GLThread::Kind_Readback, [this]() { ReadBackCaptureFrame(Readback.Early); });
     EarlyCapture = true;
 }
 
@@ -217,7 +270,11 @@ bool GLRenderer::TakeEarlyCaptureFrame(bool use)
     bool early = use && EarlyCapture;
     EarlyCapture = false;
     if (early)
-        std::swap(Readback.Line0, Readback.Early);
+    {
+        // in order with the readbacks, which write the buffers' fences
+        OnGL(GLThread::Kind_Readback, [this]() { std::swap(Readback.Line0, Readback.Early); });
+        QueueCaptureMap();
+    }
     return early;
 }
 
@@ -262,12 +319,30 @@ void GLRenderer::SavestateLoaded()
 
 u32* GLRenderer::GetLine(int line)
 {
+    if (line == 0 && WorkerMapTicket)
+    {
+        Worker->WaitFor(GLThread::Reason_Readback, WorkerMapTicket);
+        WorkerMapTicket = 0;
+        CurFramebuffer ^= 1;
+        WorkerLineReady.fill(true);
+    }
+    else if (line == 0)
+    {
+        OnGLNow(GLThread::Reason_Readback, [this]() { Readback.Read(Readback.Line0, Framebuffer[CurFramebuffer], 0); });
+        WorkerLineReady.fill(false);
+    }
+
+    if (WorkerLineReady[line])
+        WorkerLineReady[line] = false;
+    else
+        ConvertLine(Framebuffer[CurFramebuffer], line);
+    return &Framebuffer[CurFramebuffer][256 * line];
+}
+
+void GLRenderer::ConvertLine(u32* image, int line) noexcept
+{
     int stride = 256;
-
-    if (line == 0)
-        Readback.Read(Readback.Line0, Framebuffer, 0);
-
-    u64* ptr = (u64*)&Framebuffer[stride * line];
+    u64* ptr = (u64*)&image[stride * line];
     for (int i = 0; i < stride; i+=2)
     {
         // Data is in BGRA format but we need to convert it to RGBA
@@ -279,8 +354,6 @@ u32* GLRenderer::GetLine(int line)
 
         *ptr++ = (rgb >> 2) | (a >> 3);
     }
-
-    return &Framebuffer[stride * line];
 }
 
 void GLRenderer::SetupAccelFrame()

@@ -48,6 +48,7 @@
 #include "HarnessLog.h"
 #include "WideCheck.h"
 #include "Shadow2DReplay.h"
+#include "xxhash/xxhash.h"
 
 using namespace melonDS;
 
@@ -442,6 +443,13 @@ void Usage()
         "                 as the GL renderers get it, so the GPU 2D shadow recorder writes its blocks\n"
         "  --hash2d       log GPU::LogHash2D's HASH2D line every frame to hash2d.log\n"
         "  --hash3d       log the software 3D image's HASH3D line every frame to hash3d.log\n"
+        "  --emu-log N    to compare two builds: a line of emulator state after every frame to emu.tsv, with\n"
+        "                 the hash of a savestate every N frames and at the end (1 = all; a large N shows if saving\n"
+        "                 itself changes anything). run both builds with the same options, then diff the files.\n"
+        "                 drawn pixels are not in it, see --hash2d and --hash3d. not with --wide-check\n"
+        "  --view-width W WideMelon on with the view W wide (even, 256..768, 256 = off), software 3D and WideMelon's own\n"
+        "                 timing and box tests. display capture gets a fixed pattern for the 3D layer, and\n"
+        "                 screenshots are unusable, as with --accel (not with --accel or --wide-check)\n"
         "  --scenestats   GPU::SceneStats 1: a SCENESTATS line once a second (wall clock) to the core log\n"
         "  --shadow2d N   the GPU 2D shadow recorder on (GPU_Shadow2D.h, mode all, with its self-check),\n"
         "                 a SHADOW2D line every N frames to shadow2d.log: lines per reason, block errors\n"
@@ -654,7 +662,8 @@ int main(int argc, char** argv)
     std::string savpath;
     u32 stats2d = 0;
     bool accel = false, hash2d = false, hash3d = false, scenestats = false, threaded2d = false, bnohold = false;
-    u32 shadow2d = 0;
+    u32 shadow2d = 0, emulog = 0;
+    int viewwidth = 0;
     std::string console = "ds", dsidir, nandpath, dsibios = "official", dsibiosdir;
     bool nandreadonly = false;
     int rtc[6] = {2026, 1, 1, 12, 0, 0};
@@ -719,6 +728,25 @@ int main(int argc, char** argv)
         else if (arg == "--accel") accel = true;
         else if (arg == "--hash2d") hash2d = true;
         else if (arg == "--hash3d") hash3d = true;
+        else if (arg == "--emu-log")
+        {
+            long long n = strtoll(next().c_str(), nullptr, 0);
+            emulog = (u32)n;
+            if (n < 1 || n > 0xFFFFFFFFll)
+            {
+                fprintf(stderr, "bad --emu-log, must be 1 or more\n");
+                return 1;
+            }
+        }
+        else if (arg == "--view-width")
+        {
+            viewwidth = (int)strtol(next().c_str(), nullptr, 0);
+            if (viewwidth < 256 || viewwidth > 768 || (viewwidth & 1))
+            {
+                fprintf(stderr, "bad --view-width, must be even, 256..768\n");
+                return 1;
+            }
+        }
         else if (arg == "--scenestats") scenestats = true;
         else if (arg == "--shadow2d") shadow2d = strtoul(next().c_str(), nullptr, 0);
         else if (arg == "--threaded2d") threaded2d = true;
@@ -774,6 +802,18 @@ int main(int argc, char** argv)
         else if (arg == "-h" || arg == "--help") { Usage(); return 0; }
         else if (arg[0] == '-') { fprintf(stderr, "unknown option %s\n", arg.c_str()); Usage(); return 1; }
         else rompath = arg;
+    }
+
+    if (viewwidth && (accel || widecheck))
+    {
+        fprintf(stderr, "--view-width doesn't go with --accel or --wide-check, they set the width too\n");
+        return 1;
+    }
+
+    if (emulog && widecheck)
+    {
+        fprintf(stderr, "--emu-log doesn't go with --wide-check, which writes its own log\n");
+        return 1;
     }
 
     if (widecheck)
@@ -945,6 +985,13 @@ int main(int argc, char** argv)
         nds->GPU.GPU3D.WideCheck = 256;
         nds->SetRenderer3D(std::make_unique<SoftRenderer>());
     }
+    if (viewwidth)
+    {
+        nds->GPU.GPU3D.WideCheck = viewwidth;
+        nds->GPU.GPU3D.WideCheckEqualTiming = false;
+        nds->GPU.GPU3D.WideCheckSqueezeBoxTest = true;
+        nds->SetRenderer3D(std::make_unique<SoftRenderer>());
+    }
     // before the reset, as the app sets its switches (EngineBNoHold only between games)
     if (bnohold)
         nds->GPU.EngineBNoHold = true;
@@ -1069,8 +1116,21 @@ int main(int argc, char** argv)
     FILE* framelog = fopen((outdir + "/frames.tsv").c_str(), "w");
     if (framelog) fprintf(framelog, "frame\ttop_white\tbottom_white\ttop_colors\tbottom_colors\tswi9\tswi7\tfile\n");
 
+    FILE* emufile = nullptr;
+    if (emulog)
+    {
+        emufile = fopen((outdir + "/emu.tsv").c_str(), "w");
+        if (!emufile)
+        {
+            fprintf(stderr, "can't write %s/emu.tsv\n", outdir.c_str());
+            return 1;
+        }
+        fprintf(emufile, "frame\tscene\tarm9\tarm7\tgeometry\tgxstat\tfifo\tstate\n");
+    }
+
     nds->Start();
 
+    u32 emulated = 0;
     auto t0 = std::chrono::steady_clock::now();
     for (u32 frame = 0; frame < frames && !StopRequested; frame++)
     {
@@ -1093,6 +1153,28 @@ int main(int argc, char** argv)
             nds->ReleaseScreen();
 
         nds->RunFrame();
+        emulated++;
+
+        if (emufile)
+        {
+            // only emulated state: two builds have to write the same bytes
+            const GPU3D& gpu3d = nds->GPU.GPU3D;
+            fprintf(emufile, "%u\t%016llx\t%llu\t%llu\t%llu\t%08X\t%u\t", frame + 1, (unsigned long long)gpu3d.HashRenderScene(),
+                (unsigned long long)nds->ARM9Timestamp, (unsigned long long)nds->ARM7Timestamp,
+                (unsigned long long)gpu3d.Timestamp, gpu3d.GXStat, gpu3d.CmdFIFO.Level());
+            if (((frame + 1) % emulog) == 0 || frame + 1 == frames)
+            {
+                Savestate st;
+                if (st.Error || !nds->DoSavestate(&st) || st.Error)
+                {
+                    fprintf(stderr, "can't save a state at frame %u\n", frame + 1);
+                    return 1;
+                }
+                fprintf(emufile, "%016llx\n", (unsigned long long)XXH64(st.Buffer(), st.Length(), 0));
+            }
+            else
+                fprintf(emufile, "-\n");
+        }
 
         if (shadowLog && ((frame + 1) % shadow2d) == 0)
         {
@@ -1173,6 +1255,17 @@ int main(int argc, char** argv)
                 fputc(nds->MainRAM[(dumpaddr + i) & nds->MainRAMMask], f);
             fclose(f);
         }
+    }
+    if (emufile && (fflush(emufile) != 0 || ferror(emufile) || fclose(emufile) != 0))
+    {
+        fprintf(stderr, "can't write %s/emu.tsv\n", outdir.c_str());
+        return 1;
+    }
+    if (emulog && emulated < frames)
+    {
+        // two short logs could compare equal
+        fprintf(stderr, "emu.tsv is short, the emulator stopped after %u of %u frames\n", emulated, frames);
+        return 1;
     }
     if (framelog) fclose(framelog);
     if (scfglog) fclose(scfglog);

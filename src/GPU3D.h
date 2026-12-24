@@ -33,6 +33,7 @@
 namespace melonDS
 {
 class GPU;
+class GLThread;
 
 struct Vertex
 {
@@ -303,6 +304,8 @@ private:
     void BoxTest(const u32* params) noexcept;
     void PosTest() noexcept;
     void VecTest(u32 param) noexcept;
+    template<typename TFIFO, typename TPIPE>
+    bool CmdFIFOWriteTo(TFIFO& fifo, TPIPE& pipe, u32& gxStat, u32& numPushPop, u32& numTest, const CmdFIFOEntry& entry) noexcept;
     bool CmdFIFOWriteInline(const CmdFIFOEntry& entry) noexcept;
     void CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept;
     CmdFIFOEntry CmdFIFOReadInline() noexcept;
@@ -762,6 +765,11 @@ public:
     // The last render was left out, so GPU has it redrawn at line 0 before a display capture reads it.
     [[nodiscard]] virtual bool NeedsCaptureRedraw() const noexcept { return false; }
     virtual void RedrawSkippedFrame(GPU& gpu) {}
+
+    // GPU::SetGLThread; only the OpenGL renderer uses a thread.
+    virtual void SetGLThread(const GPU& gpu, GLThread* thread) {}
+    // Line 192 with a GLThread, once the last frame's jobs are done.
+    virtual void GLFrameDone(const GPU& gpu) {}
 
 #ifdef MELONADE_DEBUG_TOOLS
     // Debug builds only: capture readback map waits summed for the CAPWAIT log (wait, spin, span).

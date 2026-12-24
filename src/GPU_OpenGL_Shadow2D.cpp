@@ -60,6 +60,28 @@ std::string GLCompositor::Shadow2DObjFS()
     return std::string(kShadow2DObjFS_Head) + kShadow2DMemFS + kShadow2DObjFS_Main;
 }
 
+bool GLCompositor::MayDrawShadow2D(const GPU& gpu, int backbuf) const noexcept
+{
+    const Shadow2DRecorder* rec = gpu.Shadow2D.get();
+    if (!rec)
+        return false;
+    // Mode 1 at 256 columns draws only lines with a sharper rotated BG (R_Policy); the rest counts as may draw.
+    if (rec->Mode != 1 || rec->Logging || ViewWidth != 256 || !gpu.Framebuffer[backbuf][0] || !gpu.Framebuffer[backbuf][1])
+        return true;
+    if (Scale < 2)
+        return false;
+    for (int half = 0; half < 2; half++)
+    {
+        const u32* blocks = &gpu.Framebuffer[backbuf][half][GPU2D::AccelShadowStateStart];
+        for (int line = 0; line < 192; line++)
+        {
+            if (Shadow2D::HiresBGs(&blocks[line * GPU2D::ShadowStateWords]))
+                return true;
+        }
+    }
+    return false;
+}
+
 int GLCompositor::PrepareShadow2D(const GPU& gpu, int backbuf, bool hasFramebuffers, bool hiresDisplay, bool ctrlCopied) noexcept
 {
     using namespace Shadow2D;
@@ -72,7 +94,7 @@ int GLCompositor::PrepareShadow2D(const GPU& gpu, int backbuf, bool hasFramebuff
         FreeShadow2DTextures();
         return 0;
     }
-    if (!hasFramebuffers)
+    if (!hasFramebuffers || !In->Shadow2D)
         return 0;
 
     // the sprite runs are closed at line 192 already, unless a VCount write skipped it

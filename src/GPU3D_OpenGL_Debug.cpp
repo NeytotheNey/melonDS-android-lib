@@ -146,6 +146,13 @@ void GLRenderer::EndGPUTimer()
 void GLRenderer::QueueHash3D(GPU& gpu, u32 frame)
 {
 #ifdef MELONADE_DEBUG_TOOLS
+    OnGL(GLThread::Kind_Other, [this, frame]() { HashFrame3D(frame); });
+#endif
+}
+
+void GLRenderer::HashFrame3D(u32 frame)
+{
+#ifdef MELONADE_DEBUG_TOOLS
     if (!Hash3D)
         Hash3D = std::make_unique<Hash3DReadback>(true);
 

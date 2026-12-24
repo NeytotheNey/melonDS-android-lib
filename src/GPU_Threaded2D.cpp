@@ -22,6 +22,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include "GLThread.h"
 #include "NDS.h"
 #include "GPU.h"
 #include "GPU3D.h"
@@ -264,6 +265,7 @@ void GPU::Stop2DThread() noexcept
 
     // the thread only ever waits for work, so it can always be woken to stop
     Sync2D();
+    SyncGL();
     {
         std::lock_guard lock(Threaded2D->Mutex);
         Threaded2D->Stopping.store(true, std::memory_order_relaxed);
@@ -293,6 +295,8 @@ void GPU::Run2DThread() noexcept
             const GPU2D::LineJob& job = *state.JobPtr[done % Ring2DSize];
             u32 engines = state.JobEngines[done % Ring2DSize];
             GPU2D_Renderer->RunJob(job, engines & (GPU2D::Renderer2D::EngineA | GPU2D::Renderer2D::EngineB));
+            if (engines & Job2DKeepsCapture)
+                KeepHiresCaptureDst();
             // After line 191 the next job is the next frame's line 0; not after a held engine B part, whose engine A part can follow.
             frameDone = (engines & Job2DBatched)
                 || ((engines & GPU2D::Renderer2D::EngineA) && (!job.DrawBG || job.Line == 191));
@@ -338,12 +342,12 @@ void GPU::Wait2DJobs(u32 count) noexcept
     if (!Threaded2D)
         return;
 
-    Threaded2DState& state = *Threaded2D;
     // Hidden jobs go first; if the 2D thread is done with the rest, draw them here, as waking it costs more.
     u32 published = Jobs2DQueued.load(std::memory_order_relaxed);
     if ((s32)(count - published) > 0)
     {
         // Only on the thread that queued them; another thread's barrier (a savestate) shows them instead.
+        Threaded2DState& state = *Threaded2D;
         if (Jobs2DDone.load(std::memory_order_acquire) == published && state.HiddenBy == std::this_thread::get_id())
         {
             for (u32 i = published; i != Jobs2DEnd; i++)
@@ -353,13 +357,19 @@ void GPU::Wait2DJobs(u32 count) noexcept
         }
         Publish2DJobs();
     }
+    WaitDrawn2DJobs(count, Spin2DSyncUs);
+}
 
+// The wait of Wait2DJobs for jobs the 2D thread was shown, from any thread.
+void GPU::WaitDrawn2DJobs(u32 count, u32 spinUs) const noexcept
+{
     // the counts wrap, so this compares the distance
     auto reached = [&]() { return (s32)(Jobs2DDone.load(std::memory_order_acquire) - count) >= 0; };
 
-    if (SpinUntil(reached, Spin2DSyncUs, (HeldTo2DThread & 16) != 0))
+    if (SpinUntil(reached, spinUs, (HeldTo2DThread & 16) != 0))
         return;
 
+    Threaded2DState& state = *Threaded2D;
     std::unique_lock lock(state.Mutex);
     auto arm = [&]()
     {
@@ -389,6 +399,9 @@ GPU2D::LineJob& GPU::Begin2DJob() noexcept
     // A VCount write can bring back visible lines before line 215, so the late Blit reads this frame's lines first.
     if (BlitPending || BlitAfter3DPending)
         Sync2D(CapFlush_LateBlit);
+    // A queued Blit still reads the buffers that such a line draws into.
+    if (GLBlitTicket && VCount < 192) [[unlikely]]
+        GLWorker->WaitFor(GLThread::Reason_Buffers, GLBlitTicket);
 
     GPU2D::LineJob* job = &Job2D;
 
@@ -578,10 +591,14 @@ bool GPU::Queue2DDeferred() noexcept
     u32 first = Deferred2DEnd - Deferred2DPending;
     if (HiresCapRecord && HiresCapRecord->DstMask && !(VRAMMap_LCDC & (1 << ((HiresCapRecord->Layout >> 16) & 0x3))))
         return false;
+    bool recordsCapture = false;
     for (u32 i = first; i < Deferred2DEnd; i++)
     {
         const GPU2D::LineJob& job = Deferred2DJobs[i];
-        if (job.HiresCapture && job.DrawBG && job.BG[0].CaptureLatch && !(job.VRAMMap_LCDC & (1 << ((job.BG[0].CaptureCnt >> 16) & 0x3))))
+        if (!job.HiresCapture || !job.DrawBG || !job.BG[0].CaptureLatch)
+            continue;
+        recordsCapture = true;
+        if (!(job.VRAMMap_LCDC & (1 << ((job.BG[0].CaptureCnt >> 16) & 0x3))))
             return false;
     }
 
@@ -594,6 +611,13 @@ bool GPU::Queue2DDeferred() noexcept
             Log(LogLevel::Debug, "GPU2D: held lines go to the 2D thread at line 192 again (%u frames queued, %u drawn here so far)\n",
                 HeldQueuedFrames, HeldBackedOff);
         return false;
+    }
+
+    // The emulator thread looks for a record while these lines draw, so the 2D thread mustn't make the first one.
+    if (recordsCapture && !HiresCapRecord)
+    {
+        HiresCapRecord = std::make_unique<HiresCaptureRecord>();
+        HiresCapRecord->StaleMask = NativeCapturedSincePass;
     }
 
     // Held parts read live palette and OAM as when built, so one copy now serves them all until the last is drawn.
@@ -620,7 +644,8 @@ bool GPU::Queue2DDeferred() noexcept
             job.OAMB = state.PalOAM[copy].OAM;
         }
 
-        Queue2DJob(job, job.EngineBDrawn ? (u32)GPU2D::Renderer2D::EngineA : (GPU2D::Renderer2D::EngineA | GPU2D::Renderer2D::EngineB));
+        u32 engines = job.EngineBDrawn ? (u32)GPU2D::Renderer2D::EngineA : (GPU2D::Renderer2D::EngineA | GPU2D::Renderer2D::EngineB);
+        Queue2DJob(job, engines | (i == Deferred2DEnd - 1 ? Job2DKeepsCapture : 0));
     }
     state.PalOAMUntil[copy] = Jobs2DEnd;
 
@@ -645,7 +670,7 @@ void GPU::Held2DDone(bool planned) noexcept
     // Bit 32: an early barrier made the emulator thread wait for the 2D thread instead of drawing at line 192.
     if (HeldTo2DThread & 32)
     {
-        bool early = !planned && Is2DRingBusy();
+        bool early = !planned && !HeldBlitQueued && Is2DRingBusy();
         HeldEarlyHistory = (HeldEarlyHistory << 1) | (early ? 1 : 0);
     }
     if ((HeldTo2DThread & 32) && (u32)__builtin_popcount(HeldEarlyHistory) >= HeldEarlyWaits)
@@ -658,7 +683,17 @@ void GPU::Held2DDone(bool planned) noexcept
 
     Wait2DJobs(Jobs2DEnd);
     Held2DQueued = false;
-    KeepHiresCaptureDst();
+    if (HeldBlitQueued)
+    {
+        HeldBlitQueued = false;
+        HiresCaptureBlitDone();
+    }
+}
+
+// Whether a Blit can be queued while the held lines still draw, which needs all of them shown to the 2D thread.
+bool GPU::CanQueueHeldBlit() const noexcept
+{
+    return GLWorker && Jobs2DEnd == Jobs2DQueued.load(std::memory_order_relaxed);
 }
 
 }

@@ -35,6 +35,8 @@ add_library(core STATIC
     FIFO.h
     GBACart.cpp
     GBACartMotionPak.cpp
+    GLThread.cpp
+    GLThread.h
     GPU.cpp
     GPU_VRAM.cpp
     GPU_Threaded2D.cpp

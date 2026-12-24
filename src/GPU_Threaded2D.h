@@ -37,6 +37,8 @@ static constexpr u32 Ring2DSize = 256;
 // Per-slot engine flags for the 2D thread's spin; Job2DBatched marks a batched held engine B part.
 static constexpr u32 Job2DBatched = 1 << 8;
 static constexpr u32 Job2DSpinLess = 1 << 9;
+// The last held line queued at line 192: the 2D thread copies the capture's bank for the Blit after it.
+static constexpr u32 Job2DKeepsCapture = 1 << 10;
 static constexpr u32 Batch2DLines = 16;
 
 // HeldTo2DThread bit 32: after HeldEarlyWaits early waits in the last 8 frames, draw held lines at line 192.
@@ -51,6 +53,8 @@ static constexpr u32 Spin2DWorkFrameUs = 100;
 static constexpr u32 Spin2DWorkVBlankUs = 10;
 // Spin through the frame-end wait: sleeping there cut the emulator thread's clock; the value is untuned.
 static constexpr u32 Spin2DSyncUs = 2000;
+// Shorter on a GLThread, whose clock doesn't matter as much as the core it would keep busy.
+static constexpr u32 Spin2DBlitUs = 100;
 
 // only exists while threaded 2D is on
 struct GPU::Threaded2DState

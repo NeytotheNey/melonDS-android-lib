@@ -39,6 +39,7 @@ struct CaptureReadCounter;
 struct CaptureFlatDirty;
 struct GPU2DStats;
 struct Shadow2DRecorder;
+class GLThread;
 
 // debug only (GPU_CaptureReads.h): the flat VRAM copies' trackers, as GPU::MakeVRAMFlat_2DBG/OBJCoherent check them
 enum : u32
@@ -953,6 +954,9 @@ public:
     u8 NativeCapturedSincePass = 0;
     // this frame's capture lines, made the first time one is recorded (~680 KB)
     std::unique_ptr<HiresCaptureRecord> HiresCapRecord;
+    // with GLWorker: the last Blit job's record, and the ticket that frees it
+    std::unique_ptr<HiresCaptureRecord> HiresCapRecordQueued;
+    u64 HiresCapQueuedTicket = 0;
     // POWCNT1 bit 15 (screen swap), latched each frame; not savestated, as the compositor starts over after a load.
     bool ScreenSwap = false;
 
@@ -977,6 +981,14 @@ public:
     void SetShadow2DWide(u32 modes, u32 left, u32 right) noexcept;
 
     void SetHiresCapture(bool enable) noexcept;
+
+    // For a Blit on a GLThread: the 2D jobs queued so far, and the wait until the 2D thread has drawn them.
+    [[nodiscard]] u32 GetLast2DJob() const noexcept { return Jobs2DEnd; }
+    void WaitDrawn2DJobs(u32 count, u32 spinUs) const noexcept;
+
+    // The thread GLRenderer queues its GL work on, null for direct calls; set between frames with no job queued.
+    GLThread* GLWorker = nullptr;
+    void SetGLThread(GLThread* thread) noexcept;
     // DoCapture, on every capture line it draws with HiresCapture on: the line's record entry
     HiresCaptureRecord& RecordHiresCaptureLine(u32 line, u32 captureCnt) noexcept;
 
@@ -1051,8 +1063,19 @@ private:
     bool Queue2DDeferred() noexcept;
     u32 Cur2DPalOAM() noexcept;
     void Held2DDone(bool planned = false) noexcept;
+    bool CanQueueHeldBlit() const noexcept;
     void ResetHeldBackoff() noexcept;
     void KeepHiresCaptureDst() noexcept;
+    // the compositor's Blit and what follows it; with GLWorker the Blit is queued
+    void BlitFrame() noexcept;
+    // waits for every job of GLWorker, before anything the jobs read changes outside a frame
+    void SyncGL() noexcept;
+    // GLWorker's tickets, emulator thread only: the last job that reads the 3D scene
+    u64 GLSceneTicket = 0;
+    // the Blit that reads this frame's 2D buffers, 0 before it's queued
+    u64 GLBlitTicket = 0;
+    // the last job of the frame before this one
+    u64 GLLastFrameTicket = 0;
     void Queue2DJob(const GPU2D::LineJob& job, u32 engines, bool publish = true) noexcept;
     void Publish2DJobs() noexcept;
     void NoteCaptureFlush(u8 flushCause) noexcept;
@@ -1176,7 +1199,9 @@ private:
     bool CaptureHeldThisFrame = false;
     // HeldTo2DThread bit 2: line 192 queued the held lines and Held2DDone hasn't waited for them yet.
     bool Held2DQueued = false;
-    // and the banks their display capture writes (in LCDC mode, the only VRAM a 2D line writes)
+    // The queued Blit waits for those lines itself, and Held2DDone gives it the capture record they still write.
+    bool HeldBlitQueued = false;
+    // the banks the held lines' display capture writes (in LCDC mode, the only VRAM a 2D line writes)
     u8 Held2DWrites = 0;
     // HeldTo2DThread bit 32: the last 8 queuing frames (a bit per early wait) and frames left drawing at line 192.
     u8 HeldEarlyHistory = 0;
