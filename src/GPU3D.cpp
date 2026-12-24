@@ -1936,10 +1936,7 @@ void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
 
     if (CmdPIPE.Level() <= 2)
     {
-        if (!CmdFIFO.IsEmpty())
-            CmdPIPE.Write(CmdFIFO.Read());
-        if (!CmdFIFO.IsEmpty())
-            CmdPIPE.Write(CmdFIFO.Read());
+        CmdPIPE.Refill(CmdFIFO, 2);
 
         // empty stall queue if needed
         // CmdFIFO should not be full at this point.
@@ -2639,8 +2636,12 @@ void GPU3D::Run() noexcept
     {
         while (CycleCount <= 0 && !CmdPIPE.IsEmpty())
         {
-            if (NumPushPopCommands == 0) GXStat &= ~(1<<14);
-            if (NumTestCommands == 0)    GXStat &= ~(1<<0);
+            // both bits are usually clear already
+            if (GXStat & ((1<<14) | (1<<0))) [[unlikely]]
+            {
+                if (NumPushPopCommands == 0) GXStat &= ~(1<<14);
+                if (NumTestCommands == 0)    GXStat &= ~(1<<0);
+            }
 
             CmdFIFOEntry entry = CmdFIFOReadInline();
             if (HalfCam) [[unlikely]] HalfCam->Record(entry.Command, entry.Param);

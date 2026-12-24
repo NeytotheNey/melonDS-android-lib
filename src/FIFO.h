@@ -88,6 +88,24 @@ public:
         return ret;
     }
 
+    // Moves up to num entries over from another FIFO, as reading and writing each would. There has to be room for num.
+    // The positions are loaded and stored once, as the entries may alias them.
+    template<u32 FromEntries>
+    void Refill(FIFO<T, FromEntries>& from, u32 num)
+    {
+        static_assert((NumEntries & (NumEntries - 1)) == 0 && (FromEntries & (FromEntries - 1)) == 0);
+        u32 level = from.NumOccupied, readPos = from.ReadPos, writePos = WritePos;
+        if (num > level)
+            num = level;
+
+        from.NumOccupied = level - num;
+        from.ReadPos = (readPos + num) & (FromEntries - 1);
+        NumOccupied += num;
+        WritePos = (writePos + num) & (NumEntries - 1);
+        for (u32 i = 0; i < num; i++)
+            Entries[(writePos + i) & (NumEntries - 1)] = from.Entries[(readPos + i) & (FromEntries - 1)];
+    }
+
     T Peek() const
     {
         return Entries[ReadPos];
@@ -109,6 +127,8 @@ public:
     bool CanFit(u32 num) const { return ((NumOccupied + num) <= NumEntries); }
 
 private:
+    template<typename, u32> friend class FIFO;
+
     T Entries[NumEntries] = {0};
     u32 NumOccupied = 0;
     u32 ReadPos = 0, WritePos = 0;
