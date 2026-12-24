@@ -140,7 +140,7 @@ public:
     bool BGMosaicLatch;     // this line starts a BG mosaic row: the renderer's refs and line are latched
     u8 OBJMosaicYCount, OBJMosaicYMax;
 
-    u16 BlendAlpha;
+    u16 BlendAlpha = 0;
 private:
     melonDS::GPU& GPU;
 };

@@ -1170,6 +1170,8 @@ void GPU3D::SubmitPolygon() noexcept
         {
             vtx->FinalPosition[0] = 0;
             vtx->FinalPosition[1] = 0;
+            vtx->HiresPosition[0] = 0;
+            vtx->HiresPosition[1] = 0;
         }
         else
         {
