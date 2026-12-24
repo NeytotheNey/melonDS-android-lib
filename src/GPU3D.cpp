@@ -1793,7 +1793,7 @@ void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
     CmdFIFOWriteInline(entry);
 }
 
-[[gnu::always_inline]] inline GPU3D::CmdFIFOEntry GPU3D::CmdFIFOReadInline() noexcept
+[[gnu::always_inline]] inline GPU3D::CmdFIFOEntry GPU3D::CmdFIFORead() noexcept
 {
     CmdFIFOEntry ret = CmdPIPE.Read();
 
@@ -1823,12 +1823,475 @@ void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
     return ret;
 }
 
-GPU3D::CmdFIFOEntry GPU3D::CmdFIFORead() noexcept
+// The commands with at most one parameter that RunCommand doesn't handle itself.
+[[gnu::noinline]] void GPU3D::RunOtherCommand(u8 command, u32 param) noexcept
 {
-    return CmdFIFOReadInline();
+    switch (command)
+    {
+    case 0x10: // matrix mode
+        VertexPipelineCmdDelayed4();
+        MatrixMode = param & 0x3;
+        break;
+
+    case 0x11: // push matrix
+        if (VertexIdLog) VertexIdLog->OnMatrixCommand(command, &param, *this);
+        VertexPipelineCmdDelayed4();
+        NumPushPopCommands--;
+        if (MatrixMode == 0)
+        {
+            if (ProjMatrixStackPointer > 0) GXStat |= (1<<15);
+
+            memcpy(ProjMatrixStack, ProjMatrix, 16*4);
+            ProjMatrixStackPointer++;
+            ProjMatrixStackPointer &= 0x1;
+        }
+        else if (MatrixMode == 3)
+        {
+            if (TexMatrixStackPointer > 0) GXStat |= (1<<15);
+
+            memcpy(TexMatrixStack, TexMatrix, 16*4);
+            TexMatrixStackPointer++;
+            TexMatrixStackPointer &= 0x1;
+        }
+        else
+        {
+            if (PosMatrixStackPointer > 30) GXStat |= (1<<15);
+
+            memcpy(PosMatrixStack[PosMatrixStackPointer & 0x1F], PosMatrix, 16*4);
+            memcpy(VecMatrixStack[PosMatrixStackPointer & 0x1F], VecMatrix, 16*4);
+            PosMatrixStackPointer++;
+            PosMatrixStackPointer &= 0x3F;
+        }
+        AddCycles(16);
+        break;
+
+    case 0x12: // pop matrix
+        if (VertexIdLog) VertexIdLog->OnMatrixCommand(command, &param, *this);
+        VertexPipelineCmdDelayed4();
+        NumPushPopCommands--;
+        if (MatrixMode == 0)
+        {
+            if (ProjMatrixStackPointer == 0) GXStat |= (1<<15);
+
+            ProjMatrixStackPointer--;
+            ProjMatrixStackPointer &= 0x1;
+            memcpy(ProjMatrix, ProjMatrixStack, 16*4);
+            ClipMatrixDirty = true;
+            AddCycles(35);
+        }
+        else if (MatrixMode == 3)
+        {
+            if (TexMatrixStackPointer == 0) GXStat |= (1<<15);
+
+            TexMatrixStackPointer--;
+            TexMatrixStackPointer &= 0x1;
+            memcpy(TexMatrix, TexMatrixStack, 16*4);
+            AddCycles(17);
+        }
+        else
+        {
+            s32 offset = (s32)(param << 26) >> 26;
+            PosMatrixStackPointer -= offset;
+            PosMatrixStackPointer &= 0x3F;
+
+            if (PosMatrixStackPointer > 30) GXStat |= (1<<15);
+
+            memcpy(PosMatrix, PosMatrixStack[PosMatrixStackPointer & 0x1F], 16*4);
+            memcpy(VecMatrix, VecMatrixStack[PosMatrixStackPointer & 0x1F], 16*4);
+            ClipMatrixDirty = true;
+            AddCycles(35);
+        }
+        break;
+
+    case 0x13: // store matrix
+        if (VertexIdLog) VertexIdLog->OnMatrixCommand(command, &param, *this);
+        VertexPipelineCmdDelayed4();
+        if (MatrixMode == 0)
+        {
+            memcpy(ProjMatrixStack, ProjMatrix, 16*4);
+        }
+        else if (MatrixMode == 3)
+        {
+            memcpy(TexMatrixStack, TexMatrix, 16*4);
+        }
+        else
+        {
+            u32 addr = param & 0x1F;
+            if (addr > 30) GXStat |= (1<<15);
+
+            memcpy(PosMatrixStack[addr], PosMatrix, 16*4);
+            memcpy(VecMatrixStack[addr], VecMatrix, 16*4);
+        }
+        AddCycles(16);
+        break;
+
+    case 0x14: // restore matrix
+        if (VertexIdLog) VertexIdLog->OnMatrixCommand(command, &param, *this);
+        VertexPipelineCmdDelayed4();
+        if (MatrixMode == 0)
+        {
+            memcpy(ProjMatrix, ProjMatrixStack, 16*4);
+            ClipMatrixDirty = true;
+            AddCycles(35);
+        }
+        else if (MatrixMode == 3)
+        {
+            memcpy(TexMatrix, TexMatrixStack, 16*4);
+            AddCycles(17);
+        }
+        else
+        {
+            u32 addr = param & 0x1F;
+            if (addr > 30) GXStat |= (1<<15);
+
+            memcpy(PosMatrix, PosMatrixStack[addr], 16*4);
+            memcpy(VecMatrix, VecMatrixStack[addr], 16*4);
+            ClipMatrixDirty = true;
+            AddCycles(35);
+        }
+        break;
+
+    case 0x15: // identity
+        if (VertexIdLog) VertexIdLog->OnMatrixCommand(command, &param, *this);
+        VertexPipelineCmdDelayed4();
+        if (MatrixMode == 0)
+        {
+            MatrixLoadIdentity(ProjMatrix);
+            ClipMatrixDirty = true;
+            AddCycles(18);
+        }
+        else if (MatrixMode == 3)
+            MatrixLoadIdentity(TexMatrix);
+        else
+        {
+            MatrixLoadIdentity(PosMatrix);
+            if (MatrixMode == 2)
+                MatrixLoadIdentity(VecMatrix);
+            ClipMatrixDirty = true;
+            AddCycles(18);
+        }
+        break;
+
+    case 0x29: // polygon attributes
+        VertexPipelineCmdDelayed8();
+        PolygonAttr = param;
+        break;
+
+    case 0x2A: // texture param
+        VertexPipelineCmdDelayed8();
+        TexParam = param;
+        break;
+
+    case 0x2B: // texture palette
+        VertexPipelineCmdDelayed8();
+        TexPalette = param & 0x1FFF;
+        break;
+
+    case 0x30: // diffuse/ambient material
+        VertexPipelineCmdDelayed6();
+        MatDiffuse[0] = param & 0x1F;
+        MatDiffuse[1] = (param >> 5) & 0x1F;
+        MatDiffuse[2] = (param >> 10) & 0x1F;
+        MatAmbient[0] = (param >> 16) & 0x1F;
+        MatAmbient[1] = (param >> 21) & 0x1F;
+        MatAmbient[2] = (param >> 26) & 0x1F;
+        if (param & 0x8000)
+        {
+            VertexColor[0] = MatDiffuse[0];
+            VertexColor[1] = MatDiffuse[1];
+            VertexColor[2] = MatDiffuse[2];
+        }
+        AddCycles(3);
+        break;
+
+    case 0x31: // specular/emission material
+        VertexPipelineCmdDelayed6();
+        MatSpecular[0] = param & 0x1F;
+        MatSpecular[1] = (param >> 5) & 0x1F;
+        MatSpecular[2] = (param >> 10) & 0x1F;
+        MatEmission[0] = (param >> 16) & 0x1F;
+        MatEmission[1] = (param >> 21) & 0x1F;
+        MatEmission[2] = (param >> 26) & 0x1F;
+        UseShininessTable = (param & 0x8000) != 0;
+        AddCycles(3);
+        break;
+
+    case 0x32: // light direction
+        StallPolygonPipeline(8 + 1,  2); // 0x32 can run 6 cycles after a vertex
+        {
+            u32 l = param >> 30;
+            s16 dir[3];
+            dir[0] = (s16)((param & 0x000003FF) << 6) >> 6;
+            dir[1] = (s16)((param & 0x000FFC00) >> 4) >> 6;
+            dir[2] = (s16)((param & 0x3FF00000) >> 14) >> 6;
+            // the order of operations here is very specific: discard bottom 12 bits -> negate -> then sign extend to convert to 11 bit signed int
+            // except for when used to calculate the specular reciprocal; then it's: sign extend -> discard lsb -> negate.
+            LightDirection[l][0] = (-((dir[0]*VecMatrix[0] + dir[1]*VecMatrix[4] + dir[2]*VecMatrix[8] ) >> 12) << 21) >> 21;
+            LightDirection[l][1] = (-((dir[0]*VecMatrix[1] + dir[1]*VecMatrix[5] + dir[2]*VecMatrix[9] ) >> 12) << 21) >> 21;
+            LightDirection[l][2] = (-((dir[0]*VecMatrix[2] + dir[1]*VecMatrix[6] + dir[2]*VecMatrix[10]) >> 12) << 21) >> 21;
+            s32 den =              -(((dir[0]*VecMatrix[2] + dir[1]*VecMatrix[6] + dir[2]*VecMatrix[10]) << 9) >> 21) + (1<<9);
+
+            if (den == 0) SpecRecip[l] = 0;
+            else SpecRecip[l] = (1<<18) / den;
+        }
+        AddCycles(5);
+        break;
+
+    case 0x33: // light color
+        VertexPipelineCmdDelayed8();
+        {
+            u32 l = param >> 30;
+            LightColor[l][0] = param & 0x1F;
+            LightColor[l][1] = (param >> 5) & 0x1F;
+            LightColor[l][2] = (param >> 10) & 0x1F;
+        }
+        AddCycles(1);
+        break;
+
+    case 0x50: // flush
+        VertexPipelineCmdDelayed4();
+        FlushRequest = 1;
+        FlushAttributes = param & 0x3;
+        CycleCount = 325;
+        // probably safe to just reset all pipelines
+        // but needs checked
+        VertexPipeline = 0;
+        NormalPipeline = 0;
+        PolygonPipeline = 0;
+        VertexSlotCounter = 0;
+        VertexSlotsFree = 1;
+        break;
+
+    case 0x60: // viewport x1,y1,x2,y2
+        VertexPipelineCmdDelayed8();
+        // note: viewport Y coordinates are upside-down
+        Viewport[0] = param & 0xFF;                             // x0
+        Viewport[1] = (191 - ((param >> 8) & 0xFF)) & 0xFF;     // y0
+        Viewport[2] = (param >> 16) & 0xFF;                     // x1
+        Viewport[3] = (191 - (param >> 24)) & 0xFF;             // y1
+        Viewport[4] = (Viewport[2] - Viewport[0] + 1) & 0x1FF;          // width
+        Viewport[5] = (Viewport[1] - Viewport[3] + 1) & 0xFF;           // height
+        SceneCameraDirty = true;
+        break;
+
+    case 0x72: // vec test
+        VertexPipelineCmdDelayed6();
+        NumTestCommands--;
+        VecTest(param);
+        break;
+
+    default:
+        VertexPipelineCmdDelayed4();
+        //printf("!! UNKNOWN GX COMMAND %02X %08X\n", command, param);
+        break;
+    }
 }
 
-// inlined into both of its callers, so that the emulator's only cost from replay is ExecuteCommand's check
+// The commands with more parameters but for vertices, once ExecParams has them all.
+[[gnu::noinline]] void GPU3D::RunLongCommand(u8 command) noexcept
+{
+    if (VertexIdLog) VertexIdLog->OnMatrixCommand(command, ExecParams, *this);
+
+    switch (command)
+    {
+    case 0x16: // load 4x4
+        if (MatrixMode == 0)
+        {
+            MatrixLoad4x4(ProjMatrix, (s32*)ExecParams);
+            ClipMatrixDirty = true;
+            AddCycles(18);
+        }
+        else if (MatrixMode == 3)
+        {
+            MatrixLoad4x4(TexMatrix, (s32*)ExecParams);
+            AddCycles(10);
+        }
+        else
+        {
+            MatrixLoad4x4(PosMatrix, (s32*)ExecParams);
+            if (MatrixMode == 2)
+                MatrixLoad4x4(VecMatrix, (s32*)ExecParams);
+            ClipMatrixDirty = true;
+            AddCycles(18);
+        }
+        break;
+
+    case 0x17: // load 4x3
+        if (MatrixMode == 0)
+        {
+            MatrixLoad4x3(ProjMatrix, (s32*)ExecParams);
+            ClipMatrixDirty = true;
+            AddCycles(18);
+        }
+        else if (MatrixMode == 3)
+        {
+            MatrixLoad4x3(TexMatrix, (s32*)ExecParams);
+            AddCycles(7);
+        }
+        else
+        {
+            MatrixLoad4x3(PosMatrix, (s32*)ExecParams);
+            if (MatrixMode == 2)
+                MatrixLoad4x3(VecMatrix, (s32*)ExecParams);
+            ClipMatrixDirty = true;
+            AddCycles(18);
+        }
+        break;
+
+    case 0x18: // mult 4x4
+        if (MatrixMode == 0)
+        {
+            MatrixMult4x4(ProjMatrix, (s32*)ExecParams);
+            ClipMatrixDirty = true;
+            AddCycles(35 - 16);
+        }
+        else if (MatrixMode == 3)
+        {
+            MatrixMult4x4(TexMatrix, (s32*)ExecParams);
+            AddCycles(33 - 16);
+        }
+        else
+        {
+            MatrixMult4x4(PosMatrix, (s32*)ExecParams);
+            if (MatrixMode == 2)
+            {
+                MatrixMult4x4(VecMatrix, (s32*)ExecParams);
+                AddCycles(35 + 30 - 16);
+            }
+            else AddCycles(35 - 16);
+            ClipMatrixDirty = true;
+        }
+        break;
+
+    case 0x19: // mult 4x3
+        if (MatrixMode == 0)
+        {
+            MatrixMult4x3(ProjMatrix, (s32*)ExecParams);
+            ClipMatrixDirty = true;
+            AddCycles(35 - 12);
+        }
+        else if (MatrixMode == 3)
+        {
+            MatrixMult4x3(TexMatrix, (s32*)ExecParams);
+            AddCycles(33 - 12);
+        }
+        else
+        {
+            MatrixMult4x3(PosMatrix, (s32*)ExecParams);
+            if (MatrixMode == 2)
+            {
+                MatrixMult4x3(VecMatrix, (s32*)ExecParams);
+                AddCycles(35 + 30 - 12);
+            }
+            else AddCycles(35 - 12);
+            ClipMatrixDirty = true;
+        }
+        break;
+
+    case 0x1A: // mult 3x3
+        if (MatrixMode == 0)
+        {
+            MatrixMult3x3(ProjMatrix, (s32*)ExecParams);
+            ClipMatrixDirty = true;
+            AddCycles(35 - 9);
+        }
+        else if (MatrixMode == 3)
+        {
+            MatrixMult3x3(TexMatrix, (s32*)ExecParams);
+            AddCycles(33 - 9);
+        }
+        else
+        {
+            MatrixMult3x3(PosMatrix, (s32*)ExecParams);
+            if (MatrixMode == 2)
+            {
+                MatrixMult3x3(VecMatrix, (s32*)ExecParams);
+                AddCycles(35 + 30 - 9);
+            }
+            else AddCycles(35 - 9);
+            ClipMatrixDirty = true;
+        }
+        break;
+
+    case 0x1B: // scale
+        if (MatrixMode == 0)
+        {
+            MatrixScale(ProjMatrix, (s32*)ExecParams);
+            ClipMatrixDirty = true;
+            AddCycles(35 - 3);
+        }
+        else if (MatrixMode == 3)
+        {
+            MatrixScale(TexMatrix, (s32*)ExecParams);
+            AddCycles(33 - 3);
+        }
+        else
+        {
+            MatrixScale(PosMatrix, (s32*)ExecParams);
+            ClipMatrixDirty = true;
+            AddCycles(35 - 3);
+        }
+        break;
+
+    case 0x1C: // translate
+        if (MatrixMode == 0)
+        {
+            MatrixTranslate(ProjMatrix, (s32*)ExecParams);
+            ClipMatrixDirty = true;
+            AddCycles(35 - 3);
+        }
+        else if (MatrixMode == 3)
+        {
+            MatrixTranslate(TexMatrix, (s32*)ExecParams);
+            AddCycles(33 - 3);
+        }
+        else
+        {
+            MatrixTranslate(PosMatrix, (s32*)ExecParams);
+            if (MatrixMode == 2)
+            {
+                MatrixTranslate(VecMatrix, (s32*)ExecParams);
+                AddCycles(35 + 30 - 3);
+            }
+            else AddCycles(35 - 3);
+            ClipMatrixDirty = true;
+        }
+        break;
+
+    case 0x34: // shininess table
+        {
+            for (int i = 0; i < 128; i += 4)
+            {
+                u32 val = ExecParams[i >> 2];
+                ShininessTable[i + 0] = val & 0xFF;
+                ShininessTable[i + 1] = (val >> 8) & 0xFF;
+                ShininessTable[i + 2] = (val >> 16) & 0xFF;
+                ShininessTable[i + 3] = val >> 24;
+            }
+        }
+        break;
+
+    case 0x71: // pos test
+        NumTestCommands -= 2;
+        CurVertex[0] = ExecParams[0] & 0xFFFF;
+        CurVertex[1] = ExecParams[0] >> 16;
+        CurVertex[2] = ExecParams[1] & 0xFFFF;
+        PosTest();
+        break;
+
+    case 0x70: // box test
+        NumTestCommands -= 3;
+        BoxTest(ExecParams);
+        if (WideCheck) { WideCheckBoxTests++; WideCheckBoxHits += (GXStat >> 1) & 1; }
+        if (VertexIdLog) VertexIdLog->OnBoxTest(GXStat & (1<<1));
+        break;
+
+    default:
+        __builtin_unreachable();
+    }
+}
+
+// Only the most frequent commands are in here: with all of them, Run set up addresses for each one on every call.
 [[gnu::always_inline]] inline void GPU3D::RunCommand(CmdFIFOEntry entry) noexcept
 {
     //printf("FIFO: processing %02X %08X. Levels: FIFO=%d, PIPE=%d\n", entry.Command, entry.Param, CmdFIFO->Level(), CmdPIPE->Level());
@@ -1846,150 +2309,6 @@ GPU3D::CmdFIFOEntry GPU3D::CmdFIFORead() noexcept
 
         switch (entry.Command)
         {
-        case 0x10: // matrix mode
-            VertexPipelineCmdDelayed4();
-            MatrixMode = entry.Param & 0x3;
-            break;
-
-        case 0x11: // push matrix
-            if (VertexIdLog) VertexIdLog->OnMatrixCommand(entry.Command, &entry.Param, *this);
-            VertexPipelineCmdDelayed4();
-            NumPushPopCommands--;
-            if (MatrixMode == 0)
-            {
-                if (ProjMatrixStackPointer > 0) GXStat |= (1<<15);
-
-                memcpy(ProjMatrixStack, ProjMatrix, 16*4);
-                ProjMatrixStackPointer++;
-                ProjMatrixStackPointer &= 0x1;
-            }
-            else if (MatrixMode == 3)
-            {
-                if (TexMatrixStackPointer > 0) GXStat |= (1<<15);
-
-                memcpy(TexMatrixStack, TexMatrix, 16*4);
-                TexMatrixStackPointer++;
-                TexMatrixStackPointer &= 0x1;
-            }
-            else
-            {
-                if (PosMatrixStackPointer > 30) GXStat |= (1<<15);
-
-                memcpy(PosMatrixStack[PosMatrixStackPointer & 0x1F], PosMatrix, 16*4);
-                memcpy(VecMatrixStack[PosMatrixStackPointer & 0x1F], VecMatrix, 16*4);
-                PosMatrixStackPointer++;
-                PosMatrixStackPointer &= 0x3F;
-            }
-            AddCycles(16);
-            break;
-
-        case 0x12: // pop matrix
-            if (VertexIdLog) VertexIdLog->OnMatrixCommand(entry.Command, &entry.Param, *this);
-            VertexPipelineCmdDelayed4();
-            NumPushPopCommands--;
-            if (MatrixMode == 0)
-            {
-                if (ProjMatrixStackPointer == 0) GXStat |= (1<<15);
-
-                ProjMatrixStackPointer--;
-                ProjMatrixStackPointer &= 0x1;
-                memcpy(ProjMatrix, ProjMatrixStack, 16*4);
-                ClipMatrixDirty = true;
-                AddCycles(35);
-            }
-            else if (MatrixMode == 3)
-            {
-                if (TexMatrixStackPointer == 0) GXStat |= (1<<15);
-
-                TexMatrixStackPointer--;
-                TexMatrixStackPointer &= 0x1;
-                memcpy(TexMatrix, TexMatrixStack, 16*4);
-                AddCycles(17);
-            }
-            else
-            {
-                s32 offset = (s32)(entry.Param << 26) >> 26;
-                PosMatrixStackPointer -= offset;
-                PosMatrixStackPointer &= 0x3F;
-
-                if (PosMatrixStackPointer > 30) GXStat |= (1<<15);
-
-                memcpy(PosMatrix, PosMatrixStack[PosMatrixStackPointer & 0x1F], 16*4);
-                memcpy(VecMatrix, VecMatrixStack[PosMatrixStackPointer & 0x1F], 16*4);
-                ClipMatrixDirty = true;
-                AddCycles(35);
-            }
-            break;
-
-        case 0x13: // store matrix
-            if (VertexIdLog) VertexIdLog->OnMatrixCommand(entry.Command, &entry.Param, *this);
-            VertexPipelineCmdDelayed4();
-            if (MatrixMode == 0)
-            {
-                memcpy(ProjMatrixStack, ProjMatrix, 16*4);
-            }
-            else if (MatrixMode == 3)
-            {
-                memcpy(TexMatrixStack, TexMatrix, 16*4);
-            }
-            else
-            {
-                u32 addr = entry.Param & 0x1F;
-                if (addr > 30) GXStat |= (1<<15);
-
-                memcpy(PosMatrixStack[addr], PosMatrix, 16*4);
-                memcpy(VecMatrixStack[addr], VecMatrix, 16*4);
-            }
-            AddCycles(16);
-            break;
-
-        case 0x14: // restore matrix
-            if (VertexIdLog) VertexIdLog->OnMatrixCommand(entry.Command, &entry.Param, *this);
-            VertexPipelineCmdDelayed4();
-            if (MatrixMode == 0)
-            {
-                memcpy(ProjMatrix, ProjMatrixStack, 16*4);
-                ClipMatrixDirty = true;
-                AddCycles(35);
-            }
-            else if (MatrixMode == 3)
-            {
-                memcpy(TexMatrix, TexMatrixStack, 16*4);
-                AddCycles(17);
-            }
-            else
-            {
-                u32 addr = entry.Param & 0x1F;
-                if (addr > 30) GXStat |= (1<<15);
-
-                memcpy(PosMatrix, PosMatrixStack[addr], 16*4);
-                memcpy(VecMatrix, VecMatrixStack[addr], 16*4);
-                ClipMatrixDirty = true;
-                AddCycles(35);
-            }
-            break;
-
-        case 0x15: // identity
-            if (VertexIdLog) VertexIdLog->OnMatrixCommand(entry.Command, &entry.Param, *this);
-            VertexPipelineCmdDelayed4();
-            if (MatrixMode == 0)
-            {
-                MatrixLoadIdentity(ProjMatrix);
-                ClipMatrixDirty = true;
-                AddCycles(18);
-            }
-            else if (MatrixMode == 3)
-                MatrixLoadIdentity(TexMatrix);
-            else
-            {
-                MatrixLoadIdentity(PosMatrix);
-                if (MatrixMode == 2)
-                    MatrixLoadIdentity(VecMatrix);
-                ClipMatrixDirty = true;
-                AddCycles(18);
-            }
-            break;
-
         case 0x20: // vertex color
             VertexPipelineCmdDelayed6();
             {
@@ -2064,82 +2383,6 @@ GPU3D::CmdFIFOEntry GPU3D::CmdFIFORead() noexcept
             SubmitVertex();
             break;
 
-        case 0x29: // polygon attributes
-            VertexPipelineCmdDelayed8();
-            PolygonAttr = entry.Param;
-            break;
-
-        case 0x2A: // texture param
-            VertexPipelineCmdDelayed8();
-            TexParam = entry.Param;
-            break;
-
-        case 0x2B: // texture palette
-            VertexPipelineCmdDelayed8();
-            TexPalette = entry.Param & 0x1FFF;
-            break;
-
-        case 0x30: // diffuse/ambient material
-            VertexPipelineCmdDelayed6();
-            MatDiffuse[0] = entry.Param & 0x1F;
-            MatDiffuse[1] = (entry.Param >> 5) & 0x1F;
-            MatDiffuse[2] = (entry.Param >> 10) & 0x1F;
-            MatAmbient[0] = (entry.Param >> 16) & 0x1F;
-            MatAmbient[1] = (entry.Param >> 21) & 0x1F;
-            MatAmbient[2] = (entry.Param >> 26) & 0x1F;
-            if (entry.Param & 0x8000)
-            {
-                VertexColor[0] = MatDiffuse[0];
-                VertexColor[1] = MatDiffuse[1];
-                VertexColor[2] = MatDiffuse[2];
-            }
-            AddCycles(3);
-            break;
-
-        case 0x31: // specular/emission material
-            VertexPipelineCmdDelayed6();
-            MatSpecular[0] = entry.Param & 0x1F;
-            MatSpecular[1] = (entry.Param >> 5) & 0x1F;
-            MatSpecular[2] = (entry.Param >> 10) & 0x1F;
-            MatEmission[0] = (entry.Param >> 16) & 0x1F;
-            MatEmission[1] = (entry.Param >> 21) & 0x1F;
-            MatEmission[2] = (entry.Param >> 26) & 0x1F;
-            UseShininessTable = (entry.Param & 0x8000) != 0;
-            AddCycles(3);
-            break;
-
-        case 0x32: // light direction
-            StallPolygonPipeline(8 + 1,  2); // 0x32 can run 6 cycles after a vertex
-            {
-                u32 l = entry.Param >> 30;
-                s16 dir[3];
-                dir[0] = (s16)((entry.Param & 0x000003FF) << 6) >> 6;
-                dir[1] = (s16)((entry.Param & 0x000FFC00) >> 4) >> 6;
-                dir[2] = (s16)((entry.Param & 0x3FF00000) >> 14) >> 6;
-                // the order of operations here is very specific: discard bottom 12 bits -> negate -> then sign extend to convert to 11 bit signed int
-                // except for when used to calculate the specular reciprocal; then it's: sign extend -> discard lsb -> negate.
-                LightDirection[l][0] = (-((dir[0]*VecMatrix[0] + dir[1]*VecMatrix[4] + dir[2]*VecMatrix[8] ) >> 12) << 21) >> 21;
-                LightDirection[l][1] = (-((dir[0]*VecMatrix[1] + dir[1]*VecMatrix[5] + dir[2]*VecMatrix[9] ) >> 12) << 21) >> 21;
-                LightDirection[l][2] = (-((dir[0]*VecMatrix[2] + dir[1]*VecMatrix[6] + dir[2]*VecMatrix[10]) >> 12) << 21) >> 21;
-                s32 den =              -(((dir[0]*VecMatrix[2] + dir[1]*VecMatrix[6] + dir[2]*VecMatrix[10]) << 9) >> 21) + (1<<9);
-
-                if (den == 0) SpecRecip[l] = 0;
-                else SpecRecip[l] = (1<<18) / den;
-            }
-            AddCycles(5);
-            break;
-
-        case 0x33: // light color
-            VertexPipelineCmdDelayed8();
-            {
-                u32 l = entry.Param >> 30;
-                LightColor[l][0] = entry.Param & 0x1F;
-                LightColor[l][1] = (entry.Param >> 5) & 0x1F;
-                LightColor[l][2] = (entry.Param >> 10) & 0x1F;
-            }
-            AddCycles(1);
-            break;
-
         case 0x40: // begin polygons
             StallPolygonPipeline(1, 0);
             // TODO: check if there was a polygon being defined but incomplete
@@ -2161,41 +2404,8 @@ GPU3D::CmdFIFOEntry GPU3D::CmdFIFORead() noexcept
             // no-op commands
             break;
 
-        case 0x50: // flush
-            VertexPipelineCmdDelayed4();
-            FlushRequest = 1;
-            FlushAttributes = entry.Param & 0x3;
-            CycleCount = 325;
-            // probably safe to just reset all pipelines
-            // but needs checked
-            VertexPipeline = 0;
-            NormalPipeline = 0;
-            PolygonPipeline = 0;
-            VertexSlotCounter = 0;
-            VertexSlotsFree = 1;
-            break;
-
-        case 0x60: // viewport x1,y1,x2,y2
-            VertexPipelineCmdDelayed8();
-            // note: viewport Y coordinates are upside-down
-            Viewport[0] = entry.Param & 0xFF;                             // x0
-            Viewport[1] = (191 - ((entry.Param >> 8) & 0xFF)) & 0xFF;     // y0
-            Viewport[2] = (entry.Param >> 16) & 0xFF;                     // x1
-            Viewport[3] = (191 - (entry.Param >> 24)) & 0xFF;             // y1
-            Viewport[4] = (Viewport[2] - Viewport[0] + 1) & 0x1FF;          // width
-            Viewport[5] = (Viewport[1] - Viewport[3] + 1) & 0xFF;           // height
-            SceneCameraDirty = true;
-            break;
-
-        case 0x72: // vec test
-            VertexPipelineCmdDelayed6();
-            NumTestCommands--;
-            VecTest(entry.Param);
-            break;
-
         default:
-            VertexPipelineCmdDelayed4();
-            //printf("!! UNKNOWN GX COMMAND %02X %08X\n", entry.Command, entry.Param);
+            RunOtherCommand(entry.Command, entry.Param);
             break;
         }
     }
@@ -2231,222 +2441,18 @@ GPU3D::CmdFIFOEntry GPU3D::CmdFIFORead() noexcept
 
                 ExecParamCount = 0;
 
-                if (VertexIdLog) VertexIdLog->OnMatrixCommand(entry.Command, ExecParams, *this);
-
-                switch (entry.Command)
+                if (entry.Command == 0x23) // full vertex
                 {
-                case 0x16: // load 4x4
-                    if (MatrixMode == 0)
-                    {
-                        MatrixLoad4x4(ProjMatrix, (s32*)ExecParams);
-                        ClipMatrixDirty = true;
-                        AddCycles(18);
-                    }
-                    else if (MatrixMode == 3)
-                    {
-                        MatrixLoad4x4(TexMatrix, (s32*)ExecParams);
-                        AddCycles(10);
-                    }
-                    else
-                    {
-                        MatrixLoad4x4(PosMatrix, (s32*)ExecParams);
-                        if (MatrixMode == 2)
-                            MatrixLoad4x4(VecMatrix, (s32*)ExecParams);
-                        ClipMatrixDirty = true;
-                        AddCycles(18);
-                    }
-                    break;
-
-                case 0x17: // load 4x3
-                    if (MatrixMode == 0)
-                    {
-                        MatrixLoad4x3(ProjMatrix, (s32*)ExecParams);
-                        ClipMatrixDirty = true;
-                        AddCycles(18);
-                    }
-                    else if (MatrixMode == 3)
-                    {
-                        MatrixLoad4x3(TexMatrix, (s32*)ExecParams);
-                        AddCycles(7);
-                    }
-                    else
-                    {
-                        MatrixLoad4x3(PosMatrix, (s32*)ExecParams);
-                        if (MatrixMode == 2)
-                            MatrixLoad4x3(VecMatrix, (s32*)ExecParams);
-                        ClipMatrixDirty = true;
-                        AddCycles(18);
-                    }
-                    break;
-
-                case 0x18: // mult 4x4
-                    if (MatrixMode == 0)
-                    {
-                        MatrixMult4x4(ProjMatrix, (s32*)ExecParams);
-                        ClipMatrixDirty = true;
-                        AddCycles(35 - 16);
-                    }
-                    else if (MatrixMode == 3)
-                    {
-                        MatrixMult4x4(TexMatrix, (s32*)ExecParams);
-                        AddCycles(33 - 16);
-                    }
-                    else
-                    {
-                        MatrixMult4x4(PosMatrix, (s32*)ExecParams);
-                        if (MatrixMode == 2)
-                        {
-                            MatrixMult4x4(VecMatrix, (s32*)ExecParams);
-                            AddCycles(35 + 30 - 16);
-                        }
-                        else AddCycles(35 - 16);
-                        ClipMatrixDirty = true;
-                    }
-                    break;
-
-                case 0x19: // mult 4x3
-                    if (MatrixMode == 0)
-                    {
-                        MatrixMult4x3(ProjMatrix, (s32*)ExecParams);
-                        ClipMatrixDirty = true;
-                        AddCycles(35 - 12);
-                    }
-                    else if (MatrixMode == 3)
-                    {
-                        MatrixMult4x3(TexMatrix, (s32*)ExecParams);
-                        AddCycles(33 - 12);
-                    }
-                    else
-                    {
-                        MatrixMult4x3(PosMatrix, (s32*)ExecParams);
-                        if (MatrixMode == 2)
-                        {
-                            MatrixMult4x3(VecMatrix, (s32*)ExecParams);
-                            AddCycles(35 + 30 - 12);
-                        }
-                        else AddCycles(35 - 12);
-                        ClipMatrixDirty = true;
-                    }
-                    break;
-
-                case 0x1A: // mult 3x3
-                    if (MatrixMode == 0)
-                    {
-                        MatrixMult3x3(ProjMatrix, (s32*)ExecParams);
-                        ClipMatrixDirty = true;
-                        AddCycles(35 - 9);
-                    }
-                    else if (MatrixMode == 3)
-                    {
-                        MatrixMult3x3(TexMatrix, (s32*)ExecParams);
-                        AddCycles(33 - 9);
-                    }
-                    else
-                    {
-                        MatrixMult3x3(PosMatrix, (s32*)ExecParams);
-                        if (MatrixMode == 2)
-                        {
-                            MatrixMult3x3(VecMatrix, (s32*)ExecParams);
-                            AddCycles(35 + 30 - 9);
-                        }
-                        else AddCycles(35 - 9);
-                        ClipMatrixDirty = true;
-                    }
-                    break;
-
-                case 0x1B: // scale
-                    if (MatrixMode == 0)
-                    {
-                        MatrixScale(ProjMatrix, (s32*)ExecParams);
-                        ClipMatrixDirty = true;
-                        AddCycles(35 - 3);
-                    }
-                    else if (MatrixMode == 3)
-                    {
-                        MatrixScale(TexMatrix, (s32*)ExecParams);
-                        AddCycles(33 - 3);
-                    }
-                    else
-                    {
-                        MatrixScale(PosMatrix, (s32*)ExecParams);
-                        ClipMatrixDirty = true;
-                        AddCycles(35 - 3);
-                    }
-                    break;
-
-                case 0x1C: // translate
-                    if (MatrixMode == 0)
-                    {
-                        MatrixTranslate(ProjMatrix, (s32*)ExecParams);
-                        ClipMatrixDirty = true;
-                        AddCycles(35 - 3);
-                    }
-                    else if (MatrixMode == 3)
-                    {
-                        MatrixTranslate(TexMatrix, (s32*)ExecParams);
-                        AddCycles(33 - 3);
-                    }
-                    else
-                    {
-                        MatrixTranslate(PosMatrix, (s32*)ExecParams);
-                        if (MatrixMode == 2)
-                        {
-                            MatrixTranslate(VecMatrix, (s32*)ExecParams);
-                            AddCycles(35 + 30 - 3);
-                        }
-                        else AddCycles(35 - 3);
-                        ClipMatrixDirty = true;
-                    }
-                    break;
-
-                case 0x23: // full vertex
                     CurVertex[0] = ExecParams[0] & 0xFFFF;
                     CurVertex[1] = ExecParams[0] >> 16;
                     CurVertex[2] = ExecParams[1] & 0xFFFF;
                     SubmitVertex();
-                    break;
-
-                case 0x34: // shininess table
-                    {
-                        for (int i = 0; i < 128; i += 4)
-                        {
-                            u32 val = ExecParams[i >> 2];
-                            ShininessTable[i + 0] = val & 0xFF;
-                            ShininessTable[i + 1] = (val >> 8) & 0xFF;
-                            ShininessTable[i + 2] = (val >> 16) & 0xFF;
-                            ShininessTable[i + 3] = val >> 24;
-                        }
-                    }
-                    break;
-
-                case 0x71: // pos test
-                    NumTestCommands -= 2;
-                    CurVertex[0] = ExecParams[0] & 0xFFFF;
-                    CurVertex[1] = ExecParams[0] >> 16;
-                    CurVertex[2] = ExecParams[1] & 0xFFFF;
-                    PosTest();
-                    break;
-
-                case 0x70: // box test
-                    NumTestCommands -= 3;
-                    BoxTest(ExecParams);
-                    if (WideCheck) { WideCheckBoxTests++; WideCheckBoxHits += (GXStat >> 1) & 1; }
-                    if (VertexIdLog) VertexIdLog->OnBoxTest(GXStat & (1<<1));
-                    break;
-
-                default:
-                    __builtin_unreachable();
                 }
+                else
+                    RunLongCommand(entry.Command);
             }
         }
     }
-}
-
-void GPU3D::ExecuteCommand() noexcept
-{
-    CmdFIFOEntry entry = CmdFIFORead();
-    if (HalfCam) HalfCam->Record(entry.Command, entry.Param);
-    RunCommand(entry);
 }
 
 void GPU3D::ReplayEntry(u8 command, u32 param) noexcept
@@ -2484,32 +2490,35 @@ void GPU3D::FinishWork(s32 cycles) noexcept
 
 void GPU3D::Run() noexcept
 {
-    if (!GeometryEnabled || FlushRequest ||
-        (CmdPIPE.IsEmpty() && !(GXStat & (1<<27))))
-    {
+    if (IsIdle())
         Timestamp = NDS.ARM9Timestamp >> NDS.ARM9ClockShift;
-        return;
-    }
+    else
+        RunBusy();
+}
 
+void GPU3D::RunBusy() noexcept
+{
     s32 cycles = (NDS.ARM9Timestamp >> NDS.ARM9ClockShift) - Timestamp;
     CycleCount -= cycles;
     Timestamp = NDS.ARM9Timestamp >> NDS.ARM9ClockShift;
 
-    if (CycleCount <= 0)
+    // never changes in here
+    const u32 isRecording = HalfCam != nullptr;
+    while (CycleCount <= 0 && !CmdPIPE.IsEmpty())
     {
-        while (CycleCount <= 0 && !CmdPIPE.IsEmpty())
+        // both bits are usually clear already
+        if ((GXStat & ((1<<14) | (1<<0))) | isRecording) [[unlikely]]
         {
-            // both bits are usually clear already
-            if (GXStat & ((1<<14) | (1<<0))) [[unlikely]]
+            if (NumPushPopCommands == 0) GXStat &= ~(1<<14);
+            if (NumTestCommands == 0)    GXStat &= ~(1<<0);
+            if (HalfCam)
             {
-                if (NumPushPopCommands == 0) GXStat &= ~(1<<14);
-                if (NumTestCommands == 0)    GXStat &= ~(1<<0);
+                const CmdFIFOEntry next = CmdPIPE.Peek();
+                HalfCam->Record(next.Command, next.Param);
             }
-
-            CmdFIFOEntry entry = CmdFIFOReadInline();
-            if (HalfCam) [[unlikely]] HalfCam->Record(entry.Command, entry.Param);
-            RunCommand(entry);
         }
+
+        RunCommand(CmdFIFORead());
     }
 
     if (CycleCount <= 0 && CmdPIPE.IsEmpty())

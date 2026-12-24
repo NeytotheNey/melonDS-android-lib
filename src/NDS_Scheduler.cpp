@@ -90,9 +90,7 @@ void NDS::SkipHaltedSlices()
         return;
     if (HaltInterrupted(0) || HaltInterrupted(1))
         return;
-    // the condition under which GPU3D::Run only sets its timestamp
-    const GPU3D& gx = GPU.GPU3D;
-    if (gx.GeometryEnabled && !gx.FlushRequest && (!gx.CmdPIPE.IsEmpty() || (gx.GXStat & (1<<27))))
+    if (!GPU.GPU3D.IsIdle())
         return;
     if (ARM9Timestamp != (SysTimestamp << ARM9ClockShift) || ARM7Timestamp != SysTimestamp)
         return;
@@ -309,7 +307,11 @@ u32 NDS::RunFrame()
                 }
 
                 RunTimers(0);
-                GPU.GPU3D.Run();
+                // GPU3D::Run without a call for most slices, where it has nothing to do
+                if (GPU.GPU3D.IsIdle())
+                    GPU.GPU3D.Timestamp = ARM9Timestamp >> ARM9ClockShift;
+                else
+                    GPU.GPU3D.RunBusy();
 
                 target = ARM9Timestamp >> ARM9ClockShift;
                 CurCPU = 1;
