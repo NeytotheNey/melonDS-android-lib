@@ -48,6 +48,8 @@ add_library(core STATIC
     GPU3D_Soft.cpp
     GPU3D_Texcache.cpp
     GPU3D_Texcache.h
+    GPU3D_TexUpscale.cpp
+    GPU3D_TexUpscale.h
     GPU3D_HalfCamera.cpp
     GPU3D_HalfCamera.h
     GPU3D_VertexId.cpp
@@ -89,6 +91,7 @@ add_library(core STATIC
     sha1/sha1.c
     tiny-AES-c/aes.c
     xxhash/xxhash.c
+    xbrz/xbrz.cpp
 
     blip-buf/blip_buf.c)
 
@@ -279,6 +282,11 @@ if (NOT MSVC)
     target_compile_options(core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof>")
     # These warnings are excessive, and are only triggered in the ARMJIT code
     # (which is fundamentally non-portable, so this is fine)
+endif()
+
+if (NOT MSVC)
+    # xBRZ reads a 4x4 kernel through a reference to a 3x3 one
+    set_source_files_properties(xbrz/xbrz.cpp PROPERTIES COMPILE_OPTIONS -fno-strict-aliasing)
 endif()
 
 # Fix xxhash compile errors when using -Og
