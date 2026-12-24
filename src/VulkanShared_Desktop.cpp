@@ -474,6 +474,12 @@ bool VulkanSharing::MatchesGL(const VulkanApi& vk, VkPhysicalDevice physical)
     return !memcmp(id.deviceUUID, uuid, sizeof(uuid)) || (id.deviceLUIDValid && !memcmp(id.deviceLUID, luid, sizeof(luid)));
 }
 
+const char* VulkanSharing::FindMissing()
+{
+    // WGL has no functions without a context and the extensions are the context's on Linux too, so MissingGLExtension and New find out
+    return nullptr;
+}
+
 // Looks at one pixel of a blit of the whole native size, as Mesa's rounding between the two texels depends on the blit's shape.
 VkOffset2D VulkanSharing::BlitTexel(int scale)
 {

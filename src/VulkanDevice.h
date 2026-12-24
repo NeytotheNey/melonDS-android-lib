@@ -109,7 +109,7 @@ class VulkanDevice
 public:
     // Null when any part is missing, which is logged; with ShareWithGL the GL context has to be current.
     static std::unique_ptr<VulkanDevice> New(const VulkanDeviceOptions& options);
-    // Whether some GPU here can run the renderer: any thread, no GL context, takes up to a few hundred ms, and the caller keeps the answer.
+    // Whether the renderer can run here, as far as that shows without a GL context: any thread, up to a few hundred ms, the caller keeps the answer.
     static bool IsSupported();
     // Leaves everything in place when CanDestroy is false.
     ~VulkanDevice();
