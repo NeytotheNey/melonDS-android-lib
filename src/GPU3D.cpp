@@ -24,6 +24,7 @@
 #include "GPU.h"
 #include "WideMelon.h"
 #include "FIFO.h"
+#include "GLThread.h"
 #include "GPU3D_Soft.h"
 #include "Platform.h"
 #include "GPU3D.h"
@@ -467,6 +468,10 @@ void GPU3D::Reset() noexcept
 
 void GPU3D::SetEnabled(bool geometry, bool rendering) noexcept
 {
+    // a queued render job reads the state cleared below
+    if (!rendering && NDS.GPU.GLWorker)
+        NDS.GPU.GLWorker->Wait(GLThread::Reason_State);
+
     // The engine going off empties the scene, so the last image cannot stand as identical; draw the empty scene once.
     if (!rendering && RenderingEnabled)
         MarkRenderStateReplaced();

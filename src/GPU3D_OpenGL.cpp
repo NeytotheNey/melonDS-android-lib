@@ -26,6 +26,7 @@
 #include <cmath>
 #include "NDS.h"
 #include "GPU.h"
+#include "GPU_Shadow2D.h"
 #include "GPU3D_OpenGL_shaders.h"
 #include "GPU3D_ComputeStats.h"
 #include "GPU3D_OpenGL_Internal.h"
@@ -369,6 +370,11 @@ GLRenderer::~GLRenderer()
 
 void GLRenderer::Reset(GPU& gpu)
 {
+    OnGLNow(GLThread::Reason_State, [&]() { ResetState(gpu); });
+}
+
+void GLRenderer::ResetState(GPU& gpu)
+{
     // Held wings, hi-res capture copies and the filtered 2D map belong to the old scene.
     CurGLCompositor.ResetWingHold();
     CurGLCompositor.ResetHiresCapture();
@@ -515,6 +521,24 @@ void GLRenderer::SetRenderSettings(bool betterpolygons, int scale) noexcept
 // GPU::OutputCap: the targets stay as they are, only the compositor's output follows the need
 void GLRenderer::SetOutputNeed(const GPU& gpu, int frontendNeed) noexcept
 {
+    if (!Worker)
+    {
+        ApplyOutputNeed(gpu, frontendNeed);
+        return;
+    }
+
+    // Only what can change the outcome or its log line waits for the thread, as this runs every frame.
+    const std::array<int, 12> asked = {1, frontendNeed, gpu.OutputCap, gpu.OutputCap3D, gpu.OutputCapNeed, gpu.OutputCapDeband,
+        gpu.HiresCapture, gpu.Filter2D, gpu.Shadow2D && gpu.Shadow2D->MayDraw(), WorkerFailedBits, ScaleFactor, TargetWidth};
+    if (asked == WorkerOutputNeed)
+        return;
+    WorkerOutputNeed = asked;
+    Worker->Run(GLThread::Reason_Target, [&]() { ApplyOutputNeed(gpu, frontendNeed); });
+    WorkerRunsHiresCapture = CurGLCompositor.RunsHiresCapture(gpu.HiresCaptureDebug);
+}
+
+void GLRenderer::ApplyOutputNeed(const GPU& gpu, int frontendNeed) noexcept
+{
     // first, so a cap that starts here builds GPU::OutputCap3D's programs (and the capture pass's) along with the exact one
     CurGLCompositor.SetOutputCap3D(gpu);
 
@@ -651,6 +675,8 @@ GLRenderer::TargetView GLRenderer::FrameTarget(const GPU& gpu) noexcept
     int right = std::max(viewWing - ViewShiftX, renderWing - gpu3d.RenderViewShiftX);
     right += (left + right) & 1;
     TargetView target {WideMelon::NativeWidth + left + right, 0, (left - right) / 2, 0};
+    if (Worker && target.Width != WideMelon::NativeWidth && !CurGLCompositor.IsWideTried())
+        Worker->Run(GLThread::Reason_Target, [this]() { CurGLCompositor.PrepareWide(); });
     if (target.Width > WideMelon::MaxWidth || !TargetFits(target.Width, ScaleFactor) ||
         (target.Width != WideMelon::NativeWidth && !CurGLCompositor.PrepareWide()))
         target = {ViewWidth, 0, ViewShiftX, 0};
@@ -1909,16 +1935,10 @@ void GLRenderer::UpdateDebugStatsObjects(const GPU& gpu)
 }
 #endif
 
-void GLRenderer::SyncTextureMemory(GPU& gpu, NonStupidBitField<512*1024 / 512>& textureDirty, NonStupidBitField<128*1024 / 512>& texPalDirty,
+// Drops what this keeps of the texture memory in these chunks, which RenderFrame has just copied to the flat VRAM.
+void GLRenderer::SyncTextureCaches(const GPU& gpu, NonStupidBitField<512*1024 / 512>& textureDirty, NonStupidBitField<128*1024 / 512>& texPalDirty,
                                    bool& textureChanged, bool& texPalChanged)
 {
-    // Same path as software and compute: DeriveState gathers dirty 512-byte chunks once per frame and only their rows upload.
-    textureDirty = gpu.VRAMDirty_Texture.DeriveState(gpu.VRAMMap_Texture, gpu);
-    texPalDirty = gpu.VRAMDirty_TexPal.DeriveState(gpu.VRAMMap_TexPal, gpu);
-
-    textureChanged = gpu.MakeVRAMFlat_TextureCoherent(textureDirty);
-    texPalChanged = gpu.MakeVRAMFlat_TexPalCoherent(texPalDirty);
-
     if (TexMemDirtyAll)
     {
         textureDirty.SetRange(0, 512*1024 / VRAMDirtyGranularity);
@@ -1953,7 +1973,7 @@ void GLRenderer::SyncTextureMemory(GPU& gpu, NonStupidBitField<512*1024 / 512>& 
 }
 
 // false: the identical-frame or adaptive 3D skip, which keeps MainFramebuffer and stores a left-out render's dirty chunks
-bool GLRenderer::DecideDraw(GPU& gpu, bool keep, bool captured, const NonStupidBitField<512*1024 / 512>& textureDirty,
+bool GLRenderer::DecideDraw(GPU& gpu, bool at215, bool keep, bool captured, const NonStupidBitField<512*1024 / 512>& textureDirty,
                             const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged)
 {
     // A GLSeams change forces a redraw even for a still scene, so the toggle shows.
@@ -1975,13 +1995,13 @@ bool GLRenderer::DecideDraw(GPU& gpu, bool keep, bool captured, const NonStupidB
         if (Timers)
             Timers->Sec.Skipped++;
 #endif
-        if (gpu.VCount == 215)
+        if (at215)
             Cadence.NoteIdentical();
         return false;
     }
 
     // Adaptive3D: a left-out frame returns like an identical one, keeping MainFramebuffer; a divisor of 1 always draws.
-    if (gpu.VCount == 215 && !AdaptiveRedraw)
+    if (at215 && !AdaptiveRedraw)
     {
         int divisor = std::clamp(gpu.Adaptive3D, 1, AdaptiveCadence::MaxDivisor);
         // mustDraw's terms, told apart for the refusal counts
@@ -2349,34 +2369,64 @@ void GLRenderer::UploadGeometry()
 
 void GLRenderer::RenderFrame(GPU& gpu)
 {
-#ifdef MELONADE_DEBUG_TOOLS
-    UpdateDebugStatsObjects(gpu);
-#endif
+    const bool at215 = gpu.VCount == 215;
     // whether line 0 of this frame read the 3D back, for AdaptiveSkipGuards
     bool captured = CapturedSinceRender;
-    if (gpu.VCount == 215)
+    if (at215)
         CapturedSinceRender = false;
 
     bool keep = KeepRequested;
     KeepRequested = false;
     // an earlier readback is of the frame this replaces (a skipped one too, to keep it simple)
     EarlyCapture = false;
+
+    // the render before reads the flat copies and FrameChanges too
+    if (Worker)
+        Worker->WaitFor(GLThread::Reason_Render, WorkerRenderTicket);
+
+    // Same path as software and compute: DeriveState gathers dirty 512-byte chunks once per frame and only their rows upload.
+    FrameChanges.Texture = gpu.VRAMDirty_Texture.DeriveState(gpu.VRAMMap_Texture, gpu);
+    FrameChanges.TexPal = gpu.VRAMDirty_TexPal.DeriveState(gpu.VRAMMap_TexPal, gpu);
+    FrameChanges.TextureChanged = gpu.MakeVRAMFlat_TextureCoherent(FrameChanges.Texture);
+    FrameChanges.TexPalChanged = gpu.MakeVRAMFlat_TexPalCoherent(FrameChanges.TexPal);
+
+    // Targets match the polygons drawn here; this runs after the frame's Blit, and only when targets stay with a kept Blit.
+    const TargetView target = FrameTarget(gpu);
+    if (target != CurrentTarget())
+    {
+        OnGLNow(GLThread::Reason_Target, [&]() { ResizeTargets(BetterPolygons, ScaleFactor, target); });
+        WorkerRunsHiresCapture = CurGLCompositor.RunsHiresCapture(gpu.HiresCaptureDebug);
+        keep = false;
+    }
+
+    if (!Worker)
+    {
+        DrawFrame(gpu, at215, keep, captured);
+        return;
+    }
+    WorkerRenderTicket = Worker->Post(GLThread::Kind_Render, [this, &gpu, at215, keep, captured]() { DrawFrame(gpu, at215, keep, captured); });
+    // Line 192 waits before it changes the scene; HalfCamera and a redraw at another line change it sooner.
+    if (!at215 || gpu.GPU3D.GetHalfCamera())
+        Worker->WaitFor(GLThread::Reason_Render, WorkerRenderTicket);
+}
+
+void GLRenderer::DrawFrame(GPU& gpu, bool at215, bool keep, bool captured)
+{
+#ifdef MELONADE_DEBUG_TOOLS
+    UpdateDebugStatsObjects(gpu);
+#endif
     // the frontend no longer asks for depth (a kept one is gone, as the Blit after its render ran)
     if (!DepthWanted && (DepthOutTex || SpareDepthOutTex))
         FreeDepthOut();
 
-    NonStupidBitField<512*1024 / 512> textureDirty;
-    NonStupidBitField<128*1024 / 512> texPalDirty;
-    bool textureChanged, texPalChanged;
-    SyncTextureMemory(gpu, textureDirty, texPalDirty, textureChanged, texPalChanged);
+    auto& [textureDirty, texPalDirty, textureChanged, texPalChanged] = FrameChanges;
+    SyncTextureCaches(gpu, textureDirty, texPalDirty, textureChanged, texPalChanged);
 
-    // Targets match the polygons drawn here; this runs after the frame's Blit, and only when targets stay with a kept Blit.
-    if (ResizeTargets(BetterPolygons, ScaleFactor, FrameTarget(gpu)))
-        keep = false;
-
-    if (!DecideDraw(gpu, keep, captured, textureDirty, texPalDirty, textureChanged, texPalChanged))
+    if (!DecideDraw(gpu, at215, keep, captured, textureDirty, texPalDirty, textureChanged, texPalChanged))
         return;
-    AdaptiveStale = false;
+    // never written with a GLThread, as the emulator thread reads it (NeedsCaptureRedraw) and it's never set then
+    if (AdaptiveStale)
+        AdaptiveStale = false;
     AdaptiveRenderNs = PaceNowNs();
     // the chunks of the renders left out before this one, uploaded with this frame's below
     if (SkippedTextureChanged)

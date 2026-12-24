@@ -39,6 +39,7 @@ struct CaptureReadCounter;
 struct CaptureFlatDirty;
 struct GPU2DStats;
 struct Shadow2DRecorder;
+class GLThread;
 
 // debug only (GPU_CaptureReads.h): the flat VRAM copies' trackers, as GPU::MakeVRAMFlat_2DBG/OBJCoherent check them
 enum : u32
@@ -949,6 +950,9 @@ public:
     u8 NativeCapturedSincePass = 0;
     // this frame's capture lines, made the first time one is recorded (~680 KB)
     std::unique_ptr<HiresCaptureRecord> HiresCapRecord;
+    // with GLWorker: the last Blit job's record, and the ticket that frees it
+    std::unique_ptr<HiresCaptureRecord> HiresCapRecordQueued;
+    u64 HiresCapQueuedTicket = 0;
     // POWCNT1 bit 15 (screen swap), latched each frame; not savestated, as the compositor starts over after a load.
     bool ScreenSwap = false;
 
@@ -973,6 +977,10 @@ public:
     void SetShadow2DWide(u32 modes, u32 left, u32 right) noexcept;
 
     void SetHiresCapture(bool enable) noexcept;
+
+    // The thread GLRenderer queues its GL work on, null for direct calls; set between frames with no job queued.
+    GLThread* GLWorker = nullptr;
+    void SetGLThread(GLThread* thread) noexcept;
     // DoCapture, on every capture line it draws with HiresCapture on: the line's record entry
     HiresCaptureRecord& RecordHiresCaptureLine(u32 line, u32 captureCnt) noexcept;
 
@@ -1049,6 +1057,16 @@ private:
     void Held2DDone(bool planned = false) noexcept;
     void ResetHeldBackoff() noexcept;
     void KeepHiresCaptureDst() noexcept;
+    // the compositor's Blit and what follows it; with GLWorker the Blit is queued
+    void BlitFrame() noexcept;
+    // waits for every job of GLWorker, before anything the jobs read changes outside a frame
+    void SyncGL() noexcept;
+    // GLWorker's tickets, emulator thread only: the last job that reads the 3D scene
+    u64 GLSceneTicket = 0;
+    // the Blit that reads this frame's 2D buffers, 0 before it's queued
+    u64 GLBlitTicket = 0;
+    // the last job of the frame before this one
+    u64 GLLastFrameTicket = 0;
     void Queue2DJob(const GPU2D::LineJob& job, u32 engines, bool publish = true) noexcept;
     void Publish2DJobs() noexcept;
     void NoteCaptureFlush(u8 flushCause) noexcept;

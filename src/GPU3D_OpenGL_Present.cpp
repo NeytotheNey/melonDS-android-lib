@@ -34,8 +34,23 @@ namespace melonDS
 
 void GLRenderer::Stop(const GPU& gpu)
 {
-    CurGLCompositor.Stop(gpu);
+    OnGLNow(GLThread::Reason_State, [&]() { CurGLCompositor.Stop(gpu); });
     EarlyCapture = false;
+}
+
+void GLRenderer::SetGLThread(const GPU& gpu, GLThread* thread)
+{
+    Worker = thread;
+    WorkerRenderTicket = 0;
+    WorkerOutputNeed = {};
+    GLFrameDone(gpu);
+}
+
+// Line 192: no job that writes these runs now.
+void GLRenderer::GLFrameDone(const GPU& gpu)
+{
+    WorkerRunsHiresCapture = CurGLCompositor.RunsHiresCapture(gpu.HiresCaptureDebug);
+    WorkerFailedBits = CurGLCompositor.GetFailedBits();
 }
 
 void GLRenderer::PrepareCaptureFrame()
@@ -81,7 +96,7 @@ void GLRenderer::ReadBackCaptureFrame(GLuint pixelBuffer) noexcept
 
 void GLRenderer::FlushCommands()
 {
-    glFlush();
+    OnGL(GLThread::Kind_Readback, []() { glFlush(); });
 }
 
 // GLPace drops finished fences in order and logs once a second; a failed poll counts as done.
@@ -114,7 +129,7 @@ void GLRenderer::UpdatePace(const GPU& gpu) noexcept
     }
 }
 
-// GLPace holds the emulator thread until at most one earlier frame is unfinished, 100 ms at most.
+// GLPace holds the thread that draws until at most one earlier frame is unfinished, 100 ms at most.
 void GLRenderer::WaitForPace() noexcept
 {
     s64 start = PaceNowNs();
@@ -158,6 +173,22 @@ void GLRenderer::ResetAdaptive() noexcept
 
 void GLRenderer::Blit(const GPU& gpu)
 {
+    GLBlitInputs in(gpu);
+    if (!Worker)
+    {
+        BlitFrame(gpu, in);
+        return;
+    }
+
+    in.Shadow2D = CurGLCompositor.MayDrawShadow2D(gpu, in.BackBuf);
+    u64 ticket = Worker->Post(GLThread::Kind_Blit, [this, &gpu, in]() { BlitFrame(gpu, in); });
+    // the shadow uploads live 2D memory and clears its recorder's dirty pages
+    if (in.Shadow2D)
+        Worker->WaitFor(GLThread::Reason_Shadow2D, ticket);
+}
+
+void GLRenderer::BlitFrame(const GPU& gpu, const GLBlitInputs& in) noexcept
+{
     // GLPace: the frame before the last must be done before this compositor is queued.
     if (gpu.GLPace != 0 || PaceFences.Count != 0)
         UpdatePace(gpu);
@@ -171,7 +202,7 @@ void GLRenderer::Blit(const GPU& gpu)
     if (Timers)
         Timers->BeginSet(GLTimerStats::Set_Blit);
 #endif
-    CurGLCompositor.RenderFrame(gpu, *this);
+    CurGLCompositor.RenderFrame(gpu, *this, in);
 #ifdef MELONADE_DEBUG_TOOLS
     if (Timers)
         Timers->EndSet();

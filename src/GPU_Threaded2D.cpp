@@ -22,6 +22,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include "GLThread.h"
 #include "NDS.h"
 #include "GPU.h"
 #include "GPU3D.h"
@@ -389,6 +390,9 @@ GPU2D::LineJob& GPU::Begin2DJob() noexcept
     // A VCount write can bring back visible lines before line 215, so the late Blit reads this frame's lines first.
     if (BlitPending || BlitAfter3DPending)
         Sync2D(CapFlush_LateBlit);
+    // A queued Blit still reads the buffers that such a line draws into.
+    if (GLBlitTicket && VCount < 192) [[unlikely]]
+        GLWorker->WaitFor(GLThread::Reason_Buffers, GLBlitTicket);
 
     GPU2D::LineJob* job = &Job2D;
 

@@ -25,6 +25,7 @@
 #include "GPU.h"
 
 #include "ARMJIT.h"
+#include "GLThread.h"
 
 #include "GPU2D_Soft.h"
 #include "GPU3D.h"
@@ -107,6 +108,7 @@ void GPU::ResetVRAMCache() noexcept
 void GPU::Reset() noexcept
 {
     Sync2D();
+    SyncGL();
     if (GPU2D_Renderer)
         GPU2D_Renderer->DropWeatherSprites();
     CaptureHeldThisFrame = false;
@@ -212,6 +214,7 @@ void GPU::Reset() noexcept
 void GPU::Stop() noexcept
 {
     Sync2D();
+    SyncGL();
 
     int fbsize;
     if (GPU3D.UsesAccelLines())
@@ -230,6 +233,7 @@ void GPU::Stop() noexcept
 void GPU::DoSavestate(Savestate* file) noexcept
 {
     Sync2D(CapFlush_Savestate);
+    SyncGL();
     if (!file->Saving && GPU2D_Renderer)
         GPU2D_Renderer->DropWeatherSprites();
 
@@ -337,6 +341,7 @@ void GPU::SetShadow2D(int mode, bool log, bool check, int wide) noexcept
 {
     // nothing it records may be half a frame's when it starts or stops
     Sync2D();
+    SyncGL();
     if (mode <= 0)
     {
         Shadow2D.reset();
@@ -450,6 +455,7 @@ void GPU::SetHiresCapture(bool enable) noexcept
 
     // native capture went on without the record meanwhile (or will), so the copies are stale
     Sync2D();
+    SyncGL();
     HiresCapture = enable;
     ResetHiresCapture();
 }
@@ -494,12 +500,45 @@ void GPU::HiresCaptureBlitDone() noexcept
     if (HiresCapRecord)
     {
         NativeCapturedSincePass &= ~HiresCapRecord->DstMask;
+        if (GLWorker)
+        {
+            // The queued Blit reads this record until it's done, so the next capture lines go into the other one.
+            GLWorker->WaitFor(GLThread::Reason_Buffers, HiresCapQueuedTicket);
+            std::swap(HiresCapRecord, HiresCapRecordQueued);
+            HiresCapQueuedTicket = GLWorker->LastTicket();
+            if (!HiresCapRecord)
+                HiresCapRecord = std::make_unique<HiresCaptureRecord>();
+        }
         HiresCapRecord->Clear();
         HiresCapRecord->StaleMask = NativeCapturedSincePass;
     }
 
     HiresCapWrites = 0;
     HiresCapWritesInCapture = 0;
+}
+
+void GPU::BlitFrame() noexcept
+{
+    // A queued Blit must not read VRAM, which the CPU goes on writing.
+    if (GLWorker && HiresCapRecord && !HiresCapRecord->DstNativeKept)
+        KeepHiresCaptureDst();
+    GPU3D.Blit(*this);
+    if (GLWorker)
+        GLBlitTicket = GLWorker->LastTicket();
+    HiresCaptureBlitDone();
+}
+
+void GPU::SyncGL() noexcept
+{
+    if (GLWorker)
+        GLWorker->Wait(GLThread::Reason_State);
+}
+
+void GPU::SetGLThread(GLThread* thread) noexcept
+{
+    GLWorker = thread;
+    HiresCapQueuedTicket = GLSceneTicket = GLBlitTicket = GLLastFrameTicket = 0;
+    GPU3D.GetCurrentRenderer().SetGLThread(*this, thread);
 }
 
 // The Blit StartScanline(192) left for later, run from Sync2D or from HBlank at line 215.
@@ -518,8 +557,7 @@ void GPU::RunLateBlit() noexcept
     HiresCapWrites = LateBlitCapWrites;
     HiresCapWritesInCapture = LateBlitCapWritesInCapture;
 
-    GPU3D.Blit(*this);
-    HiresCaptureBlitDone();
+    BlitFrame();
 
     HiresCapWrites = writes;
     HiresCapWritesInCapture = writesInCapture;
@@ -554,6 +592,7 @@ void GPU::InitFramebuffers() noexcept
 {
     // queued jobs point into the old framebuffers
     Sync2D();
+    SyncGL();
 
     int fbsize;
     if (GPU3D.UsesAccelLines())
@@ -725,6 +764,8 @@ void GPU::StartHBlank(u32 line) noexcept
             if (CapReads)
                 CapReads->NoteBlitAfter3D();
         }
+        if (GLWorker)
+            GLSceneTicket = GLWorker->LastTicket();
     }
     else if (VCount == 262)
     {
@@ -770,6 +811,14 @@ void GPU::FinishFrame(u32 lines) noexcept
         LogHash2D();
     else if (Hash3DLogging || Hash3DFullLogging)
         Hash2DFrame++; // what LogHash2D counts, so HASH3D lines are numbered the same without it
+
+    if (GLWorker)
+    {
+        // The next frame's lines go into the buffers that the last frame's Blit read.
+        GLWorker->WaitFor(GLThread::Reason_Buffers, GLLastFrameTicket);
+        GLLastFrameTicket = GLWorker->LastTicket();
+        GLBlitTicket = 0;
+    }
 
     FrontBuffer = FrontBuffer ? 0 : 1;
     AssignFramebuffers();
@@ -828,6 +877,7 @@ void GPU::LogHash2D() noexcept
 void GPU::BlankFrame() noexcept
 {
     Sync2D();
+    SyncGL();
 
     int backbuf = FrontBuffer ? 0 : 1;
     int fbsize;
@@ -924,6 +974,9 @@ void GPU::StartScanline(u32 line) noexcept
                 GPU3D.GetCurrentRenderer().RedrawSkippedFrame(*this);
             }
 
+            // not the capture readback's map job below, as it reads nothing that line 192 changes
+            if (GLWorker)
+                GLSceneTicket = GLWorker->LastTicket();
             GPU2D_Renderer->VBlankEnd(&GPU2D_A, &GPU2D_B);
             GPU2D_A.VBlankEnd();
             GPU2D_B.VBlankEnd();
@@ -984,6 +1037,12 @@ void GPU::StartScanline(u32 line) noexcept
 
             GPU2D_A.VBlank();
             GPU2D_B.VBlank();
+            if (GLWorker)
+            {
+                // the render job reads the scene this replaces
+                GLWorker->WaitFor(GLThread::Reason_VBlank, GLSceneTicket);
+                GPU3D.GetCurrentRenderer().GLFrameDone(*this);
+            }
             GPU3D.VBlank();
 
             // Need a better way to identify the openGL renderer in particular
@@ -1017,8 +1076,7 @@ void GPU::StartScanline(u32 line) noexcept
                 }
                 else
                 {
-                    GPU3D.Blit(*this);
-                    HiresCaptureBlitDone();
+                    BlitFrame();
 
                     // Compute renderer: submit the compositor now, while the GPU is idle after the capture map.
                     if (BlitFlushCapture && CaptureHeldThisFrame && GPU3D.GetCurrentRenderer().FlushAfterCaptureBlit())

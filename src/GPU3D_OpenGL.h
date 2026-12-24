@@ -27,6 +27,7 @@
 #include "OpenGLSupport.h"
 #include "GPU3D_GLStats.h"
 #include "GPU3D_Hash3D.h"
+#include "GLThread.h"
 #include "GPU3D_OpenGLTexHeap.h"
 #include "WideMelon.h"
 
@@ -63,7 +64,7 @@ public:
     [[nodiscard]] int GetViewShiftY() const noexcept override { return ViewShiftY; }
     [[nodiscard]] int GetOutputShiftX() const noexcept override { return TargetShiftX; }
     [[nodiscard]] int GetOutputShiftY() const noexcept override { return TargetShiftY; }
-    [[nodiscard]] bool RunsHiresCapture(int debug) const noexcept override { return CurGLCompositor.RunsHiresCapture(debug); }
+    [[nodiscard]] bool RunsHiresCapture(int debug) const noexcept override { return Worker ? WorkerRunsHiresCapture : CurGLCompositor.RunsHiresCapture(debug); }
 
     void VCount144(GPU& gpu) override {};
     void RenderFrame(GPU& gpu) override;
@@ -97,6 +98,8 @@ public:
     void SavestateLoaded() override;
     [[nodiscard]] bool NeedsCaptureRedraw() const noexcept override { return AdaptiveStale; }
     void RedrawSkippedFrame(GPU& gpu) override;
+    void SetGLThread(const GPU& gpu, GLThread* thread) override;
+    void GLFrameDone(const GPU& gpu) override;
 
     // Debug only: the compositor's passes for GLTimers and Hash3DLogging; no-ops in release builds.
     void BeginGPUTimer(int pass) override;
@@ -131,6 +134,45 @@ private:
         // or one of the UI textures (VtxAttr_Ui)
         bool Ui;
     };
+
+    // The thread that has the context, or null when the caller has it; docs/code-notes.md of the app says who owns what then.
+    GLThread* Worker = nullptr;
+    u64 WorkerRenderTicket = 0;
+    // emulator thread: what SetOutputNeed was last asked with
+    std::array<int, 12> WorkerOutputNeed {};
+    // emulator thread: the compositor's answers as of the last GLFrameDone
+    bool WorkerRunsHiresCapture = false;
+    int WorkerFailedBits = 0;
+    template <typename F>
+    void OnGL(GLThread::Kind kind, F&& job)
+    {
+        if (Worker)
+            Worker->Post(kind, std::forward<F>(job));
+        else
+            job();
+    }
+    // OnGL for what isn't part of every frame, as it waits for the job
+    template <typename F>
+    void OnGLNow(GLThread::Reason reason, F&& job)
+    {
+        if (Worker)
+            Worker->Run(reason, std::forward<F>(job));
+        else
+            job();
+    }
+    void ResetState(GPU& gpu);
+    void ApplyOutputNeed(const GPU& gpu, int frontendNeed) noexcept;
+    void BlitFrame(const GPU& gpu, const GLBlitInputs& in) noexcept;
+    void HashFrame3D(u32 frame);
+    void DrawFrame(GPU& gpu, bool at215, bool keep, bool captured);
+
+    // The changed chunks of the flat VRAM copies for the render to upload; its job owns them until it's done.
+    struct TextureChanges
+    {
+        NonStupidBitField<512*1024 / 512> Texture;
+        NonStupidBitField<128*1024 / 512> TexPal;
+        bool TextureChanged = false, TexPalChanged = false;
+    } FrameChanges;
 
     GLCompositor CurGLCompositor;
     // PolygonRAMSize: WideMelon's wide list can hold that many
@@ -215,9 +257,9 @@ private:
     void RenderTranslucentPass(bool wbuffer, GLboolean fogenable, GLboolean tagmask, bool pass2);
     void RenderEdgeFogPass(const GPU3D& gpu3d, bool wbuffer);
     void RenderSceneChunk(const GPU3D& gpu3d, int y, int h);
-    void SyncTextureMemory(GPU& gpu, NonStupidBitField<512*1024 / 512>& textureDirty, NonStupidBitField<128*1024 / 512>& texPalDirty,
+    void SyncTextureCaches(const GPU& gpu, NonStupidBitField<512*1024 / 512>& textureDirty, NonStupidBitField<128*1024 / 512>& texPalDirty,
                            bool& textureChanged, bool& texPalChanged);
-    bool DecideDraw(GPU& gpu, bool keep, bool captured, const NonStupidBitField<512*1024 / 512>& textureDirty,
+    bool DecideDraw(GPU& gpu, bool at215, bool keep, bool captured, const NonStupidBitField<512*1024 / 512>& textureDirty,
                     const NonStupidBitField<128*1024 / 512>& texPalDirty, bool textureChanged, bool texPalChanged);
     void FillShaderConfig(GPU& gpu);
     void UploadTextureMemory(const GPU& gpu, const NonStupidBitField<512*1024 / 512>& textureDirty,
