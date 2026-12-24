@@ -158,12 +158,12 @@ public:
         return false;
     }
 
-    // Sets the filter new textures are upscaled with (a TexUpscale_ value); a change empties the cache and returns true.
+    // Sets the filter new textures are upscaled with (a TexUpscale_ value); a change drops the textures and returns true.
     bool SetUpscale(int filter)
     {
         if (filter == Upscale)
             return false;
-        Reset();
+        DropTextures();
         Upscale = filter;
         return true;
     }
@@ -321,6 +321,16 @@ public:
 
     void Reset()
     {
+        DropTextures();
+        UpscaledPictures.clear();
+        UpscaledPictureBytes = 0;
+    }
+private:
+    static constexpr u32 MaxArrayBytes = 8*1024*1024;
+    static constexpr size_t MaxPictureBytes = 256*1024*1024;
+
+    void DropTextures()
+    {
         for (u32 upscaled = 0; upscaled < 2; upscaled++)
         {
             for (u32 i = 0; i < 8; i++)
@@ -335,12 +345,7 @@ public:
             }
         }
         Cache.clear();
-        UpscaledPictures.clear();
-        UpscaledPictureBytes = 0;
     }
-private:
-    static constexpr u32 MaxArrayBytes = 8*1024*1024;
-    static constexpr size_t MaxPictureBytes = 256*1024*1024;
 
     // The upscaled texels of the picture in DecodingBuffer, kept by content as animated textures cycle through a few pictures.
     std::vector<u32>& UpscaledTexels(u32 texParam, u32 width, u32 height)

@@ -13,7 +13,7 @@ enum
 {
     TexUpscale_Off,
     TexUpscale_xBRZ,
-    TexUpscale_Painted,
+    TexUpscale_xBRZOutlines, // cut-out edges keep the shape they have in the texture
 };
 
 constexpr u32 TexUpscaleFactor = 4;
