@@ -591,10 +591,14 @@ bool GPU::Queue2DDeferred() noexcept
     u32 first = Deferred2DEnd - Deferred2DPending;
     if (HiresCapRecord && HiresCapRecord->DstMask && !(VRAMMap_LCDC & (1 << ((HiresCapRecord->Layout >> 16) & 0x3))))
         return false;
+    bool recordsCapture = false;
     for (u32 i = first; i < Deferred2DEnd; i++)
     {
         const GPU2D::LineJob& job = Deferred2DJobs[i];
-        if (job.HiresCapture && job.DrawBG && job.BG[0].CaptureLatch && !(job.VRAMMap_LCDC & (1 << ((job.BG[0].CaptureCnt >> 16) & 0x3))))
+        if (!job.HiresCapture || !job.DrawBG || !job.BG[0].CaptureLatch)
+            continue;
+        recordsCapture = true;
+        if (!(job.VRAMMap_LCDC & (1 << ((job.BG[0].CaptureCnt >> 16) & 0x3))))
             return false;
     }
 
@@ -610,7 +614,7 @@ bool GPU::Queue2DDeferred() noexcept
     }
 
     // The emulator thread looks for a record while these lines draw, so the 2D thread mustn't make the first one.
-    if (HiresCapture && !HiresCapRecord)
+    if (recordsCapture && !HiresCapRecord)
     {
         HiresCapRecord = std::make_unique<HiresCaptureRecord>();
         HiresCapRecord->StaleMask = NativeCapturedSincePass;
