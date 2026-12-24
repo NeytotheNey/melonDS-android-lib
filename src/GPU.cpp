@@ -512,20 +512,21 @@ void GPU::HiresCaptureBlitDone() noexcept
         HiresCapRecord->Clear();
         HiresCapRecord->StaleMask = NativeCapturedSincePass;
     }
-
-    HiresCapWrites = 0;
-    HiresCapWritesInCapture = 0;
 }
 
 void GPU::BlitFrame() noexcept
 {
     // A queued Blit must not read VRAM, which the CPU goes on writing.
-    if (GLWorker && HiresCapRecord && !HiresCapRecord->DstNativeKept)
+    if (GLWorker && !Held2DQueued && HiresCapRecord && !HiresCapRecord->DstNativeKept)
         KeepHiresCaptureDst();
     GPU3D.Blit(*this);
     if (GLWorker)
         GLBlitTicket = GLWorker->LastTicket();
-    HiresCaptureBlitDone();
+    HiresCapWrites = 0;
+    HiresCapWritesInCapture = 0;
+    HeldBlitQueued = Held2DQueued;
+    if (!HeldBlitQueued)
+        HiresCaptureBlitDone();
 }
 
 void GPU::SyncGL() noexcept
@@ -544,8 +545,8 @@ void GPU::SetGLThread(GLThread* thread) noexcept
 // The Blit StartScanline(192) left for later, run from Sync2D or from HBlank at line 215.
 void GPU::RunLateBlit() noexcept
 {
-    // The Blit reads the 2D back buffers and the hi-res capture record.
-    if (Held2DQueued)
+    // The Blit reads the 2D back buffers and the hi-res capture record, so it or this waits for the held lines.
+    if (Held2DQueued && !CanQueueHeldBlit())
         Held2DDone(true);
 
     BlitPending = false;
@@ -1044,6 +1045,10 @@ void GPU::StartScanline(u32 line) noexcept
                 GPU3D.GetCurrentRenderer().GLFrameDone(*this);
             }
             GPU3D.VBlank();
+
+            // a VCount write brought line 192 back after its Blit was queued
+            if (HeldBlitQueued) [[unlikely]]
+                Held2DDone();
 
             // Need a better way to identify the openGL renderer in particular
             if (GPU3D.IsRendererAccelerated() && Threaded2D && LateBlit && !BlitPending

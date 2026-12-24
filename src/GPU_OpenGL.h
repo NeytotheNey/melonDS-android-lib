@@ -50,6 +50,8 @@ struct GLBlitInputs
     bool Comp1xFrontend;
     int CompShownHalves;
     const HiresCaptureRecord* Record;
+    // the 2D jobs a queued Blit waits for
+    u32 Last2DJob;
     // false when the GPU 2D shadow can't draw a line, and then nothing reads its recorder
     bool Shadow2D = true;
 };

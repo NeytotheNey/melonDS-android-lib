@@ -24,6 +24,7 @@
 #include <algorithm>
 
 #include "GPU.h"
+#include "GPU_Threaded2D.h"
 #include "GPU3D_ComputeStats.h"
 #include "GPU3D_OpenGL_Internal.h"
 #include "Platform.h"
@@ -197,7 +198,11 @@ void GLRenderer::Blit(const GPU& gpu)
     }
 
     in.Shadow2D = CurGLCompositor.MayDrawShadow2D(gpu, in.BackBuf);
-    u64 ticket = Worker->Post(GLThread::Kind_Blit, [this, &gpu, in]() { BlitFrame(gpu, in); });
+    u64 ticket = Worker->Post(GLThread::Kind_Blit, [this, &gpu, in]()
+    {
+        gpu.WaitDrawn2DJobs(in.Last2DJob, Spin2DBlitUs);
+        BlitFrame(gpu, in);
+    });
     // the shadow uploads live 2D memory and clears its recorder's dirty pages
     if (in.Shadow2D)
         Worker->WaitFor(GLThread::Reason_Shadow2D, ticket);

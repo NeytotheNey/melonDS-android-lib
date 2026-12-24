@@ -737,7 +737,8 @@ void GLCompositor::UploadFrameInputs(const GPU& gpu, int backbuf, bool hasFrameb
 GLBlitInputs::GLBlitInputs(const GPU& gpu) noexcept
     : BackBuf(gpu.FrontBuffer ^ 1), HiresCapWrites(gpu.HiresCapWrites), HiresCapWritesInCapture(gpu.HiresCapWritesInCapture),
       NativeCapturedSincePass(0), ScreenSwap(gpu.ScreenSwap), WideWeatherFrame(gpu.WideWeatherFrame),
-      Comp1xFrontend(gpu.Comp1xFrontend), CompShownHalves(gpu.CompShownHalves), Record(gpu.HiresCapRecord.get())
+      Comp1xFrontend(gpu.Comp1xFrontend), CompShownHalves(gpu.CompShownHalves), Record(gpu.HiresCapRecord.get()),
+      Last2DJob(gpu.GetLast2DJob())
 {
     // The record has its own copy, and the 2D thread can still write this one while there is a record.
     if (!Record)

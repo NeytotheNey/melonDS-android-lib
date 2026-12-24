@@ -978,6 +978,10 @@ public:
 
     void SetHiresCapture(bool enable) noexcept;
 
+    // For a Blit on a GLThread: the 2D jobs queued so far, and the wait until the 2D thread has drawn them.
+    [[nodiscard]] u32 GetLast2DJob() const noexcept { return Jobs2DEnd; }
+    void WaitDrawn2DJobs(u32 count, u32 spinUs) const noexcept;
+
     // The thread GLRenderer queues its GL work on, null for direct calls; set between frames with no job queued.
     GLThread* GLWorker = nullptr;
     void SetGLThread(GLThread* thread) noexcept;
@@ -1055,6 +1059,7 @@ private:
     bool Queue2DDeferred() noexcept;
     u32 Cur2DPalOAM() noexcept;
     void Held2DDone(bool planned = false) noexcept;
+    bool CanQueueHeldBlit() const noexcept;
     void ResetHeldBackoff() noexcept;
     void KeepHiresCaptureDst() noexcept;
     // the compositor's Blit and what follows it; with GLWorker the Blit is queued
@@ -1190,7 +1195,9 @@ private:
     bool CaptureHeldThisFrame = false;
     // HeldTo2DThread bit 2: line 192 queued the held lines and Held2DDone hasn't waited for them yet.
     bool Held2DQueued = false;
-    // and the banks their display capture writes (in LCDC mode, the only VRAM a 2D line writes)
+    // The queued Blit waits for those lines itself, and Held2DDone gives it the capture record they still write.
+    bool HeldBlitQueued = false;
+    // the banks the held lines' display capture writes (in LCDC mode, the only VRAM a 2D line writes)
     u8 Held2DWrites = 0;
     // HeldTo2DThread bit 32: the last 8 queuing frames (a bit per early wait) and frames left drawing at line 192.
     u8 HeldEarlyHistory = 0;
