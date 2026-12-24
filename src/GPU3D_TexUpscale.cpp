@@ -108,8 +108,9 @@ bool TexUpscaleGuard::NoteDecode(u64 textureKey, u64 pictureKey, u32 frame, bool
         it = Histories.emplace(textureKey, History{frame, 0}).first;
     }
 
-    // a refused picture that comes back is part of a loop, not of a video
-    const bool repeat = upscaledBefore || Refused.erase(pictureKey) > 0;
+    // a refused picture that comes back in its texture is part of a loop; a video can show each picture in two textures
+    const u64 refusedKey = pictureKey ^ textureKey * 0x9E3779B97F4A7C15;
+    const bool repeat = upscaledBefore || Refused.erase(refusedKey) > 0;
     History& history = it->second;
     if (repeat || frame - history.Frame > SoonFrames)
         history.NewPictures = 0;
@@ -120,7 +121,7 @@ bool TexUpscaleGuard::NoteDecode(u64 textureKey, u64 pictureKey, u32 frame, bool
     {
         if (Refused.size() >= MaxRefused)
             Refused.clear();
-        Refused.insert(pictureKey);
+        Refused.insert(refusedKey);
         return false;
     }
     history.NewPictures++;

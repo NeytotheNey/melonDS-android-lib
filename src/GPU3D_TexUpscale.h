@@ -35,7 +35,7 @@ public:
     static constexpr size_t MaxTextures = 1024;
     static constexpr size_t MaxRefused = 1024;
 
-    // Notes a decode of a texture; returns whether to upscale its picture, always true for one that was upscaled or refused before.
+    // Notes a decode of a texture; returns whether to upscale its picture, always true for one upscaled before, or refused before in this texture.
     bool NoteDecode(u64 textureKey, u64 pictureKey, u32 frame, bool upscaledBefore);
     void Clear();
 
@@ -46,7 +46,7 @@ private:
         u32 NewPictures; // in a row, each soon after the texture's decode before it
     };
     std::unordered_map<u64, History> Histories; // by texture key
-    std::unordered_set<u64> Refused; // picture keys
+    std::unordered_set<u64> Refused; // texture and picture keys combined
 };
 
 }
