@@ -42,6 +42,8 @@ void GLRenderer::SetGLThread(const GPU& gpu, GLThread* thread)
 {
     Worker = thread;
     WorkerRenderTicket = 0;
+    WorkerMapTicket = 0;
+    WorkerLineReady = {};
     WorkerOutputNeed = {};
     GLFrameDone(gpu);
 }
@@ -55,7 +57,21 @@ void GLRenderer::GLFrameDone(const GPU& gpu)
 
 void GLRenderer::PrepareCaptureFrame()
 {
-    ReadBackCaptureFrame(PixelbufferID);
+    OnGL(GLThread::Kind_Readback, [this, pixelBuffer = PixelbufferID]() { ReadBackCaptureFrame(pixelBuffer); });
+    QueueCaptureMap();
+}
+
+// With a GLThread the buffer is mapped at line 0, so the wait for the GPU is over when GetLine needs it.
+void GLRenderer::QueueCaptureMap() noexcept
+{
+    if (!Worker)
+        return;
+    WorkerMapTicket = Worker->Post(GLThread::Kind_Map, [this, pixelBuffer = PixelbufferID]()
+    {
+        MapCaptureFrame(pixelBuffer);
+        for (int line = 0; line < 192; line++)
+            ConvertLine(line);
+    });
 }
 
 // Leaves MainFramebuffer bound for reading and DownscaleFramebuffer for drawing, with the downscaled 256x192 in it.
@@ -233,7 +249,7 @@ void GLRenderer::BlitFrame(const GPU& gpu, const GLBlitInputs& in) noexcept
 // BlitAfterReadback: line 0's readback into the early buffer, cleared by anything that changes the frame.
 void GLRenderer::PrepareEarlyCaptureFrame()
 {
-    ReadBackCaptureFrame(EarlyPixelbufferID);
+    OnGL(GLThread::Kind_Readback, [this, pixelBuffer = EarlyPixelbufferID]() { ReadBackCaptureFrame(pixelBuffer); });
     EarlyCapture = true;
 }
 
@@ -246,7 +262,10 @@ bool GLRenderer::TakeEarlyCaptureFrame(bool use)
     bool early = use && EarlyCapture;
     EarlyCapture = false;
     if (early)
+    {
         std::swap(PixelbufferID, EarlyPixelbufferID);
+        QueueCaptureMap();
+    }
     return early;
 }
 
@@ -291,16 +310,37 @@ void GLRenderer::SavestateLoaded()
 
 u32* GLRenderer::GetLine(int line)
 {
-    int stride = 256;
-
-    if (line == 0)
+    if (WorkerMapTicket)
     {
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, PixelbufferID);
-        u8* data = (u8*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 4 * stride * 192, GL_MAP_READ_BIT);
-        if (data) memcpy(&Framebuffer[stride*0], data, 4*stride*192);
-        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        Worker->WaitFor(GLThread::Reason_Readback, WorkerMapTicket);
+        WorkerMapTicket = 0;
+        WorkerLineReady.fill(true);
+    }
+    else if (line == 0)
+    {
+        OnGLNow(GLThread::Reason_Readback, [this]() { MapCaptureFrame(PixelbufferID); });
+        WorkerLineReady.fill(false);
     }
 
+    if (WorkerLineReady[line])
+        WorkerLineReady[line] = false;
+    else
+        ConvertLine(line);
+    return &Framebuffer[256 * line];
+}
+
+// the whole 3D image from the pixel buffer into Framebuffer, not converted yet
+void GLRenderer::MapCaptureFrame(GLuint pixelBuffer) noexcept
+{
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, pixelBuffer);
+    u8* data = (u8*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 4 * 256 * 192, GL_MAP_READ_BIT);
+    if (data) memcpy(&Framebuffer[0], data, 4 * 256 * 192);
+    glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+}
+
+void GLRenderer::ConvertLine(int line) noexcept
+{
+    int stride = 256;
     u64* ptr = (u64*)&Framebuffer[stride * line];
     for (int i = 0; i < stride; i+=2)
     {
@@ -313,8 +353,6 @@ u32* GLRenderer::GetLine(int line)
 
         *ptr++ = (rgb >> 2) | (a >> 3);
     }
-
-    return &Framebuffer[stride * line];
 }
 
 void GLRenderer::SetupAccelFrame()

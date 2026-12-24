@@ -143,6 +143,10 @@ private:
     // emulator thread: the compositor's answers as of the last GLFrameDone
     bool WorkerRunsHiresCapture = false;
     int WorkerFailedBits = 0;
+    // the job that maps and converts the capture readback, 0 when GetLine has waited for it
+    u64 WorkerMapTicket = 0;
+    // GetLine hands out the job's conversion of a line once, then converts it again as it does without the thread.
+    std::array<bool, 192> WorkerLineReady {};
     template <typename F>
     void OnGL(GLThread::Kind kind, F&& job)
     {
@@ -162,6 +166,9 @@ private:
     }
     void ResetState(GPU& gpu);
     void ApplyOutputNeed(const GPU& gpu, int frontendNeed) noexcept;
+    void MapCaptureFrame(GLuint pixelBuffer) noexcept;
+    void QueueCaptureMap() noexcept;
+    void ConvertLine(int line) noexcept;
     void BlitFrame(const GPU& gpu, const GLBlitInputs& in) noexcept;
     void HashFrame3D(u32 frame);
     void DrawFrame(GPU& gpu, bool at215, bool keep, bool captured);
