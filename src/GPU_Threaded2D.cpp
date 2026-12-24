@@ -609,6 +609,13 @@ bool GPU::Queue2DDeferred() noexcept
         return false;
     }
 
+    // The emulator thread looks for a record while these lines draw, so the 2D thread mustn't make the first one.
+    if (HiresCapture && !HiresCapRecord)
+    {
+        HiresCapRecord = std::make_unique<HiresCaptureRecord>();
+        HiresCapRecord->StaleMask = NativeCapturedSincePass;
+    }
+
     // Held parts read live palette and OAM as when built, so one copy now serves them all until the last is drawn.
     Threaded2DState& state = *Threaded2D;
     u32 copy = Cur2DPalOAM();
@@ -679,10 +686,10 @@ void GPU::Held2DDone(bool planned) noexcept
     }
 }
 
-// Whether a Blit can be queued while the held lines still draw, which needs the capture record they write and all of them shown.
+// Whether a Blit can be queued while the held lines still draw, which needs all of them shown to the 2D thread.
 bool GPU::CanQueueHeldBlit() const noexcept
 {
-    return GLWorker && (HiresCapRecord || !HiresCapture) && Jobs2DEnd == Jobs2DQueued.load(std::memory_order_relaxed);
+    return GLWorker && Jobs2DEnd == Jobs2DQueued.load(std::memory_order_relaxed);
 }
 
 }
