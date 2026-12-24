@@ -388,7 +388,10 @@ void HalfCamera::OnSwap()
     SceneNumber++;
     Total.Scenes++;
 
-    Analyze(current);
+    if (IsQuiet && !CanUseScene())
+        current.IsValid = false;
+    else
+        Analyze(current);
     if (Mode >= 2 && current.IsValid && previous.IsValid)
         FindMoving(current, previous);
     else
@@ -1094,6 +1097,12 @@ u32 HalfCamera::FindExtraBatches(const SceneInfo& scene, const SceneInfo& other,
             moving[count++] = (u16)i;
     }
     return count;
+}
+
+// Whether Decide could still show an in-between scene at this swap or the next one, which is at most MaxSwapVBlanks away
+bool HalfCamera::CanUseScene() const noexcept
+{
+    return IsSwapRhythmSteady(History, LockVBlanks - MaxSwapVBlanks) && FramesSinceCapture + MaxSwapVBlanks >= CaptureHoldFrames;
 }
 
 HalfCamera::Reason HalfCamera::Decide(const SceneInfo& current, const SceneInfo& previous) const

@@ -348,6 +348,9 @@ bool GLRenderer::CreateTexCache(int mode)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8UI, 1024, rows);
+    // Adreno allocates the 16 MB at the first upload, too slow for a 3D frame, so upload a texel now
+    const u8 texel[4] = {};
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, texel);
 
     glActiveTexture(GL_TEXTURE3);
     glGenTextures(1, &TexPalLinearID);

@@ -442,6 +442,8 @@ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
 
     FlushIcache();
 
+    LoadStorePatches.reserve(NumLoadStorePatchBuckets);
+
     JitMemSecondarySize = 1024*1024*4;
 
     JitMemMainSize -= GetCodeOffset();
