@@ -1,0 +1,23 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+// The native picture for display capture: a texel of the color image for each DS pixel, as Renderer3D::GetLine has it
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D Color;
+layout(std430, set = 0, binding = 1) writeonly buffer uPixels
+{
+    uint Pixels[];
+};
+layout(push_constant) uniform uPush
+{
+    ivec2 uFirst;  // DS pixel 0's texel
+    int uScale;
+};
+
+void main()
+{
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    // red and blue are swapped in the image
+    uvec4 color = uvec4(texelFetch(Color, uFirst + pixel * uScale, 0) * 255.0 + 0.5);
+    Pixels[pixel.y * 256 + pixel.x] = color.b >> 2 | color.g >> 2 << 8 | color.r >> 2 << 16 | color.a >> 3 << 24;
+}

@@ -36,6 +36,14 @@ void GLCompositor::SetOutputDepthTexture(int buf, GLuint texture) noexcept
     DepthOut.Tex[buf] = texture;
     // a layout's HasDepth is only told for a draw into this texture, as with the output's
     OneX.HasDepth[buf] = false;
+
+    // an attached texture outlives its delete, so the framebuffer goes along with the depth
+    if (!texture && DepthOut.FB[buf])
+    {
+        glDeleteFramebuffers(1, &DepthOut.FB[buf]);
+        DepthOut.FB[buf] = 0;
+        DepthOut.Attached[buf] = 0;
+    }
 }
 
 void GLCompositor::FreeDepthOut() noexcept
@@ -93,10 +101,11 @@ bool GLCompositor::RenderDepth(Renderer3D& renderer, int backbuf, bool hiresDisp
     if (!DepthOut.FB[backbuf])
         glGenFramebuffers(1, &DepthOut.FB[backbuf]);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, DepthOut.FB[backbuf]);
+    // attached every time, as a new texture can have a deleted one's name
+    glFramebufferTexture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0);
     if (DepthOut.Attached[backbuf] != texture)
     {
         GLenum fbassign[] = {GL_COLOR_ATTACHMENT0};
-        glFramebufferTexture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture, 0);
         glDrawBuffers(1, fbassign);
         DepthOut.Attached[backbuf] = texture;
         DepthOut.Complete[backbuf] = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
