@@ -1887,15 +1887,17 @@ void GPU3D::VecTest(u32 param) noexcept
 
 
 
-[[gnu::always_inline]] inline bool GPU3D::CmdFIFOWriteInline(const CmdFIFOEntry& entry) noexcept
+// The FIFO, the pipe, GXSTAT and the counts are the members, or a burst's locals.
+template<typename TFIFO, typename TPIPE>
+[[gnu::always_inline]] inline bool GPU3D::CmdFIFOWriteTo(TFIFO& fifo, TPIPE& pipe, u32& gxStat, u32& numPushPop, u32& numTest, const CmdFIFOEntry& entry) noexcept
 {
-    if (CmdFIFO.IsEmpty() && !CmdPIPE.IsFull())
+    if (fifo.IsEmpty() && !pipe.IsFull())
     {
-        CmdPIPE.Write(entry);
+        pipe.Write(entry);
     }
     else
     {
-        if (CmdFIFO.IsFull()) [[unlikely]]
+        if (fifo.IsFull()) [[unlikely]]
         {
             // store it to the stall queue. stall the system.
             // worst case is if a STMxx opcode causes this, which is why our stall queue
@@ -1906,23 +1908,28 @@ void GPU3D::VecTest(u32 param) noexcept
             return true;
         }
 
-        CmdFIFO.Write(entry);
+        fifo.Write(entry);
     }
 
-    GXStat |= (1<<27);
+    gxStat |= (1<<27);
 
     if (entry.Command == 0x11 || entry.Command == 0x12)
     {
-        GXStat |= (1<<14); // push/pop matrix
-        NumPushPopCommands++;
+        gxStat |= (1<<14); // push/pop matrix
+        numPushPop++;
     }
     else if (entry.Command == 0x70 || entry.Command == 0x71 || entry.Command == 0x72)
     {
-        GXStat |= (1<<0); // box/pos/vec test
-        NumTestCommands++;
+        gxStat |= (1<<0); // box/pos/vec test
+        numTest++;
     }
 
     return false;
+}
+
+[[gnu::always_inline]] inline bool GPU3D::CmdFIFOWriteInline(const CmdFIFOEntry& entry) noexcept
+{
+    return CmdFIFOWriteTo(CmdFIFO, CmdPIPE, GXStat, NumPushPopCommands, NumTestCommands, entry);
 }
 
 void GPU3D::CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept
@@ -3323,6 +3330,17 @@ u32 GPU3D::WriteToGXFIFOBurst(const u8* mainRAM, u32 mainRAMMask, u32 curSrc, u3
     u32 paramCount = ParamCount;
     u32 totalParams = TotalParams;
 
+    // nothing reads these during the burst, not even a stall
+    decltype(CmdFIFO)::Writer fifo(CmdFIFO);
+    decltype(CmdPIPE)::Writer pipe(CmdPIPE);
+    u32 gxStat = GXStat;
+    u32 numPushPop = NumPushPopCommands;
+    u32 numTest = NumTestCommands;
+
+    // The words of a few bursts later: a display list is often not in the cache, and reading it stalls the CPU.
+    for (u32 offset = 0; offset < maxWords * 4; offset += 64)
+        __builtin_prefetch(&mainRAM[(curSrc + 256 + offset) & mainRAMMask]);
+
     u32 done = 0;
     stalled = false;
 
@@ -3357,7 +3375,7 @@ u32 GPU3D::WriteToGXFIFOBurst(const u8* mainRAM, u32 mainRAMMask, u32 curSrc, u3
                 entry._contents = 0;
                 entry.Command = curCommand & 0xFF;
                 entry.Param = val;
-                wordStalled |= CmdFIFOWriteInline(entry);
+                wordStalled |= CmdFIFOWriteTo(fifo, pipe, gxStat, numPushPop, numTest, entry);
             }
 
             if (paramCount >= totalParams)
@@ -3380,6 +3398,12 @@ u32 GPU3D::WriteToGXFIFOBurst(const u8* mainRAM, u32 mainRAMMask, u32 curSrc, u3
             break;
         }
     }
+
+    fifo.Finish();
+    pipe.Finish();
+    GXStat = gxStat;
+    NumPushPopCommands = numPushPop;
+    NumTestCommands = numTest;
 
     NumCommands = numCommands;
     CurCommand = curCommand;

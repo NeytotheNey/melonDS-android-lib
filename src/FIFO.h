@@ -106,6 +106,31 @@ public:
             Entries[(writePos + i) & (NumEntries - 1)] = from.Entries[(readPos + i) & (FromEntries - 1)];
     }
 
+    // For a run of writes: the level and the write position stay in locals, as storing an entry may alias them.
+    // The FIFO itself must not be used until Finish.
+    class Writer
+    {
+    public:
+        explicit Writer(FIFO& fifo) : Fifo(fifo), Level(fifo.NumOccupied), Pos(fifo.WritePos) {}
+        void Finish() { Fifo.NumOccupied = Level; Fifo.WritePos = Pos; }
+
+        bool IsEmpty() const { return Level == 0; }
+        bool IsFull() const { return Level >= NumEntries; }
+        void Write(T val)
+        {
+            static_assert((NumEntries & (NumEntries - 1)) == 0);
+            if (IsFull()) return;
+
+            Fifo.Entries[Pos] = val;
+            Pos = (Pos + 1) & (NumEntries - 1);
+            Level++;
+        }
+
+    private:
+        FIFO& Fifo;
+        u32 Level, Pos;
+    };
+
     T Peek() const
     {
         return Entries[ReadPos];
