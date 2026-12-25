@@ -650,6 +650,10 @@ void ARMJIT::Reset() noexcept
     ResetBlockCache();
 
     Memory.Reset();
+
+    // a savestate load can change the memory under a CPU that stays in its lookup window
+    NDS.ARM9.FastBlockLookupSize = 0;
+    NDS.ARM7.FastBlockLookupSize = 0;
 }
 
 void FloodFillSetFlags(FetchedInstr instrs[], int start, u8 flags)
