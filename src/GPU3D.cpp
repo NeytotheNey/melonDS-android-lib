@@ -427,8 +427,7 @@ void GPU3D::Reset() noexcept
     NumPolygons = 0;
     CurRAMBank = 0;
 
-    memset(TempVertexNativeX, 0, sizeof(TempVertexNativeX));
-    memset(TempVertexNativeY, 0, sizeof(TempVertexNativeY));
+    TempVertexNativeSame = true;
     NativeNumVertices = 0;
     NativeNumPolygons = 0;
     NativeStripVerts = 0;
@@ -728,16 +727,16 @@ static bool ClipCoordsEqual(const Vertex* a, const Vertex* b)
 }
 
 // The dot product SubmitPolygon culls by, from the first three vertices, with X and Y given separately.
-static s64 CullingDot(const Vertex* v, const s32* x, const s32* y)
+static s64 CullingDot(const Vertex* const* v, const s32* x, const s32* y)
 {
     // TODO: work out how it works on the real thing; the normalization is a guess.
 
     s64 normalX, normalY, normalZ;
 
-    normalX = ((s64)(y[0]-y[1]) * (v[2].Position[3]-v[1].Position[3]))
-        - ((s64)(v[0].Position[3]-v[1].Position[3]) * (y[2]-y[1]));
-    normalY = ((s64)(v[0].Position[3]-v[1].Position[3]) * (x[2]-x[1]))
-        - ((s64)(x[0]-x[1]) * (v[2].Position[3]-v[1].Position[3]));
+    normalX = ((s64)(y[0]-y[1]) * (v[2]->Position[3]-v[1]->Position[3]))
+        - ((s64)(v[0]->Position[3]-v[1]->Position[3]) * (y[2]-y[1]));
+    normalY = ((s64)(v[0]->Position[3]-v[1]->Position[3]) * (x[2]-x[1]))
+        - ((s64)(x[0]-x[1]) * (v[2]->Position[3]-v[1]->Position[3]));
     normalZ = ((s64)(x[0]-x[1]) * (y[2]-y[1]))
         - ((s64)(y[0]-y[1]) * (x[2]-x[1]));
 
@@ -750,7 +749,7 @@ static s64 CullingDot(const Vertex* v, const s32* x, const s32* y)
         normalZ >>= 4;
     }
 
-    return ((s64)x[1] * normalX) + ((s64)y[1] * normalY) + ((s64)v[1].Position[3] * normalZ);
+    return ((s64)x[1] * normalX) + ((s64)y[1] * normalY) + ((s64)v[1]->Position[3] * normalZ);
 }
 
 // WideMelon's hi-res position of a vertex that SubmitVertex squeezed, W truncated to 24 bits and not 0.
@@ -780,11 +779,14 @@ void GPU3D::StretchHiresPosition(const s32* pos, u32 w, s32* hires) const noexce
     }
 }
 
-void GPU3D::SubmitPolygon() noexcept
+// order: which of TempVertexBuffer's vertices are the polygon's first to last, four of them for a triangle too.
+void GPU3D::SubmitPolygon(const u8* order) noexcept
 {
     Vertex* reusedvertices[2];
     // the polygon's vertices, where they are until it's kept
     const Vertex* verts[MaxClipVertices];
+    for (int i = 0; i < 4; i++)
+        verts[i] = &TempVertexBuffer[order[i]];
     int clipstart = 0;
     int lastpolyverts = 0;
 
@@ -835,6 +837,7 @@ void GPU3D::SubmitPolygon() noexcept
     u32 nativeprevverts = 0, nativeprevclipped = 0;
     if (tracknative)
     {
+        FillTempVertexNative();
         nativeprevverts = NativeStripVerts;
         nativeprevclipped = NativeStripClipped;
     }
@@ -853,7 +856,13 @@ void GPU3D::SubmitPolygon() noexcept
 
     // Cull from the pre-squeeze X and Y, as the squeeze rounds and flips near edge-on signs.
 
-    s64 dot = CullingDot(TempVertexBuffer, TempVertexNativeX, TempVertexNativeY);
+    s32 cullx[3], cully[3];
+    for (int i = 0; i < 3; i++)
+    {
+        cullx[i] = TempVertexNativeSame ? verts[i]->Position[0] : TempVertexNativeX[order[i]];
+        cully[i] = TempVertexNativeSame ? verts[i]->Position[1] : TempVertexNativeY[order[i]];
+    }
+    s64 dot = CullingDot(verts, cullx, cully);
 
     bool facingview = (dot <= 0);
 
@@ -922,9 +931,6 @@ void GPU3D::SubmitPolygon() noexcept
         }
     }
 
-    for (int i = clipstart; i < 4; i++)
-        verts[i] = &TempVertexBuffer[i];
-
     const ClipResult clipresult = TestClip(verts, nverts, clipstart);
     if (clipresult == ClipResult::Outside)
     {
@@ -967,7 +973,7 @@ void GPU3D::SubmitPolygon() noexcept
     bool nativereused = false;
     if (tracknative) [[unlikely]]
     {
-        nativeclip = NativeClipVertices(sentverts, nverts, verts, nativeclipped);
+        nativeclip = NativeClipVertices(order, sentverts, nverts, verts, nativeclipped);
         nativeverts = fitsnative(nativeclip);
         nativereused = nativestrip && nativeverts == lastpolyverts;
     }
@@ -990,7 +996,7 @@ void GPU3D::SubmitPolygon() noexcept
         else if (listfull)
         {
             // the native view keeps it unless it's zero-dot there (as below)
-            if (!(CurPolygonAttr & (1<<13)) && ZeroDotWLimit < 0xFFFFFF && NativeZeroDot(sentverts))
+            if (!(CurPolygonAttr & (1<<13)) && ZeroDotWLimit < 0xFFFFFF && NativeZeroDot(order, sentverts))
                 nativeverts = 0;
             if (nativeverts)
             {
@@ -1017,7 +1023,7 @@ void GPU3D::SubmitPolygon() noexcept
     {
         DroppedPolygons++;
         // the native view has room: its zero-dot check is next (as below)
-        if (nativeverts && !(CurPolygonAttr & (1<<13)) && ZeroDotWLimit < 0xFFFFFF && NativeZeroDot(sentverts))
+        if (nativeverts && !(CurPolygonAttr & (1<<13)) && ZeroDotWLimit < 0xFFFFFF && NativeZeroDot(order, sentverts))
             nativeverts = 0;
         if (nativeverts)
         {
@@ -1152,7 +1158,7 @@ void GPU3D::SubmitPolygon() noexcept
                 for (int i = 0; i < nverts && check; i++)
                     check = (u32)screen[i].W > ZeroDotWLimit;
             }
-            if (check && NativeZeroDot(sentverts))
+            if (check && NativeZeroDot(order, sentverts))
                 nativeverts = 0;
         }
 
@@ -1358,14 +1364,14 @@ void GPU3D::SubmitPolygon() noexcept
 }
 
 // The vertex count the polygon would have after clipping with the native view, 0 if clipped away.
-int GPU3D::NativeClipVertices(int sentverts, int wideverts, const Vertex* const* wideclipped, u32& clippedmask) noexcept
+int GPU3D::NativeClipVertices(const u8* order, int sentverts, int wideverts, const Vertex* const* wideclipped, u32& clippedmask) noexcept
 {
     clippedmask = 0;
     NativeClipSame = false;
     int inside = 0, left = 0, right = 0, below = 0, above = 0;
     for (int i = 0; i < sentverts; i++)
     {
-        s32 x = TempVertexNativeX[i], y = TempVertexNativeY[i], w = TempVertexBuffer[i].Position[3];
+        s32 x = TempVertexNativeX[order[i]], y = TempVertexNativeY[order[i]], w = TempVertexBuffer[order[i]].Position[3];
         bool in = true;
         if (x > w) { right++; in = false; }
         else if (x < -w) { left++; in = false; }
@@ -1386,20 +1392,21 @@ int GPU3D::NativeClipVertices(int sentverts, int wideverts, const Vertex* const*
     }
     if (left == sentverts || right == sentverts || below == sentverts || above == sentverts) return 0;
 
-    NativeClipPolygon(sentverts);
+    NativeClipPolygon(order, sentverts);
     for (int i = 0; i < NativeClippedCount; i++)
         clippedmask |= NativeClipped[i].Clipped << i;
     return NativeClippedCount;
 }
 
 // Clips the polygon as sent to the native view, into NativeClipped.
-void GPU3D::NativeClipPolygon(int sentverts) noexcept
+void GPU3D::NativeClipPolygon(const u8* order, int sentverts) noexcept
 {
     ClipPosition sent[4], pool[ClipPoolSize];
     const ClipPosition* verts[MaxClipVertices];
     for (int i = 0; i < sentverts; i++)
     {
-        sent[i] = {{TempVertexNativeX[i], TempVertexNativeY[i], TempVertexBuffer[i].Position[2], TempVertexBuffer[i].Position[3]}, false};
+        const int j = order[i];
+        sent[i] = {{TempVertexNativeX[j], TempVertexNativeY[j], TempVertexBuffer[j].Position[2], TempVertexBuffer[j].Position[3]}, false};
         verts[i] = &sent[i];
     }
     NativeClippedCount = ClipPolygon<false>(verts, pool, sentverts, 0, (CurPolygonAttr & (1<<12)) != 0);
@@ -1408,10 +1415,10 @@ void GPU3D::NativeClipPolygon(int sentverts) noexcept
 }
 
 // Whether SubmitPolygon's zero-dot check would reject this polygon in the native view.
-bool GPU3D::NativeZeroDot(int sentverts) noexcept
+bool GPU3D::NativeZeroDot(const u8* order, int sentverts) noexcept
 {
     if (NativeClipSame)
-        NativeClipPolygon(sentverts);
+        NativeClipPolygon(order, sentverts);
     const ClipPosition* native = NativeClipped;
     const int n = NativeClippedCount;
 
@@ -1442,6 +1449,49 @@ bool GPU3D::NativeZeroDot(int sentverts) noexcept
     return n > 0;
 }
 
+// Brings TempVertexNativeX and Y up to date, for all who read them.
+void GPU3D::FillTempVertexNative() noexcept
+{
+    if (!TempVertexNativeSame)
+        return;
+    for (int i = 0; i < 4; i++)
+    {
+        TempVertexNativeX[i] = TempVertexBuffer[i].Position[0];
+        TempVertexNativeY[i] = TempVertexBuffer[i].Position[1];
+    }
+    TempVertexNativeSame = false;
+}
+
+// WideMelon's part of SubmitVertex, also for vertices sent in the native view while older ones are still squeezed.
+[[gnu::noinline]] void GPU3D::SqueezeVertex(u32 index) noexcept
+{
+    FillTempVertexNative();
+    s32* pos = TempVertexBuffer[index].Position;
+    TempVertexNativeX[index] = pos[0];
+    TempVertexNativeY[index] = pos[1];
+    if (ViewWidth != WideMelon::NativeWidth)
+        pos[0] = WideMelon::ProjectX(pos[0], pos[3], ViewWidth, ViewShiftX);
+    if (ViewMargin != 0)
+        pos[1] = WideMelon::ProjectY(pos[1], pos[3], ViewHeight(), ViewShiftY);
+
+    if (ViewWidth == WideMelon::NativeWidth && ViewMargin == 0)
+    {
+        TempVertexNativeSame = true;
+        for (int i = 0; i < 4; i++)
+            TempVertexNativeSame &= TempVertexNativeX[i] == TempVertexBuffer[i].Position[0] && TempVertexNativeY[i] == TempVertexBuffer[i].Position[1];
+    }
+}
+
+void GPU3D::CopyTempVertex(int to, int from) noexcept
+{
+    TempVertexBuffer[to] = TempVertexBuffer[from];
+    if (!TempVertexNativeSame) [[unlikely]]
+    {
+        TempVertexNativeX[to] = TempVertexNativeX[from];
+        TempVertexNativeY[to] = TempVertexNativeY[from];
+    }
+}
+
 void GPU3D::SubmitVertex() noexcept
 {
     if (VertexIdLog) VertexIdLog->OnVertex(*this);
@@ -1455,12 +1505,8 @@ void GPU3D::SubmitVertex() noexcept
     vertextrans->Position[2] = (vertex[0]*ClipMatrix[2] + vertex[1]*ClipMatrix[6] + vertex[2]*ClipMatrix[10] + vertex[3]*ClipMatrix[14]) >> 12;
     vertextrans->Position[3] = (vertex[0]*ClipMatrix[3] + vertex[1]*ClipMatrix[7] + vertex[2]*ClipMatrix[11] + vertex[3]*ClipMatrix[15]) >> 12;
 
-    TempVertexNativeX[VertexNumInPoly] = vertextrans->Position[0];
-    TempVertexNativeY[VertexNumInPoly] = vertextrans->Position[1];
-    if (ViewWidth != WideMelon::NativeWidth)
-        vertextrans->Position[0] = WideMelon::ProjectX(vertextrans->Position[0], vertextrans->Position[3], ViewWidth, ViewShiftX);
-    if (ViewMargin != 0)
-        vertextrans->Position[1] = WideMelon::ProjectY(vertextrans->Position[1], vertextrans->Position[3], ViewHeight(), ViewShiftY);
+    if (ViewWidth != WideMelon::NativeWidth || ViewMargin != 0 || !TempVertexNativeSame) [[unlikely]]
+        SqueezeVertex(VertexNumInPoly);
 
     // this probably shouldn't be.
     // the way color is handled during clipping needs investigation. TODO
@@ -1484,13 +1530,14 @@ void GPU3D::SubmitVertex() noexcept
     VertexNum++;
     VertexNumInPoly++;
 
+    static constexpr u8 inOrder[4] = {0, 1, 2, 3}, oddTriangle[4] = {1, 0, 2, 3}, stripQuad[4] = {0, 1, 3, 2};
     switch (PolygonMode)
     {
     case 0: // triangle
         if (VertexNumInPoly == 3)
         {
             VertexNumInPoly = 0;
-            SubmitPolygon();
+            SubmitPolygon(inOrder);
             NumConsecutivePolygons++;
         }
         break;
@@ -1499,62 +1546,35 @@ void GPU3D::SubmitVertex() noexcept
         if (VertexNumInPoly == 4)
         {
             VertexNumInPoly = 0;
-            SubmitPolygon();
+            SubmitPolygon(inOrder);
             NumConsecutivePolygons++;
         }
         break;
 
     case 2: // triangle strip
-        if (NumConsecutivePolygons & 1)
-        {
-            Vertex tmp = TempVertexBuffer[1];
-            TempVertexBuffer[1] = TempVertexBuffer[0];
-            TempVertexBuffer[0] = tmp;
-            std::swap(TempVertexNativeX[0], TempVertexNativeX[1]);
-            std::swap(TempVertexNativeY[0], TempVertexNativeY[1]);
-
-            VertexNumInPoly = 2;
-            SubmitPolygon();
-            NumConsecutivePolygons++;
-
-            TempVertexBuffer[1] = TempVertexBuffer[2];
-            TempVertexNativeX[1] = TempVertexNativeX[2];
-            TempVertexNativeY[1] = TempVertexNativeY[2];
-        }
-        else if (VertexNumInPoly == 3)
+        if ((NumConsecutivePolygons & 1) || VertexNumInPoly == 3)
         {
             VertexNumInPoly = 2;
-            SubmitPolygon();
+            SubmitPolygon((NumConsecutivePolygons & 1) ? oddTriangle : inOrder);
             NumConsecutivePolygons++;
 
-            TempVertexBuffer[0] = TempVertexBuffer[1];
-            TempVertexBuffer[1] = TempVertexBuffer[2];
-            TempVertexNativeX[0] = TempVertexNativeX[1];
-            TempVertexNativeX[1] = TempVertexNativeX[2];
-            TempVertexNativeY[0] = TempVertexNativeY[1];
-            TempVertexNativeY[1] = TempVertexNativeY[2];
+            CopyTempVertex(0, 1);
+            CopyTempVertex(1, 2);
         }
         break;
 
     case 3: // quad strip
         if (VertexNumInPoly == 4)
         {
-            Vertex tmp = TempVertexBuffer[3];
-            TempVertexBuffer[3] = TempVertexBuffer[2];
-            TempVertexBuffer[2] = tmp;
-            std::swap(TempVertexNativeX[2], TempVertexNativeX[3]);
-            std::swap(TempVertexNativeY[2], TempVertexNativeY[3]);
-
             VertexNumInPoly = 2;
-            SubmitPolygon();
+            SubmitPolygon(stripQuad);
             NumConsecutivePolygons++;
 
-            TempVertexBuffer[0] = TempVertexBuffer[3];
-            TempVertexBuffer[1] = TempVertexBuffer[2];
-            TempVertexNativeX[0] = TempVertexNativeX[3];
-            TempVertexNativeX[1] = TempVertexNativeX[2];
-            TempVertexNativeY[0] = TempVertexNativeY[3];
-            TempVertexNativeY[1] = TempVertexNativeY[2];
+            CopyTempVertex(0, 2);
+            CopyTempVertex(1, 3);
+            // nothing reads the last two again, but a savestate has them
+            CopyTempVertex(2, 1);
+            CopyTempVertex(3, 0);
         }
         break;
     }

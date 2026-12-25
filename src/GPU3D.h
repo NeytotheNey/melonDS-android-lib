@@ -302,9 +302,12 @@ private:
     void AddCycles(s32 num) noexcept;
     void NextVertexSlot() noexcept;
     void StallPolygonPipeline(s32 delay, s32 nonstalldelay) noexcept;
-    void SubmitPolygon() noexcept;
+    void SubmitPolygon(const u8* order) noexcept;
     void StretchHiresPosition(const s32* pos, u32 w, s32* hires) const noexcept;
     void SubmitVertex() noexcept;
+    void SqueezeVertex(u32 index) noexcept;
+    void CopyTempVertex(int to, int from) noexcept;
+    void FillTempVertexNative() noexcept;
     void CalculateLighting() noexcept;
     void BoxTest(const u32* params) noexcept;
     void PosTest() noexcept;
@@ -377,9 +380,9 @@ private:
     u32 NativeNumPolygons = 0, NativeNumVertices = 0;
     // The native view's last strip polygon: vertex count and clipped-vertex bits, for strip sharing.
     u32 NativeStripVerts = 0, NativeStripClipped = 0;
-    int NativeClipVertices(int sentverts, int wideverts, const Vertex* const* wideclipped, u32& clippedmask) noexcept;
-    void NativeClipPolygon(int sentverts) noexcept;
-    bool NativeZeroDot(int sentverts) noexcept;
+    int NativeClipVertices(const u8* order, int sentverts, int wideverts, const Vertex* const* wideclipped, u32& clippedmask) noexcept;
+    void NativeClipPolygon(const u8* order, int sentverts) noexcept;
+    bool NativeZeroDot(const u8* order, int sentverts) noexcept;
     // Whether the last NativeClipVertices matched the squeezed view's clip, else the polygon it clipped.
     bool NativeClipSame = false;
     ClipPosition NativeClipped[10];
@@ -576,6 +579,8 @@ public:
     // Clip space X and Y before WideMelon's squeeze; derived on a state load or from GP3W.
     s32 TempVertexNativeX[4] {};
     s32 TempVertexNativeY[4] {};
+    // They are TempVertexBuffer's own X and Y and not kept up to date, so call FillTempVertexNative before reading them.
+    bool TempVertexNativeSame = true;
     u32 VertexNum = 0;
     u32 VertexNumInPoly = 0;
     u32 NumConsecutivePolygons = 0;

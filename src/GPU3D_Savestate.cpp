@@ -255,11 +255,7 @@ void GPU3D::DoSavestate(Savestate* file) noexcept
     if (!file->Saving)
     {
         // WideMelon's native view counts, X and Y aren't stored: as if the native view had the same so far
-        for (int i = 0; i < 4; i++)
-        {
-            TempVertexNativeX[i] = TempVertexBuffer[i].Position[0];
-            TempVertexNativeY[i] = TempVertexBuffer[i].Position[1];
-        }
+        TempVertexNativeSame = true;
         NativeNumVertices = NumVertices;
         NativeNumPolygons = NumPolygons;
         // and nothing in the wide list's wing budget, unless GP3W says otherwise
@@ -545,6 +541,7 @@ void GPU3D::DoWideSavestate(Savestate* file, const RenderList* renderList, u32 r
         w.NativeStripClipped = NativeStripClipped;
         w.WingPolygons = WingNumPolygons;
         w.WingVertices = WingNumVertices;
+        FillTempVertexNative();
         memcpy(w.NativeX, TempVertexNativeX, sizeof(w.NativeX));
         memcpy(w.NativeY, TempVertexNativeY, sizeof(w.NativeY));
         w.Margin = (u32)ViewMargin;
@@ -694,6 +691,7 @@ void GPU3D::DoWideSavestate(Savestate* file, const RenderList* renderList, u32 r
     WingNumVertices = w.WingVertices;
     memcpy(TempVertexNativeX, w.NativeX, sizeof(TempVertexNativeX));
     memcpy(TempVertexNativeY, w.NativeY, sizeof(TempVertexNativeY));
+    TempVertexNativeSame = false;
     if (!w.Extra)
         return;
 
