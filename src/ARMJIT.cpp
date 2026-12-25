@@ -650,6 +650,10 @@ void ARMJIT::Reset() noexcept
     ResetBlockCache();
 
     Memory.Reset();
+
+    // a savestate load can change the memory under a CPU that stays in its lookup window
+    NDS.ARM9.FastBlockLookupSize = 0;
+    NDS.ARM7.FastBlockLookupSize = 0;
 }
 
 void FloodFillSetFlags(FetchedInstr instrs[], int start, u8 flags)
@@ -1046,9 +1050,8 @@ void ARMJIT::CompileBlock(ARM* cpu) noexcept
             return;
         }
 
-        // some memory has been remapped
-        RetireJitBlock(existingBlockIt->second);
-        map.erase(existingBlockIt);
+        // some memory has been remapped; the old block must leave its range lists and lookup entry too, as after a write to it
+        InvalidateByAddr(otherLocalAddr);
     }
 
     FetchedInstr instrs[MaxBlockSize];
@@ -1345,7 +1348,7 @@ void ARMJIT::CompileBlock(ARM* cpu) noexcept
         prevBlock = prevBlockIt->second;
         RestoreCandidates.erase(prevBlockIt);
 
-        mayRestore = prevBlock->StartAddr == blockAddr && prevBlock->LiteralHash == literalHash;
+        mayRestore = prevBlock->Num == cpu->Num && prevBlock->StartAddr == blockAddr && prevBlock->LiteralHash == literalHash;
 
         if (mayRestore && prevBlock->NumAddresses == numAddressRanges)
         {
