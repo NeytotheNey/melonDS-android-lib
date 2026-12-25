@@ -1283,9 +1283,7 @@ void GPU3D::SubmitPolygon(const u8* order) noexcept
         WingNumVertices += NumVertices - vertsbefore;
     }
 
-    // determine the W shift for all vertices, then the polygon's bounds, and normalize W
-    // normalization works both ways
-    // (ie two W's that span 12 bits or less will be brought to 16 bits)
+    // all W's of the polygon are shifted alike to fit 16 bits, up as well as down (two that span 12 bits or less also end up at 16)
 
     const u32 wsize = wmask ? (((31u - (u32)__builtin_clz(wmask)) & ~3u) + 4u) : 0u;
     const u32 wleft = wsize < 16 ? 16 - wsize : 0, wright = wsize < 16 ? 0 : wsize - 16;

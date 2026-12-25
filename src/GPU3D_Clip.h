@@ -64,13 +64,14 @@ ClipResult TestClip(const V* const* verts, int nverts, int clipstart)
     {
         const s32* pos = verts[i]->Position;
         const s32 w = pos[3];
+        const s32 negw = (s32)(0u - (u32)w);
         reach |= (u32)w + Range;
         for (int comp = 0; comp < 3; comp++)
         {
             const s32 p = pos[comp];
             reach |= (u32)p + Range;
             above[comp] &= p > w;
-            below[comp] &= p < -w;
+            below[comp] &= p < negw;
         }
     }
     if (reach >= Range * 2)
@@ -113,7 +114,8 @@ int ClipAgainstHalf(V** out, V* const* in, V*& pool, int nverts, int clipstart)
 {
     auto isOutside = [](const V* vtx)
     {
-        return plane > 0 ? vtx->Position[comp] > vtx->Position[3] : vtx->Position[comp] < -vtx->Position[3];
+        const s32 p = vtx->Position[comp], w = vtx->Position[3];
+        return plane > 0 ? p > w : p < (s32)(0u - (u32)w);
     };
 
     int c = clipstart;
