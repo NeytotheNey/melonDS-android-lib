@@ -1046,9 +1046,8 @@ void ARMJIT::CompileBlock(ARM* cpu) noexcept
             return;
         }
 
-        // some memory has been remapped
-        RetireJitBlock(existingBlockIt->second);
-        map.erase(existingBlockIt);
+        // some memory has been remapped; the old block must leave its range lists and lookup entry too, as after a write to it
+        InvalidateByAddr(otherLocalAddr);
     }
 
     FetchedInstr instrs[MaxBlockSize];
