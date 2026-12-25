@@ -1005,6 +1005,17 @@ bool ARMJIT::LdmStatsEnabled() const noexcept
     return LdmStats::Enabled;
 }
 
+// Reads past CodeRead32, which would change CodeCycles and uses the region of the current PC.
+static bool CodeWordChanged(ARM* cpu, u32 addr, u32 value, bool thumb)
+{
+    // the ARM7 BIOS can't change, and it reads as ones once the PC has left it
+    if (cpu->Num == 1 && addr < 0x02000000)
+        return false;
+    // for the second halfword of a word both rotate it into the low half
+    u32 word = cpu->Num == 0 ? SlowRead9<u32, 0>(addr, (ARMv5*)cpu) : SlowRead7<u32, 0>(addr);
+    return (word ^ value) & (thumb ? 0xFFFF : 0xFFFFFFFF);
+}
+
 void ARMJIT::CompileBlock(ARM* cpu) noexcept
 {
     bool thumb = cpu->CPSR & 0x20;
@@ -1051,9 +1062,11 @@ void ARMJIT::CompileBlock(ARM* cpu) noexcept
 
     u32 numLiterals = 0;
     u32 literalLoadAddrs[MaxBlockSize];
+    u32 literalAddrs[MaxBlockSize];
     // they are going to be hashed
     u32 literalValues[MaxBlockSize];
     u32 instrValues[MaxBlockSize];
+    u32 instrAddrs[MaxBlockSize];
     // due to instruction merging i might not reflect the amount of actual instructions
     u32 numInstrs = 0;
 
@@ -1086,6 +1099,7 @@ void ARMJIT::CompileBlock(ARM* cpu) noexcept
         nextInstrAddr[1] = r15;
         JIT_DEBUGPRINT("instr %08x %x\n", instrs[i].Instr & (thumb ? 0xFFFF : ~0), instrs[i].Addr);
 
+        instrAddrs[numInstrs] = instrs[i].Addr;
         instrValues[numInstrs++] = instrs[i].Instr;
 
         u32 translatedAddr = LocaliseCodeAddress(cpu->Num, instrs[i].Addr);
@@ -1198,6 +1212,7 @@ void ARMJIT::CompileBlock(ARM* cpu) noexcept
                 addressMasks[j] |= 1 << ((translatedAddr & 0x1FF) / 16);
                 JIT_DEBUGPRINT("literal loading %08x %08x %08x %08x\n", literalAddr, translatedAddr, addressMasks[j], addressRanges[j]);
                 cpu->DataRead32(literalAddr, &literalValues[numLiterals]);
+                literalAddrs[numLiterals] = literalAddr & ~3;
                 literalLoadAddrs[numLiterals++] = translatedAddr;
             }
         }
@@ -1296,25 +1311,28 @@ void ARMJIT::CompileBlock(ARM* cpu) noexcept
             FloodFillSetFlags(instrs, i - 2, !secondaryFlagReadCond ? instrs[i - 1].Info.ReadFlags : 0xF);
     } while(!instrs[i - 1].Info.EndBlock && i < MaxBlockSize && !cpu->Halted && (!cpu->IRQ || (cpu->CPSR & 0x80)));
 
-    if (numLiterals)
+    // the block isn't in the range lists yet, so nothing else notices its own writes to its code and literals
+    bool stale = false;
+    for (u32 j = 0; j < numInstrs && !stale; j++)
+        stale = CodeWordChanged(cpu, instrAddrs[j], instrValues[j], thumb);
+
+    for (u32 k = 0; k < numLiterals; k++)
     {
-        for (u32 j = 0; j < numWriteAddrs; j++)
+        bool written = CodeWordChanged(cpu, literalAddrs[k], literalValues[k], false);
+        // a write before the load doesn't show in the value, but the next run may write another one
+        for (u32 j = 0; j < numWriteAddrs && !written; j++)
+            written = LocaliseCodeAddress(cpu->Num, writeAddrs[j]) == literalLoadAddrs[k];
+        if (written)
         {
-            u32 translatedAddr = LocaliseCodeAddress(cpu->Num, writeAddrs[j]);
-            if (translatedAddr)
-            {
-                for (u32 k = 0; k < numLiterals; k++)
-                {
-                    if (literalLoadAddrs[k] == translatedAddr)
-                    {
-                        if (InvalidLiterals.Find(translatedAddr) == -1)
-                            InvalidLiterals.Add(translatedAddr);
-                        break;
-                    }
-                }
-            }
+            if (InvalidLiterals.Find(literalLoadAddrs[k]) == -1)
+                InvalidLiterals.Add(literalLoadAddrs[k]);
+            stale = true;
         }
     }
+
+    // it has already run once here, so the caller moves on and the next start reads the new words
+    if (stale)
+        return;
 
     u32 literalHash = (u32)XXH3_64bits(literalValues, numLiterals * 4);
     u32 instrHash = (u32)XXH3_64bits(instrValues, numInstrs * 4);
@@ -1421,21 +1439,20 @@ void ARMJIT::InvalidateByAddr(u32 localAddr) noexcept
         JitBlock* block = range->Blocks[i];
 
         bool invalidated = false;
-        u32 mask = 0;
+        u32 blockMask = 0;
         for (int j = 0; j < block->NumAddresses; j++)
         {
             if (block->AddressRanges()[j] == (localAddr & ~0x1FF))
             {
-                mask = block->AddressMasks()[j];
-                invalidated = block->AddressMasks()[j] & mask;
-                assert(mask);
+                blockMask = block->AddressMasks()[j];
+                invalidated = blockMask & mask;
                 break;
             }
         }
-        assert(mask);
+        assert(blockMask);
         if (!invalidated)
         {
-            range->Code |= mask;
+            range->Code |= blockMask;
             i++;
             continue;
         }
