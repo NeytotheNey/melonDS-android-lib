@@ -836,6 +836,8 @@ public:
     int CompSkipHidden = 1;
     // GLCompositor: DS halves the active display surfaces show (bit 0 top, bit 1 bottom), set by the frontend each frame; 3 when unknown.
     int CompShownHalves = 3;
+    // GLCompositor: give a plain half that didn't change its last picture id (OutputLayout::PictureIds); 0 gives none.
+    int SkipScreen = 1;
     // OpenGL and compute wide view: the field edge carry copies a side's last two columns into its wing, by PokeDaisy's rule.
     void SetWideFieldEdges(bool enable) noexcept { WideFieldEdges = enable; }
     bool WideFieldEdges = false;
