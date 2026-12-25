@@ -139,10 +139,14 @@ public:
     void SetEnabled(bool geometry, bool rendering) noexcept;
     [[nodiscard]] bool IsGeometryEnabled() const noexcept { return GeometryEnabled; }
 
-    void ExecuteCommand() noexcept;
-
     s32 CyclesToRunFor() const noexcept;
     void Run() noexcept;
+    // Whether Run has nothing to do but set the timestamp; RunBusy is the rest of it.
+    [[nodiscard]] bool IsIdle() const noexcept
+    {
+        return !GeometryEnabled || FlushRequest || (CmdPIPE.IsEmpty() && !(GXStat & (1<<27)));
+    }
+    void RunBusy() noexcept;
     void CheckFIFOIRQ() noexcept;
     void CheckFIFODMA() noexcept;
 
@@ -298,8 +302,12 @@ private:
     void AddCycles(s32 num) noexcept;
     void NextVertexSlot() noexcept;
     void StallPolygonPipeline(s32 delay, s32 nonstalldelay) noexcept;
-    void SubmitPolygon() noexcept;
+    void SubmitPolygon(const u8* order) noexcept;
+    void StretchHiresPosition(const s32* pos, u32 w, s32* hires) const noexcept;
     void SubmitVertex() noexcept;
+    void SqueezeVertex(u32 index) noexcept;
+    void CopyTempVertex(int to, int from) noexcept;
+    void FillTempVertexNative() noexcept;
     void CalculateLighting() noexcept;
     void BoxTest(const u32* params) noexcept;
     void PosTest() noexcept;
@@ -308,10 +316,11 @@ private:
     bool CmdFIFOWriteTo(TFIFO& fifo, TPIPE& pipe, u32& gxStat, u32& numPushPop, u32& numTest, const CmdFIFOEntry& entry) noexcept;
     bool CmdFIFOWriteInline(const CmdFIFOEntry& entry) noexcept;
     void CmdFIFOWrite(const CmdFIFOEntry& entry) noexcept;
-    CmdFIFOEntry CmdFIFOReadInline() noexcept;
     CmdFIFOEntry CmdFIFORead() noexcept;
     void RunCommand(CmdFIFOEntry entry) noexcept;
-    // one FIFO word of a replayed scene. only for the shadow, it does what ExecuteCommand does without the FIFO
+    void RunOtherCommand(u8 command, u32 param) noexcept;
+    void RunLongCommand(u8 command) noexcept;
+    // one FIFO word of a replayed scene. only for the shadow, it does what Run does without the FIFO
     void ReplayEntry(u8 command, u32 param) noexcept;
     [[nodiscard]] static u32 NumCommandParams(u8 command) noexcept;
     void FinishWork(s32 cycles) noexcept;
@@ -371,8 +380,9 @@ private:
     u32 NativeNumPolygons = 0, NativeNumVertices = 0;
     // The native view's last strip polygon: vertex count and clipped-vertex bits, for strip sharing.
     u32 NativeStripVerts = 0, NativeStripClipped = 0;
-    int NativeClipVertices(int sentverts, int wideverts, const Vertex* wideclipped, u32& clippedmask) noexcept;
-    bool NativeZeroDot(int sentverts) noexcept;
+    int NativeClipVertices(const u8* order, int sentverts, int wideverts, const Vertex* const* wideclipped, u32& clippedmask) noexcept;
+    void NativeClipPolygon(const u8* order, int sentverts) noexcept;
+    bool NativeZeroDot(const u8* order, int sentverts) noexcept;
     // Whether the last NativeClipVertices matched the squeezed view's clip, else the polygon it clipped.
     bool NativeClipSame = false;
     ClipPosition NativeClipped[10];
@@ -425,14 +435,12 @@ public:
     FIFO<CmdFIFOEntry, 256> CmdFIFO {};
     FIFO<CmdFIFOEntry, 4> CmdPIPE {};
 
-    FIFO<CmdFIFOEntry, 64> CmdStallQueue {};
-
-    u32 ZeroDotWLimit = 0xFFFFFF;
-
+    // these are together because every call of Run or every command uses them
     u32 GXStat = 0;
-
-    u32 ExecParams[32] {};
-    u32 ExecParamCount = 0;
+    bool GeometryEnabled = false;
+    bool RenderingEnabled = false;
+    u32 FlushRequest = 0;
+    u64 Timestamp = 0;
 
     s32 CycleCount = 0;
     s32 VertexPipeline = 0;
@@ -444,6 +452,12 @@ public:
     u32 NumPushPopCommands = 0;
     u32 NumTestCommands = 0;
 
+    u32 ExecParamCount = 0;
+    u32 ExecParams[32] {};
+
+    FIFO<CmdFIFOEntry, 64> CmdStallQueue {};
+
+    u32 ZeroDotWLimit = 0xFFFFFF;
 
     u32 MatrixMode = 0;
 
@@ -469,9 +483,6 @@ public:
     u32 CurCommand = 0;
     u32 ParamCount = 0;
     u32 TotalParams = 0;
-
-    bool GeometryEnabled = false;
-    bool RenderingEnabled = false;
 
     u32 DispCnt = 0;
     u8 AlphaRefVal = 0;
@@ -537,9 +548,6 @@ public:
 
     bool AbortFrame = false;
 
-    u64 Timestamp = 0;
-
-
     u32 PolygonMode = 0;
     s16 CurVertex[3] {};
     u8 VertexColor[3] {};
@@ -571,6 +579,8 @@ public:
     // Clip space X and Y before WideMelon's squeeze; derived on a state load or from GP3W.
     s32 TempVertexNativeX[4] {};
     s32 TempVertexNativeY[4] {};
+    // They are TempVertexBuffer's own X and Y and not kept up to date, so call FillTempVertexNative before reading them.
+    bool TempVertexNativeSame = true;
     u32 VertexNum = 0;
     u32 VertexNumInPoly = 0;
     u32 NumConsecutivePolygons = 0;
@@ -590,7 +600,6 @@ public:
     RenderList RenderPolygonRAM {};
     u32 RenderNumPolygons = 0;
 
-    u32 FlushRequest = 0;
     u32 FlushAttributes = 0;
     u32 ScrolledLine[256]; // not part of the hardware state, don't serialize
 };
