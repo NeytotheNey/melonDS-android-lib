@@ -1043,6 +1043,25 @@ void GLRenderer::BuildPolygons(GLRenderer::RendererPolygon* polygons, int npolys
                 nout++;
                 if (nout >= 2) break;
             }
+            if (nout == 1)
+            {
+                // All on one DS pixel, which the DS fills; as triangles, since a GL line on pixel corners is a row off on some drivers.
+                rp->PrimType = GL_TRIANGLES;
+                for (int j = 1; j < 4; j++)
+                {
+                    Vertex corner = *poly->Vertices[0];
+                    const int right = j < 3, down = j > 1;
+                    corner.FinalPosition[0] += right;
+                    corner.FinalPosition[1] += down;
+                    corner.HiresPosition[0] += right * 16;
+                    corner.HiresPosition[1] += down * 16;
+                    vptr = SetupVertex(poly, 0, &corner, vtxattr, rp->TexWord, vptr);
+                    vidx++;
+                }
+                for (u32 j : {1, 2, 0, 2, 3})
+                    IndexBuffer[iidx++] = vidx_first + j;
+                rp->NumIndices = 6;
+            }
         }
         else if (poly->NumVertices == 3) // regular triangle
         {
