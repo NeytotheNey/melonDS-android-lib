@@ -1421,21 +1421,20 @@ void ARMJIT::InvalidateByAddr(u32 localAddr) noexcept
         JitBlock* block = range->Blocks[i];
 
         bool invalidated = false;
-        u32 mask = 0;
+        u32 blockMask = 0;
         for (int j = 0; j < block->NumAddresses; j++)
         {
             if (block->AddressRanges()[j] == (localAddr & ~0x1FF))
             {
-                mask = block->AddressMasks()[j];
-                invalidated = block->AddressMasks()[j] & mask;
-                assert(mask);
+                blockMask = block->AddressMasks()[j];
+                invalidated = blockMask & mask;
                 break;
             }
         }
-        assert(mask);
+        assert(blockMask);
         if (!invalidated)
         {
-            range->Code |= mask;
+            range->Code |= blockMask;
             i++;
             continue;
         }
