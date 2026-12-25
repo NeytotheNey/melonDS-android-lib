@@ -274,7 +274,7 @@ void AddLine(VkScene& scene, const PositionMap& map, VkScenePolygon& out, u32 nu
         AddVertex(scene, map, out, j, attr);
     }
 
-    // one index alone would pair with the batch's next line; OpenGL leaves it in
+    // one index alone would pair with the batch's next line
     if (out.NumIndices == 1)
     {
         scene.NumIndices--;
