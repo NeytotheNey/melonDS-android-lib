@@ -586,6 +586,10 @@ void ARMJIT_Memory::RemapNWRAM(int num) noexcept
     if (NDS.ConsoleType == 0)
         return;
 
+    // a CPU that stays in the bank would look its blocks up in the old one's table
+    NDS.ARM9.FastBlockLookupSize = 0;
+    NDS.ARM7.FastBlockLookupSize = 0;
+
     auto* dsi = static_cast<DSi*>(&NDS);
     for (int i = 0; i < Mappings[memregion_SharedWRAM].Length;)
     {
@@ -611,6 +615,11 @@ void ARMJIT_Memory::RemapNWRAM(int num) noexcept
 void ARMJIT_Memory::RemapSWRAM() noexcept
 {
     Log(LogLevel::Debug, "remapping SWRAM\n");
+
+    // a CPU that stays in the bank would look its blocks up in the old one's table
+    NDS.ARM9.FastBlockLookupSize = 0;
+    NDS.ARM7.FastBlockLookupSize = 0;
+
     for (int i = 0; i < Mappings[memregion_WRAM7].Length;)
     {
         Mapping& mapping = Mappings[memregion_WRAM7][i];

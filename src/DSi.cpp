@@ -1315,6 +1315,12 @@ void DSi::ApplyNewRAMSize(u32 size)
         break;
     }
 
+#ifdef JIT_ENABLED
+    // the size moves the mirrors, so code above 4 MB has other lookup entries now
+    ARM9.FastBlockLookupSize = 0;
+    ARM7.FastBlockLookupSize = 0;
+#endif
+
     // mirror the RAM size setting to the ARM7 register
     SCFG_EXT[1] &= ~0xC000;
     SCFG_EXT[1] |= (size << 14);
