@@ -677,6 +677,8 @@ struct OutputLayout
     int HalvesAt1x = 0;
     // bit 0 top, bit 1 bottom: which halves the compositor drew in this frame
     int DrawnHalves = 3;
+    // GPU::SkipScreen: top and bottom half; the same id means the same pixels, 0 means unknown
+    std::array<u64, 2> PictureIds {};
     int Scale = 1;
     int HalfScale = 1;
     // WideMelon camera: the top screen's lines with 3D wings, own or held from an earlier frame.

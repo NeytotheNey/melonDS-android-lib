@@ -162,6 +162,7 @@ private:
         // what the last draw into each buffer left, and whether TakeOutputLayout has had it yet
         std::array<int, 2> Halves {};
         std::array<int, 2> DrawnHalves {3, 3};
+        std::array<std::array<u64, 2>, 2> PictureIds {};
         std::array<int, 2> Scale {};
         std::array<int, 2> HalfScale {};
         std::array<bool, 2> Drawn {};
@@ -229,12 +230,40 @@ private:
         GLuint ScaleLoc = 0;
         GLint RowOffsetLoc = -1;
     };
+    bool IsPlainHalf(const GPU& gpu, int backbuf, int half, bool wingHold, bool hiresDisplay, bool ctrlCopied) const noexcept;
     int PlainHalves(const GPU& gpu, int backbuf, bool wingHold, bool hiresDisplay, bool ctrlCopied) const noexcept;
     void DrawHalfAt1x(int half, int y, const SmallHalfDraw& draw) noexcept;
     void EndHalvesAt1x(const SmallHalfDraw& draw) noexcept;
     void CheckComp1x(int backbuf, int halves, const SmallHalfDraw& draw) noexcept;
     void LogComp1x(const GPU& gpu) noexcept;
     void FreeComp1xCheck() noexcept;
+
+    // GPU::SkipScreen: what shapes a plain half's output besides its lines
+    using PictureSettings = std::array<int, 13>;
+    // The last plain picture of a half: its lines with the control words the shader read. A copy, as the 2D thread writes the frame's.
+    struct HalfPicture
+    {
+        u64 Id = 0;                     // 0 for no picture
+        PictureSettings Settings {};
+        std::vector<u32> Lines;
+        u32 ChangedRun = 0;             // frames in a row that didn't match it
+    };
+    struct PictureState
+    {
+        std::array<HalfPicture, 2> Halves {};
+
+        // the SKIPSCREEN log, with GPU::SceneStats or GPU::GLTimers
+        s64 LogStartNs = 0;
+        u32 LogFrames = 0;
+        std::array<u32, 2> LogSame {};
+        s64 LogNs = 0, LogMaxNs = 0;
+    };
+    PictureState Pictures {};
+    u64 PictureId(const GPU& gpu, int backbuf, int half, const PictureSettings& settings, bool wingHold, bool hiresDisplay,
+                  bool ctrlCopied) noexcept;
+    void PickPictureIds(const GPU& gpu, int backbuf, bool wingHold, bool hiresDisplay, bool ctrlCopied, int filterPasses,
+                        int capMode, int shadowLines, int halves, int halvesAt1x, int smallScale) noexcept;
+    void LogPictures(s64 startNs, s64 endNs) noexcept;
 
     int Scale = 0;
     // OutputCap: the 3D's scale, Scale times the ratio the DOWN3D program averages over.

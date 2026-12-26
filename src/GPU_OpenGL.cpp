@@ -463,6 +463,8 @@ void GLCompositor::Stop(const GPU& gpu) noexcept
     ResetHiresCapture();
     ResetFilter2D();
     ResetShadow2D();
+    // the clear above can be of a texture that a frame with a picture id shows
+    Pictures = {};
 }
 
 void GLCompositor::ResetWingHold() noexcept
@@ -538,6 +540,7 @@ bool GLCompositor::TakeOutputLayout(int buf, OutputLayout& layout) noexcept
     OneX.Drawn[buf] = false;
     layout.HalvesAt1x = OneX.Halves[buf];
     layout.DrawnHalves = OneX.DrawnHalves[buf];
+    layout.PictureIds = OneX.PictureIds[buf];
     layout.Scale = OneX.Scale[buf];
     layout.HalfScale = OneX.HalfScale[buf];
     layout.TopWingLines = OneX.TopWingLines[buf];
@@ -812,6 +815,12 @@ void GLCompositor::RenderFrame(const GPU& gpu, Renderer3D& renderer, const GLBli
         smallDraw = {1, capped ? capProgram.ScaleLoc : ViewWidth != 256 ? CompWideScaleLoc : CompScaleLoc, -1};
     PickComp1x(gpu, backbuf, hasFramebuffers, wingHold, hiresDisplay, ctrlCopied, filterPasses, capped, shadowLines,
                drawHalves, smallDraw, halvesAt1x, checkHalves);
+
+    // GPU::SkipScreen: none for a frame without lines, which shows an older one's, or one that isn't drawn into the frontend's texture
+    OneX.PictureIds[backbuf] = {};
+    if (gpu.SkipScreen != 0 && hasFramebuffers && OutputExternal[backbuf])
+        PickPictureIds(gpu, backbuf, wingHold, hiresDisplay, ctrlCopied, filterPasses, capped ? capMode : -1, shadowLines, drawHalves,
+                       halvesAt1x, smallDraw.DrawScale);
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, CompScreenOutputFB[backbuf]);
