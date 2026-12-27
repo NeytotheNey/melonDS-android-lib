@@ -1292,6 +1292,8 @@ void GPU3D::SubmitPolygon(const u8* order) noexcept
     poly->PreciseDepth = PreciseDepthOn && !poly->WBuffer;
     const bool wbuffer = poly->WBuffer, precisedepth = poly->PreciseDepth;
     bool degenerate = false;
+    if (precisedepth && NumPolygons == 1) // the scene's first
+        SceneDepthRows.Clear();
 
     u32 vtop = 0, vbot = 0;
     s32 ytop = 192, ybot = 0;
@@ -1331,7 +1333,7 @@ void GPU3D::SubmitPolygon(const u8* order) noexcept
         {
             // GPU::PreciseDepth: the same depth without truncating it to 0x200 steps first
             s64 pz = (((s64)vtx->Position[2] * 0x800000) / origw) + 0x7FFE00;
-            z = (s32)std::clamp<s64>(pz, 0, 0xFFFFFF);
+            z = SceneDepthRows.Take(vtx->Position[1], (s32)std::clamp<s64>(pz, 0, 0xFFFFFF));
         }
         else if (origw)
             z = ((((s64)vtx->Position[2] * 0x4000) / origw) + 0x3FFF) * 0x200;
