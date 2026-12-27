@@ -65,6 +65,9 @@ bool GLCompositor::MayDrawShadow2D(const GPU& gpu, int backbuf) const noexcept
     const Shadow2DRecorder* rec = gpu.Shadow2D.get();
     if (!rec)
         return false;
+    // Mode 3 with no layer past the edge draws nothing
+    if (!rec->MayDraw() && !rec->Logging)
+        return false;
     // Mode 1 at 256 columns draws only lines with a sharper rotated BG (R_Policy); the rest counts as may draw.
     if (rec->Mode != 1 || rec->Logging || ViewWidth != 256 || !gpu.Framebuffer[backbuf][0] || !gpu.Framebuffer[backbuf][1])
         return true;

@@ -918,7 +918,8 @@ u32 Shadow2DRecorder::LineReason(const u32* block, bool pastMemChange, bool past
         && !((block[W_DispCnt] & 0x8000) && LineBit(e.SpriteWinRot, line)))
         reason = R_None;
     // Unit B's wide lines draw wings only, whose text BGs have the mosaic; the mosaic sprites are left out
-    if (pastRotSprite && reason == R_Mosaic && (flags & F_UnitB) && WideUnit == 1)
+    if (pastRotSprite && reason == R_Mosaic && (flags & F_UnitB) && WideUnit == 1 && line < 192
+        && !((block[W_DispCnt] & 0x8000) && LineBit(e.SpriteWinRot, line)))
         reason = R_None;
     if (reason != R_None)
         return reason;
