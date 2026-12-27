@@ -110,6 +110,10 @@ enum : u32
 // Boxes at the screen's sides (a Gen 4 battle's HP boxes) carried a few pixels past it and closed there (WorkOutCarry).
 constexpr u32 Wide_CarryBoxes = 1u << 10;
 
+// Unit B only: the screen's outer 8 columns are drawn like the wings, for a game that covers them with a black strip.
+constexpr u32 Wide_TrimEdges = 1u << 11;
+constexpr int TrimColumns = 8;
+
 // A wing's carry word in the compositor's copy: columns 1..FillEnd show row Row's edge column, then to CapEnd row CapRow's.
 enum : u32
 {
@@ -254,8 +258,15 @@ struct Shadow2DRecorder
     bool Logging = false;       // the GPU2D log line (log, check)
     bool Check = false;         // the 1x readback every 30 frames (check)
     int Wide = 0;               // debug.melonade.gpu2dwide: 1 = every layer draws past the edge
-    // Unit A's wide modes and extents for the lines to come, set by the frontend between frames; gpu2dwide 1 wins over them.
+    // WideUnit's wide modes and extents for the lines to come, set by the frontend between frames; gpu2dwide 1 wins over them.
     u32 WideModes = 0, WideLeft = 0, WideRight = 0;
+    // The unit the wide modes are for: 0 A, 1 B. Unit B's wide lines draw only their wings, so the middle is the CPU's (but Wide_TrimEdges).
+    u32 WideUnit = 0;
+    // Map entries the shadow draws in place of unit B's BG VRAM from WideMapStart on (1 KB aligned), where WideMapSet is set.
+    // They are for ring columns outside the screen, which the game only fills when it scrolls there. Set between frames.
+    u32 WideMapStart = 0;
+    std::vector<u16> WideMap;
+    std::vector<bool> WideMapSet;
     // Whether the shadow can draw a line in the frames to come, for OutputNeed: not in mode 3 with no layer past the edge.
     bool MayDraw() const noexcept { return Mode != 3 || WideModes != 0 || Wide == 1; }
     // debug.melonade.gpu2daffine: 1 draws rotated BGs with the plain composite, 2 also drops StackTex, -1 lifts the scale cap.
