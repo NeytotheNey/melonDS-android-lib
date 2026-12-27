@@ -610,7 +610,8 @@ void main()
     int vcount = int(s6.y & 0xFFFFu);
     uint textMask = (flags >> 12) & 0xFu;
     bool bg0Is3D = (flags & 0x800u) != 0u;
-    bool wing = nx < 0 || nx > 255;
+    int trim = (s6.z & 0x800u) != 0u ? 8 : 0;   // Shadow2D::Wide_TrimEdges
+    bool wing = nx < trim || nx > 255 - trim;
 
     // Shadow2D::Wide_Repeat: a BG pixel at the edge column makes the wing repeat the last two columns, so work this pixel out as theirs.
     bool repeat = false;

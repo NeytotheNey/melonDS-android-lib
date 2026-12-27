@@ -512,7 +512,8 @@ void GLCompositor::BuildShadow2DQuads(bool planes) noexcept
                     const u32* nextBlock = &Shadow.State[(half * 192 + end) * GPU2D::ShadowStateWords];
                     u32 next = nextBlock[W_Flags];
                     if (!(next & F_Drawn) || (wideView && (next & F_Wide)) != wide || ((next & hiresMask) != 0) != hires
-                        || (next & F_WingsOnly) != (flags & F_WingsOnly) || carry(half * 192 + end) != carried)
+                        || (next & F_WingsOnly) != (flags & F_WingsOnly) || carry(half * 192 + end) != carried
+                        || ((nextBlock[W_Wide] ^ block[W_Wide]) & Wide_TrimEdges))
                         break;
                     if (hires && !perLine)
                     {
@@ -530,7 +531,8 @@ void GLCompositor::BuildShadow2DQuads(bool planes) noexcept
                 const bool left = (carried & 1u) ? middle : wide;
                 const bool right = (carried & 2u) ? middle : wide;
                 const u32 parts = (left ? 1u : 0u) | (middle ? 2u : 0u) | (right ? 4u : 0u);
-                const float xs[4] = {0.0f, (float)(offset * scale), (float)((offset + 256) * scale), w};
+                const int trim = !middle && (block[W_Wide] & Wide_TrimEdges) ? TrimColumns : 0;
+                const float xs[4] = {0.0f, (float)((offset + trim) * scale), (float)((offset + 256 - trim) * scale), w};
                 float y0 = (float)((firstRow + line) * scale);
                 float y1 = (float)((firstRow + end) * scale);
                 y0 = y0 / h * 2.0f - 1.0f;

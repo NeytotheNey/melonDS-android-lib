@@ -362,7 +362,8 @@ void Shadow2DRecorder::WriteBlock(const GPU2D::LineJob& job, u32 num, bool winEd
                 wideModes &= ~(0x3u << (bg * 2));
         }
     }
-    bool wide = wideModes && ((text | affine | ext) || (u.LayerEnable & 0x10));
+    // unit B's wings show its backdrop, so they need no layer
+    bool wide = wideModes && ((text | affine | ext) || (u.LayerEnable & 0x10) || (num && WideUnit == 1));
 
     u16 backdrop = *(const u16*)&job.Palette[num ? 0x400 : 0];
 
