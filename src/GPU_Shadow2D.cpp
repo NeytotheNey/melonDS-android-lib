@@ -617,10 +617,11 @@ void Shadow2DRecorder::FlushRun(u32 num, u32 end) noexcept
         s32 xpos = (s32)((u32)attr1 << 23) >> 23;
         if (xpos <= -width)
         {
-            // X is 9 bits, so a sprite past the right edge reads as one far to the left
+            // X is 9 bits, so a sprite past the right edge reads as one far to the left: it is at the nearer edge
             if (!num || WideUnit != 1 || ObjWideMode(1) != Wide_Draw)
                 continue;
-            xpos += 512;
+            if (xpos + 256 < -(xpos + width))
+                xpos += 512;
         }
 
         if (!AddInstances(num, start, end, i, attr0, attr1, attr2, xpos, window))
