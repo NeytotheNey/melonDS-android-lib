@@ -26,6 +26,7 @@
 
 #include "Savestate.h"
 #include "FIFO.h"
+#include "GPU3D_DepthRows.h"
 #include "GPU3D_VertexId.h"
 #include "GPU3D_HalfCamera.h"
 #include "GPU3D_SceneStats.h"
@@ -375,6 +376,9 @@ private:
     // GPU::PreciseDepth for the scene being built, latched with ViewWidth (LatchViewWidth)
     bool PreciseDepthOn = false;
     void LatchViewWidth() noexcept;
+
+    // GPU::PreciseDepth: the depths of the scene being built, so models side by side keep their draw order
+    DepthRows SceneDepthRows;
 
     // The polygon and vertex RAM counts the native view would have; derived on a state load.
     u32 NativeNumPolygons = 0, NativeNumVertices = 0;
