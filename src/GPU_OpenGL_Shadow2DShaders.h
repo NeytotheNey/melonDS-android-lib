@@ -710,7 +710,17 @@ void main()
 
             uint pixel;
             if ((textMask & bit) != 0u)
-                pixel = TextBGPixel(bg, nx, vcount, unitB, dispcnt, bgcnt[bg], pos[bg]);
+            {
+                int bx = nx, by = vcount;
+                if ((bgcnt[bg] & 0x40u) != 0u)
+                {
+                    // mosaic: the block's first column and its line; the offset keeps % off negative columns
+                    int block = int(s5.y & 0xFFu) + 1;
+                    bx = nx - (nx + block * 1024) % block;
+                    by = int(s5.z & 0xFFFFu);
+                }
+                pixel = TextBGPixel(bg, bx, by, unitB, dispcnt, bgcnt[bg], pos[bg]);
+            }
             else if (bg == 2)
                 pixel = RotBGPixel(2, AsInt(s2.y) + nx * S16(s3.y), AsInt(s2.z) + nx * S16(s3.z),
                                    (affineMask & bit) == 0u, unitB, dispcnt, bgcnt[2]);
@@ -732,7 +742,9 @@ void main()
     PUSH_NA(0u)
 
     uvec3 planes = StackPlanes(top, second, third, unitB, s5.w, s6.x & 0xFFu, win);
-    oPlanes = uvec4(planes, ((Is2D(top) || Is2D(second) || Is2D(third)) ? 1u : 0u) | (repeat ? 2u : 0u));
+    // unit B has no 3D, so its wings show the backdrop where no layer is
+    bool own = Is2D(top) || Is2D(second) || Is2D(third) || (wing && unitB);
+    oPlanes = uvec4(planes, (own ? 1u : 0u) | (repeat ? 2u : 0u));
     oStack = uvec4(na0, na1, na2, win | (uint(at2) << 8) | (uint(at3) << 10) | (repeat ? 0x1000u : 0u));
 }
 #else

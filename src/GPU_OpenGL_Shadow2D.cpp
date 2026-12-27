@@ -125,10 +125,13 @@ int GLCompositor::PrepareShadow2D(const GPU& gpu, int backbuf, bool hasFramebuff
             if (reason == R_None && held)
                 reason = R_Held;
             // A wide line before a memory change, or with an affine sprite, draws wings only, so a Gen 4 battle background doesn't blink.
-            bool wingsOnly = (reason == R_MemChanged || reason == R_RotSprite) && wideView && (block[W_Flags] & F_Wide)
+            bool wingsOnly = (reason == R_MemChanged || reason == R_RotSprite || reason == R_Mosaic) && wideView && (block[W_Flags] & F_Wide)
                 && !held && !hiresShown && !Shadow.Failed && rec->LineReason(block, true, true) == R_None;
             if (wingsOnly)
                 reason = R_None;
+            // Unit B's wide lines leave the middle to the CPU: its map copy has entries the game doesn't (WideMap)
+            if (reason == R_None && wideView && rec->WideUnit == 1 && (block[W_Flags] & F_UnitB) && (block[W_Flags] & F_Wide))
+                wingsOnly = true;
             u32 hires = Scale >= 2 && !wingsOnly ? HiresBGs(block) : 0;
             if (reason == R_None && rec->Mode == 1 && !hires && !(wideView && (block[W_Flags] & F_Wide)))
                 reason = R_Policy;
@@ -344,6 +347,11 @@ void GLCompositor::UploadShadow2D(const GPU& gpu, Shadow2DRecorder& rec) noexcep
     glActiveTexture(GL_TEXTURE0 + Shadow2DMemUnit);
     glBindTexture(GL_TEXTURE_2D, Shadow.MemTex);
 
+    // the pages the last upload patched get their own bytes back
+    for (u32 page = Shadow.PatchedStart; page < Shadow.PatchedEnd; page++)
+        rec.Dirty[page >> 6] |= 1ull << (page & 63);
+    Shadow.PatchedStart = Shadow.PatchedEnd = 0;
+
     bool full = Shadow.MemGeneration != rec.Generation;
     rec.ForEachUpload(gpu, full, [&](u32 x, u32 row, u32 width, u32 rows, const u8* source)
     {
@@ -352,6 +360,24 @@ void GLCompositor::UploadShadow2D(const GPU& gpu, Shadow2DRecorder& rec) noexcep
     });
     Shadow.MemGeneration = rec.Generation;
     memset(rec.Dirty, 0, sizeof(rec.Dirty));
+
+    if (!rec.WideMap.empty())
+    {
+        const u32 page = Page_BBG + rec.WideMapStart / 512;
+        const u32 pages = (u32)(rec.WideMap.size() * 2 / 512);
+        std::vector<u16> patched(rec.WideMap.size());
+        for (u32 i = 0; i < pages; i++)
+            memcpy(&patched[i * 256], rec.PageSource(gpu, page + i), 512);
+        for (size_t i = 0; i < patched.size(); i++)
+        {
+            if (rec.WideMapSet[i])
+                patched[i] = rec.WideMap[i];
+        }
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, page / 2, 256, pages / 2, GL_RED_INTEGER, GL_UNSIGNED_INT, patched.data());
+        bytes += pages * 512;
+        Shadow.PatchedStart = page;
+        Shadow.PatchedEnd = page + pages;
+    }
 
     glActiveTexture(GL_TEXTURE0 + Shadow2DStateUnit);
     glBindTexture(GL_TEXTURE_2D, Shadow.StateTex);

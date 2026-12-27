@@ -340,7 +340,7 @@ void Shadow2DRecorder::WriteBlock(const GPU2D::LineJob& job, u32 num, bool winEd
         wideLeft = 0xFFFFFFFF;
         wideRight = 0xFFFFFFFF;
     }
-    else if (!num && WideModes)
+    else if (num == WideUnit && WideModes)
     {
         wideModes = WideModes;
         wideLeft = WideLeft;
@@ -615,7 +615,12 @@ void Shadow2DRecorder::FlushRun(u32 num, u32 end) noexcept
         s32 width = SpriteWidths[size];
         s32 xpos = (s32)((u32)attr1 << 23) >> 23;
         if (xpos <= -width)
-            continue;
+        {
+            // X is 9 bits, so a sprite past the right edge reads as one far to the left
+            if (!num || WideUnit != 1 || ObjWideMode(1) != Wide_Draw)
+                continue;
+            xpos += 512;
+        }
 
         if (!AddInstances(num, start, end, i, attr0, attr1, attr2, xpos, window))
             return;
@@ -672,7 +677,7 @@ u32 Shadow2DRecorder::ObjWideMode(u32 num) const noexcept
 {
     if (Wide == 1)
         return Wide_Draw;
-    return num ? Wide_Off : (WideModes >> 8) & 0x3;
+    return num != WideUnit ? Wide_Off : (WideModes >> 8) & 0x3;
 }
 
 // From PokeDaisy's EXPAND (GPL-3.0): draw unused off-screen sprites' neighbors past the edge, flush beside the drawn piece.
@@ -910,6 +915,9 @@ u32 Shadow2DRecorder::LineReason(const u32* block, bool pastMemChange, bool past
     // An affine sprite's line goes on to the rest, but not one with an affine OBJ window sprite and the OBJ window on.
     if (pastRotSprite && reason == R_RotSprite && line < 192
         && !((block[W_DispCnt] & 0x8000) && LineBit(e.SpriteWinRot, line)))
+        reason = R_None;
+    // Unit B's wide lines draw wings only, whose text BGs have the mosaic; the mosaic sprites are left out
+    if (pastRotSprite && reason == R_Mosaic && (flags & F_UnitB) && WideUnit == 1)
         reason = R_None;
     if (reason != R_None)
         return reason;
