@@ -362,8 +362,8 @@ void Shadow2DRecorder::WriteBlock(const GPU2D::LineJob& job, u32 num, bool winEd
                 wideModes &= ~(0x3u << (bg * 2));
         }
     }
-    // unit B's wings show its backdrop, so they need no layer
-    bool wide = wideModes && ((text | affine | ext) || (u.LayerEnable & 0x10) || (num && WideUnit == 1));
+    // with WideWings the wings show the backdrop, so they need no layer
+    bool wide = wideModes && ((text | affine | ext) || (u.LayerEnable & 0x10) || (num == WideUnit && WideWings));
 
     u16 backdrop = *(const u16*)&job.Palette[num ? 0x400 : 0];
 
@@ -618,7 +618,7 @@ void Shadow2DRecorder::FlushRun(u32 num, u32 end) noexcept
         if (xpos <= -width)
         {
             // X is 9 bits, so a sprite past the right edge reads as one far to the left: it is at the nearer edge
-            if (!num || WideUnit != 1 || ObjWideMode(1) != Wide_Draw)
+            if (num != WideUnit || !WideWings || ObjWideMode(num) != Wide_Draw)
                 continue;
             if (xpos + 256 < -(xpos + width))
                 xpos += 512;
@@ -628,7 +628,7 @@ void Shadow2DRecorder::FlushRun(u32 num, u32 end) noexcept
             return;
     }
 
-    if (!num && ObjWideMode(0) != Wide_Off)
+    if (!num && ObjWideMode(0) != Wide_Off && !WideWings)
         AddOffscreenNeighbors(start, end);
 }
 
@@ -918,8 +918,8 @@ u32 Shadow2DRecorder::LineReason(const u32* block, bool pastMemChange, bool past
     if (pastRotSprite && reason == R_RotSprite && line < 192
         && !((block[W_DispCnt] & 0x8000) && LineBit(e.SpriteWinRot, line)))
         reason = R_None;
-    // Unit B's wide lines draw wings only, whose text BGs have the mosaic; the mosaic sprites are left out
-    if (pastRotSprite && reason == R_Mosaic && (flags & F_UnitB) && WideUnit == 1 && line < 192
+    // With WideWings the wide lines draw wings only, whose text BGs have the mosaic; the mosaic sprites are left out
+    if (pastRotSprite && reason == R_Mosaic && (flags & F_UnitB) == WideUnit && WideWings && line < 192
         && !((block[W_DispCnt] & 0x8000) && LineBit(e.SpriteWinRot, line)))
         reason = R_None;
     if (reason != R_None)
