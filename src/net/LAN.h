@@ -134,7 +134,6 @@ private:
 
     u16 ConnectedBitmask;
 
-    int MPRecvTimeout;
     int LastHostID;
     ENetPeer* LastHostPeer;
     std::queue<ENetPacket*> RXQueue;
@@ -147,8 +146,8 @@ private:
     void UpdatePings();
     // Tells every connected player goodbye, and waits a moment for the answers
     void DisconnectPeers();
-    // Whether the MP frame in [packet] has a whole header from another player
-    bool IsMPFrameGood(const ENetPacket* packet) const;
+    // Whether the MP frame has a whole header, with the ID of the player it comes from
+    bool IsMPFrameGood(const ENetEvent& event) const;
     // Tells [peer] that this player's DS has its wifi on, which it did before [peer] joined
     void SendConnectedState(ENetPeer* peer);
     // The host's first message to a client; false if it isn't one
@@ -167,7 +166,8 @@ private:
     void ProcessHostEvent(ENetEvent& event);
     void ProcessClientEvent(ENetEvent& event);
     void ProcessEvent(ENetEvent& event);
-    void ProcessLAN(int type);
+    // [timeout] is type 2's, in milliseconds
+    void ProcessLAN(int type, int timeout = 0);
 
     int SendPacketGeneric(u32 type, u8* packet, int len, u64 timestamp);
     int RecvPacketGeneric(u8* packet, bool block, u64* timestamp);

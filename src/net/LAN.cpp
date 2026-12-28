@@ -81,6 +81,10 @@ const u32 kMaxFrameAge = 16; // ms, one DS frame
 const u32 kMaxRequestAge = 500; // ms, longer than the usual 200 ms from one beacon to the next
 const int kMaxIdleEvents = 4096; // per ProcessIdle(), more than a second of MP frames
 const int kMaxClientPeers = 32; // two clients can connect to each other at the same time, and keep both connections
+const int kMaxProcessTime = 25; // ms, for what is already there; a peer can send faster than it's read
+const size_t kMaxHeldPackets = 16; // one request to connect per player
+const int kMaxBeaconsPerPass = 64;
+const size_t kMaxDiscoveredGames = 32;
 const int kConnectPoll = 50; // ms between looks at whether a connection attempt is still wanted
 
 
@@ -104,7 +108,6 @@ LAN::LAN() noexcept : Inited(false)
 
     ConnectedBitmask = 0;
 
-    MPRecvTimeout = 25;
     LastHostID = -1;
     LastHostPeer = nullptr;
 
@@ -384,6 +387,16 @@ bool LAN::StartClient(const char* playername, const char* host, const std::funct
         if (res < 0) break;
         if (res > 0)
         {
+            // this port is open to others too, and only the host counts here
+            if (event.peer != peer)
+            {
+                if (event.type == ENET_EVENT_TYPE_RECEIVE)
+                    enet_packet_destroy(event.packet);
+                else if (event.type == ENET_EVENT_TYPE_CONNECT)
+                    enet_peer_disconnect(event.peer, 0);
+                continue;
+            }
+
             if (conn == 0 && event.type == ENET_EVENT_TYPE_CONNECT)
             {
                 conn = 1;
@@ -411,6 +424,10 @@ bool LAN::StartClient(const char* playername, const char* host, const std::funct
 
                 conn = 2;
                 break;
+            }
+            else if (event.type == ENET_EVENT_TYPE_RECEIVE)
+            {
+                enet_packet_destroy(event.packet);
             }
             else if (event.type == ENET_EVENT_TYPE_DISCONNECT)
             {
@@ -538,7 +555,7 @@ void LAN::ProcessDiscovery()
 
         fd_set fd;
         struct timeval tv;
-        for (;;)
+        for (int i = 0; i < kMaxBeaconsPerPass; i++)
         {
             FD_ZERO(&fd); FD_SET(DiscoverySocket, &fd);
             tv.tv_sec = 0; tv.tv_usec = 0;
@@ -563,6 +580,8 @@ void LAN::ProcessDiscovery()
                 if (beacon.Tick <= DiscoveryList[key].Tick)
                     continue;
             }
+            else if (DiscoveryList.size() >= kMaxDiscoveredGames)
+                continue;
 
             beacon.Magic = tick;
             beacon.SessionName[63] = '\0';
@@ -645,6 +664,8 @@ void LAN::ProcessHostEvent(ENetEvent& event)
 
                 Platform::Mutex_Lock(PlayersMutex);
 
+                // the slot's last player left its name here
+                memset(&Players[id], 0, sizeof(Player));
                 Players[id].ID = id;
                 Players[id].Status = Player_Connecting;
                 Players[id].Address = event.peer->address.host;
@@ -857,6 +878,7 @@ void LAN::ProcessClientEvent(ENetEvent& event)
             {
             case Cmd_PlayerList: // host sending player list
                 {
+                    if (event.peer != RemotePeers[0]) break;
                     if (event.packet->dataLength != (2+sizeof(Players))) break;
                     if (data[1] > 16) break;
 
@@ -906,12 +928,15 @@ void LAN::ProcessEvent(ENetEvent& event)
         ProcessClientEvent(event);
 }
 
-bool LAN::IsMPFrameGood(const ENetPacket* packet) const
+bool LAN::IsMPFrameGood(const ENetEvent& event) const
 {
-    if (packet->dataLength < sizeof(MPPacketHeader)) return false;
+    const ENetPacket* packet = event.packet;
+    const Player* sender = (const Player*)event.peer->data;
+    if (!sender || packet->dataLength < sizeof(MPPacketHeader)) return false;
 
+    // the player's place in the list, as the ID in it comes from the network
     const MPPacketHeader* header = (const MPPacketHeader*)packet->data;
-    return header->Magic == kPacketMagic && header->SenderID < 16 && header->SenderID != (u32)MyPlayer.ID;
+    return header->Magic == kPacketMagic && header->SenderID == (u32)(sender - Players) && header->SenderID != (u32)MyPlayer.ID;
 }
 
 // Whether [packet] is a DS's request to connect to another one: authentication (its first step) or association
@@ -929,7 +954,7 @@ static bool IsConnectRequest(const ENetPacket* packet)
 // 0 = per-frame processing of events and eventual misc. frame
 // 1 = checking if a misc. frame has arrived
 // 2 = waiting for a MP frame
-void LAN::ProcessLAN(int type)
+void LAN::ProcessLAN(int type, int timeout)
 {
     if (!Host) return;
 
@@ -970,17 +995,18 @@ void LAN::ProcessLAN(int type)
         }
     }
 
-    int timeout = (type == 2) ? MPRecvTimeout : 0;
-    time_last = (u32)Platform::GetMSCount();
+    const u32 start = (u32)Platform::GetMSCount();
+    const u32 limit = (type == 2) ? timeout : kMaxProcessTime;
+    int wait = (type == 2) ? timeout : 0;
 
     ENetEvent event;
-    while (enet_host_service(Host, &event, timeout) > 0)
+    while (enet_host_service(Host, &event, wait) > 0)
     {
         if (event.type == ENET_EVENT_TYPE_RECEIVE && event.channelID == Chan_MP)
         {
             MPPacketHeader* header = (MPPacketHeader*)&event.packet->data[0];
 
-            if (!IsMPFrameGood(event.packet))
+            if (!IsMPFrameGood(event))
             {
                 enet_packet_destroy(event.packet);
             }
@@ -1002,14 +1028,10 @@ void LAN::ProcessLAN(int type)
             ProcessEvent(event);
         }
 
+        const u32 elapsed = (u32)Platform::GetMSCount() - start;
+        if (elapsed >= limit) return;
         if (type == 2)
-        {
-            u32 time = (u32)Platform::GetMSCount();
-            if (time < time_last) return;
-            timeout -= (int)(time - time_last);
-            if (timeout <= 0) return;
-            time_last = time;
-        }
+            wait = (int)(limit - elapsed);
     }
 }
 
@@ -1138,7 +1160,7 @@ int LAN::RecvPacketGeneric(u8* packet, bool block, u64* timestamp)
 {
     if (!Host) return 0;
 
-    ProcessLAN(block ? 2 : 1);
+    ProcessLAN(block ? 2 : 1, RecvTimeout);
     if (RXQueue.empty()) return 0;
 
     ENetPacket* enetpacket = RXQueue.front();
@@ -1233,10 +1255,14 @@ u16 LAN::RecvReplies(int inst, u8* packets, u64 timestamp, u16 aidmask)
         HeldPackets.clear();
     };
 
+    // one limit for the whole call, however many frames come that are no replies
+    const u32 start = (u32)Platform::GetMSCount();
     for (;;)
     {
-        ProcessLAN(2);
-        if (RXQueue.empty())
+        const int left = RecvTimeout - (int)((u32)Platform::GetMSCount() - start);
+        if (left > 0)
+            ProcessLAN(2, left);
+        if (left <= 0 || RXQueue.empty())
         {
             // no more replies available
             keepRequests();
@@ -1247,7 +1273,10 @@ u16 LAN::RecvReplies(int inst, u8* packets, u64 timestamp, u16 aidmask)
         RXQueue.pop();
         if (IsConnectRequest(enetpacket))
         {
-            HeldPackets.push_back(enetpacket);
+            if (HeldPackets.size() < kMaxHeldPackets)
+                HeldPackets.push_back(enetpacket);
+            else
+                enet_packet_destroy(enetpacket);
             continue;
         }
 
