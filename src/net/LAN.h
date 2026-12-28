@@ -138,6 +138,14 @@ private:
     u32 FrameCount;
 
     void ProcessDiscovery();
+    // Tells every connected player goodbye, and waits a moment for the answers
+    void DisconnectPeers();
+    // Whether the MP frame in [packet] has a whole header from another player
+    bool IsMPFrameGood(const ENetPacket* packet) const;
+    // The host's first message to a client; false if it isn't one
+    bool ReadClientInit(const ENetEvent& event);
+    // [data] is the wire's Players array; the caller holds PlayersMutex
+    void ReadPlayerList(const u8* data);
 
     void HostUpdatePlayerList();
     void ClientUpdatePlayerList();
