@@ -449,7 +449,7 @@ void NDS::Reset()
     }
     else
     {
-        ARM9ClockShift = 1;
+        ARM9ClockShift = DoubleARM9Clock ? 2 : 1;
         MainRAMMask = 0x3FFFFF;
     }
     // has to be called before InitTimings
@@ -715,8 +715,17 @@ bool NDS::DoSavestate(Savestate* file)
         SchedListMask &= (1u << Event_MAX) - 1;
         file->Error = true;
     }
-    file->Var64(&ARM9Timestamp);
-    file->Var64(&ARM9Target);
+    // A DS state holds these at the normal clock, so it loads with the double clock on or off.
+    const u32 doubleClockShift = ConsoleType == 0 ? ARM9ClockShift - 1 : 0;
+    u64 arm9Timestamp = ARM9Timestamp >> doubleClockShift;
+    u64 arm9Target = ARM9Target >> doubleClockShift;
+    file->Var64(&arm9Timestamp);
+    file->Var64(&arm9Target);
+    if (!file->Saving)
+    {
+        ARM9Timestamp = arm9Timestamp << doubleClockShift;
+        ARM9Target = arm9Target << doubleClockShift;
+    }
     file->Var64(&ARM7Timestamp);
     file->Var64(&ARM7Target);
     file->Var64(&SysTimestamp);
