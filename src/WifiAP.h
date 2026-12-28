@@ -42,6 +42,8 @@ public:
     int SendPacket(const u8* data, int len);
     int RecvPacket(u8* data);
 
+    bool IsClientAssociated() const { return ClientStatus == 2; }
+
 private:
     Wifi* Client;
     void* UserData;

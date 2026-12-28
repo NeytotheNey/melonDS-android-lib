@@ -366,6 +366,11 @@ void Wifi::UpdatePowerOn()
     }
 }
 
+bool Wifi::IsOnline() const
+{
+    return Enabled && WifiAP->IsClientAssociated();
+}
+
 void Wifi::SetPowerCnt(u32 val)
 {
     Enabled = val & (1<<1);

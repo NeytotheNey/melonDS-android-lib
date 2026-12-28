@@ -173,6 +173,9 @@ public:
     const u8* GetMAC() const;
     const u8* GetBSSID() const;
 
+    // Whether the DS is connected to the access point, as in online play
+    bool IsOnline() const;
+
 private:
     melonDS::NDS& NDS;
     u8 RAM[0x2000];
