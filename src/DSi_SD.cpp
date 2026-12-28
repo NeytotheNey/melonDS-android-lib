@@ -153,6 +153,11 @@ DSi_NAND::NANDImage* DSi_SDHost::GetNAND() noexcept
     return static_cast<DSi_MMCStorage*>(Ports[1].get())->GetNAND();
 }
 
+const DSi_NWifi& DSi_SDHost::GetNWifi() const noexcept
+{
+    return *static_cast<const DSi_NWifi*>(Ports[0].get());
+}
+
 const DSi_NAND::NANDImage* DSi_SDHost::GetNAND() const noexcept
 {
     if (Num != 0) return nullptr;

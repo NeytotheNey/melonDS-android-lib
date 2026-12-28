@@ -237,6 +237,7 @@ void Wifi::Reset()
     NextSync = 0;
     RXTimestamp = 0;
 
+    IsUsingAP = false;
     WifiAP->Reset();
 }
 
@@ -360,6 +361,8 @@ void Wifi::UpdatePowerOn()
     {
         Log(LogLevel::Debug, "WIFI: OFF\n");
 
+        IsUsingAP = false;
+
         NDS.CancelEvent(Event_Wifi);
 
         Platform::MP_End(NDS.UserData);
@@ -368,7 +371,8 @@ void Wifi::UpdatePowerOn()
 
 bool Wifi::IsOnline() const
 {
-    return Enabled && WifiAP->IsClientAssociated();
+    // [PowerOn] is what the game itself switches; the automatic power-down between two beacons leaves it alone
+    return PowerOn && IsUsingAP && WifiAP->IsClientAssociated();
 }
 
 void Wifi::SetPowerCnt(u32 val)
@@ -656,7 +660,13 @@ void Wifi::TXSendFrame(const TXSlot* slot, int num)
     case 2:
     case 3:
         Platform::MP_SendPacket(TXBuffer, 12+len, USTimestamp, NDS.UserData);
-        if (!IsMP) WifiAP->SendPacket(TXBuffer, 12+len);
+        if (!IsMP)
+        {
+            WifiAP->SendPacket(TXBuffer, 12+len);
+            // only a frame to the access point counts, not a game's search for others after it left without a goodbye
+            if (WifiAP->IsClientAssociated() && MACEqual(&TXBuffer[12 + 4], WifiAP::APMac))
+                IsUsingAP = true;
+        }
         break;
 
     case 1:

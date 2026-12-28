@@ -44,6 +44,9 @@ public:
 
     void MSTimer(u32 param);
 
+    // Whether a DSi game is connected to the access point, as in online play
+    bool IsOnline() const { return ConnectionStatus == 1; }
+
 private:
     melonDS::DSi& DSi;
     u32 TransferCmd;

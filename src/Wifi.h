@@ -249,6 +249,8 @@ private:
     // MULTIPLAYER SYNC APPARATUS
     bool IsMP;
     bool IsMPClient;
+    // the DS sent the access point something while connected to it, and has kept its wifi on since
+    bool IsUsingAP = false;
     u64 NextSync;           // for clients: timestamp for next sync point
     u64 RXTimestamp;
 
