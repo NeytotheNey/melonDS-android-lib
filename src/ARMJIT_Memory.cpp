@@ -654,9 +654,8 @@ bool ARMJIT_Memory::MapAtAddress(u32 addr) noexcept
     if (!isMapped)
         return false;
 
-    // A sub-page DTCM window cannot be mapped without exposing neighboring RAM.
-    // Let the existing fault handler rewrite this access to the slow path.
-    if (mirrorSize < PageSize)
+    // A DTCM window below the page size would expose RAM beside it, and ITCM has priority over DTCM: both take the slow path
+    if (region == memregion_DTCM && (mirrorSize < PageSize || mirrorStart < NDS.ARM9.ITCMSize))
         return false;
 
     u8* states = num == 0 ? MappingStatus9 : MappingStatus7;
@@ -1060,8 +1059,7 @@ bool ARMJIT_Memory::GetMirrorLocation(int region, u32 num, u32 addr, u32& memory
     case memregion_DTCM:
         if (num == 0)
         {
-            // Smaller configured windows expose only the corresponding physical
-            // slice; larger windows mirror the 16-KiB physical DTCM.
+            // A window under 16 KB shows only its slice of the DTCM, a larger one mirrors it
             mirrorSize = std::min(DTCMPhysicalSize, ~NDS.ARM9.DTCMMask + 1);
             mirrorStart = addr & ~(mirrorSize - 1);
             memoryOffset = mirrorStart & (DTCMPhysicalSize - 1);

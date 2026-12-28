@@ -133,6 +133,7 @@ void ARMv5::UpdateDTCMSetting()
 
 void ARMv5::UpdateITCMSetting()
 {
+    u32 oldITCMSize = ITCMSize;
     if (CP15Control & (1<<18))
     {
         ITCMSize = 0x200 << ((ITCMSetting >> 1) & 0x1F);
@@ -144,6 +145,10 @@ void ARMv5::UpdateITCMSetting()
     {
         ITCMSize = 0;
     }
+
+    // ITCM has priority over DTCM, so a DTCM mapping made for the old size can be wrong
+    if (ITCMSize != oldITCMSize)
+        NDS.JIT.Memory.RemapDTCM(DTCMBase, ~DTCMMask + 1);
 }
 
 

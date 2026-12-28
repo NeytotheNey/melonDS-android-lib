@@ -131,8 +131,7 @@ NDS::NDS(NDSArgs&& args, int type, void* userdata) noexcept :
 
 NDS::~NDS() noexcept
 {
-    // Fast-memory unmapping reads ARM9's DTCM configuration. Do it while ARM9
-    // is still alive: JIT owns the backing memory and is destroyed after ARM9.
+    // Unmapping reads the ARM9's DTCM setting, and the ARM9 is destroyed before the JIT
     JIT.Memory.Reset();
 
     UnregisterEventFuncs(Event_Div);
