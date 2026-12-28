@@ -962,8 +962,10 @@ void Compiler::Comp_AddCycles_CD()
         IrregularCycles = true;
     }
 
+    // Imm8 is signed: at the double clock a block transfer can cost more than 127 cycles. At the normal clock only one in the
+    // GBA slot can, and it keeps its timing.
     if (IrregularCycles && !Thumb && CurInstr.Cond() < 0xE)
-        ADD(32, MDisp(RCPU, offsetof(ARM, Cycles)), Imm8(cycles));
+        ADD(32, MDisp(RCPU, offsetof(ARM, Cycles)), NDS.DoubleARM9Clock ? Imm32(cycles) : Imm8(cycles));
     else
         ConstantCycles += cycles;
 }
