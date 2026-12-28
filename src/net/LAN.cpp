@@ -76,6 +76,7 @@ const int kDiscoveryPort = 7063;
 const int kLANPort = 7064;
 
 const u32 kGoodbyeTimeout = 200; // ms
+const int kMaxIdleEvents = 4096; // per ProcessIdle(), more than a second of MP frames
 
 
 LAN::LAN() noexcept : Inited(false)
@@ -680,6 +681,7 @@ void LAN::ProcessHostEvent(ENetEvent& event)
 
                     // broadcast updated player list
                     HostUpdatePlayerList();
+                    SendConnectedState(event.peer);
                 }
                 break;
 
@@ -729,6 +731,15 @@ void LAN::ReadPlayerList(const u8* data)
         player.IsLocalPlayer = false;
         player.Ping = 0;
     }
+}
+
+void LAN::SendConnectedState(ENetPeer* peer)
+{
+    if (!(ConnectedBitmask & (1 << MyPlayer.ID))) return;
+
+    u8 cmd = Cmd_PlayerConnect;
+    ENetPacket* pkt = enet_packet_create(&cmd, 1, ENET_PACKET_FLAG_RELIABLE);
+    enet_peer_send(peer, Chan_Cmd, pkt);
 }
 
 void LAN::ProcessClientEvent(ENetEvent& event)
@@ -968,19 +979,49 @@ void LAN::Process()
     {
         FrameCount = 0;
 
-        Platform::Mutex_Lock(PlayersMutex);
-
-        for (int i = 0; i < 16; i++)
-        {
-            if (Players[i].Status == Player_None) continue;
-            if (i == MyPlayer.ID) continue;
-            if (!RemotePeers[i]) continue;
-
-            Players[i].Ping = RemotePeers[i]->roundTripTime;
-        }
-
-        Platform::Mutex_Unlock(PlayersMutex);
+        UpdatePings();
     }
+}
+
+void LAN::ProcessIdle()
+{
+    if (!Active) return;
+
+    while (!RXQueue.empty())
+    {
+        enet_packet_destroy(RXQueue.front());
+        RXQueue.pop();
+    }
+
+    ProcessDiscovery();
+    if (!Host) return;
+
+    ENetEvent event;
+    for (int i = 0; i < kMaxIdleEvents && enet_host_service(Host, &event, 0) > 0; i++)
+    {
+        if (event.type == ENET_EVENT_TYPE_RECEIVE && event.channelID == Chan_MP)
+            enet_packet_destroy(event.packet);
+        else
+            ProcessEvent(event);
+    }
+
+    UpdatePings();
+}
+
+void LAN::UpdatePings()
+{
+    Platform::Mutex_Lock(PlayersMutex);
+
+    for (int i = 0; i < 16; i++)
+    {
+        if (Players[i].Status == Player_None) continue;
+        if (i == MyPlayer.ID) continue;
+        if (!RemotePeers[i]) continue;
+
+        Players[i].Ping = RemotePeers[i]->roundTripTime;
+    }
+
+    Platform::Mutex_Unlock(PlayersMutex);
 }
 
 

@@ -95,6 +95,8 @@ public:
     int GetMaxPlayers() { return MaxPlayers; }
 
     void Process() override;
+    // In place of Process() while no frames run: answers the other players and throws the MP frames away
+    void ProcessIdle();
 
     void Begin(int inst) override;
     void End(int inst) override;
@@ -138,10 +140,13 @@ private:
     u32 FrameCount;
 
     void ProcessDiscovery();
+    void UpdatePings();
     // Tells every connected player goodbye, and waits a moment for the answers
     void DisconnectPeers();
     // Whether the MP frame in [packet] has a whole header from another player
     bool IsMPFrameGood(const ENetPacket* packet) const;
+    // Tells [peer] that this player's DS has its wifi on, which it did before [peer] joined
+    void SendConnectedState(ENetPeer* peer);
     // The host's first message to a client; false if it isn't one
     bool ReadClientInit(const ENetEvent& event);
     // [data] is the wire's Players array; the caller holds PlayersMutex
