@@ -1202,7 +1202,7 @@ void ARMJIT::CompileBlock(ARM* cpu) noexcept
             {
                 Log(LogLevel::Warn,"literal in non executable memory?\n");
             }
-            if (InvalidLiterals.Find(translatedAddr) == -1)
+            if (translatedAddr && InvalidLiterals.Find(translatedAddr) == -1)
             {
                 u32 translatedAddrRounded = translatedAddr & ~0x1FF;
 
