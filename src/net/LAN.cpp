@@ -76,6 +76,8 @@ const int kDiscoveryPort = 7063;
 const int kLANPort = 7064;
 
 const u32 kGoodbyeTimeout = 200; // ms
+const u32 kMaxFrameAge = 16; // ms, one DS frame
+const u32 kMaxRequestAge = 500; // ms, longer than the usual 200 ms from one beacon to the next
 const int kMaxIdleEvents = 4096; // per ProcessIdle(), more than a second of MP frames
 
 
@@ -882,6 +884,18 @@ bool LAN::IsMPFrameGood(const ENetPacket* packet) const
     return header->Magic == kPacketMagic && header->SenderID < 16 && header->SenderID != (u32)MyPlayer.ID;
 }
 
+// Whether [packet] is a DS's request to connect to another one: authentication (its first step) or association
+static bool IsConnectRequest(const ENetPacket* packet)
+{
+    const MPPacketHeader* header = (const MPPacketHeader*)packet->data;
+    const size_t body = 12 + 24;
+    if (header->Type != 0 || packet->dataLength < sizeof(MPPacketHeader) + body + 4) return false;
+
+    const u8* frame = &packet->data[sizeof(MPPacketHeader)];
+    u8 frametype = frame[12] & 0xFC;
+    return frametype == 0x00 || (frametype == 0xB0 && frame[body + 2] == 1);
+}
+
 // 0 = per-frame processing of events and eventual misc. frame
 // 1 = checking if a misc. frame has arrived
 // 2 = waiting for a MP frame
@@ -901,7 +915,9 @@ void LAN::ProcessLAN(int type)
         MPPacketHeader* header = (MPPacketHeader*)&enetpacket->data[0];
         u32 packettime = header->Magic;
 
-        if ((packettime > time_last) || (packettime < (time_last - 16)))
+        // a DS that waits for players only listens for some ms after each beacon, and all of that can be over within one frame here
+        u32 maxage = IsConnectRequest(enetpacket) ? kMaxRequestAge : kMaxFrameAge;
+        if ((packettime > time_last) || (packettime < (time_last - maxage)))
         {
             RXQueue.pop();
             enet_packet_destroy(enetpacket);
