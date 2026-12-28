@@ -19,6 +19,7 @@
 #ifndef LAN_H
 #define LAN_H
 
+#include <functional>
 #include <string>
 #include <vector>
 #include <map>
@@ -86,7 +87,8 @@ public:
     bool StartDiscovery();
     void EndDiscovery();
     bool StartHost(const char* player, int numplayers);
-    bool StartClient(const char* player, const char* host);
+    // Blocks for up to 5 s, or until [isCancelled] says so
+    bool StartClient(const char* player, const char* host, const std::function<bool()>& isCancelled = {});
     void EndSession();
 
     std::map<u32, DiscoveryData> GetDiscoveryList();
@@ -136,6 +138,8 @@ private:
     int LastHostID;
     ENetPeer* LastHostPeer;
     std::queue<ENetPacket*> RXQueue;
+    // Only within RecvReplies(), which puts them back into RXQueue
+    std::vector<ENetPacket*> HeldPackets;
 
     u32 FrameCount;
 
@@ -149,6 +153,11 @@ private:
     void SendConnectedState(ENetPeer* peer);
     // The host's first message to a client; false if it isn't one
     bool ReadClientInit(const ENetEvent& event);
+    // Three or more players: a DS that isn't the session's host can host the game, so every client needs the others
+    void ConnectToClients();
+    bool IsOnHostDevice(const Player& player) const;
+    // Whether a connection to [player] is there or being made
+    bool HasLinkTo(const Player& player) const;
     // [data] is the wire's Players array; the caller holds PlayersMutex
     void ReadPlayerList(const u8* data);
 
