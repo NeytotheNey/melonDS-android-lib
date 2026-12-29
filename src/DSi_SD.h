@@ -29,6 +29,7 @@
 namespace melonDS
 {
 class DSi_SDDevice;
+class DSi_NWifi;
 class DSi;
 
 using Nothing = std::monostate;
@@ -65,6 +66,8 @@ public:
     [[nodiscard]] const FATStorage* GetSDCard() const noexcept;
     [[nodiscard]] DSi_NAND::NANDImage* GetNAND() noexcept;
     [[nodiscard]] const DSi_NAND::NANDImage* GetNAND() const noexcept;
+    // the SDIO host's wifi module; not for the SDMMC host
+    [[nodiscard]] const DSi_NWifi& GetNWifi() const noexcept;
 
     void SetSDCard(FATStorage&& sdcard) noexcept;
     void SetSDCard(std::optional<FATStorage>&& sdcard) noexcept;

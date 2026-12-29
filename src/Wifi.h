@@ -173,6 +173,9 @@ public:
     const u8* GetMAC() const;
     const u8* GetBSSID() const;
 
+    // Whether the DS is connected to the access point, as in online play
+    bool IsOnline() const;
+
 private:
     melonDS::NDS& NDS;
     u8 RAM[0x2000];
@@ -246,6 +249,8 @@ private:
     // MULTIPLAYER SYNC APPARATUS
     bool IsMP;
     bool IsMPClient;
+    // the DS sent the access point something while connected to it, and has kept its wifi on since
+    bool IsUsingAP = false;
     u64 NextSync;           // for clients: timestamp for next sync point
     u64 RXTimestamp;
 

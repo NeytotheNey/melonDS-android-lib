@@ -16,8 +16,10 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <algorithm>
 
 #ifdef __WIN32__
     #include <winsock2.h>
@@ -74,6 +76,17 @@ enum
 const int kDiscoveryPort = 7063;
 const int kLANPort = 7064;
 
+const u32 kGoodbyeTimeout = 200; // ms
+const u32 kMaxFrameAge = 16; // ms, one DS frame
+const u32 kMaxRequestAge = 500; // ms, longer than the usual 200 ms from one beacon to the next
+const int kMaxIdleEvents = 4096; // per ProcessIdle(), more than a second of MP frames
+const int kMaxClientPeers = 32; // two clients can connect to each other at the same time, and keep both connections
+const int kMaxProcessTime = 25; // ms, for what is already there; a peer can send faster than it's read
+const size_t kMaxHeldPackets = 16; // one request to connect per player
+const int kMaxBeaconsPerPass = 64;
+const size_t kMaxDiscoveredGames = 32;
+const int kConnectPoll = 50; // ms between looks at whether a connection attempt is still wanted
+
 
 LAN::LAN() noexcept : Inited(false)
 {
@@ -95,7 +108,6 @@ LAN::LAN() noexcept : Inited(false)
 
     ConnectedBitmask = 0;
 
-    MPRecvTimeout = 25;
     LastHostID = -1;
     LastHostPeer = nullptr;
 
@@ -115,6 +127,7 @@ LAN::LAN() noexcept : Inited(false)
 LAN::~LAN() noexcept
 {
     EndSession();
+    EndDiscovery();
 
     Inited = false;
     enet_deinitialize();
@@ -168,6 +181,7 @@ std::vector<LAN::Player> LAN::GetPlayerList()
 bool LAN::StartDiscovery()
 {
     if (!Inited) return false;
+    EndDiscovery();
 
     int res;
 
@@ -217,14 +231,15 @@ void LAN::EndDiscovery()
         DiscoverySocket = INVALID_SOCKET;
     }
 
-    if (!IsHost)
+    if (!Host)
         Active = false;
 }
 
 bool LAN::StartHost(const char* playername, int numplayers)
 {
     if (!Inited) return false;
-    if (numplayers > 16) return false;
+    if (numplayers < 2 || numplayers > 16) return false;
+    EndSession();
 
     ENetAddress addr;
     addr.host = ENET_HOST_ANY;
@@ -257,23 +272,88 @@ bool LAN::StartHost(const char* playername, int numplayers)
     Active = true;
     IsHost = true;
 
-    StartDiscovery();
+    if (!StartDiscovery())
+        Platform::Log(Platform::LogLevel::Warn, "LAN: other players can't find this game, they can only join by address\n");
     return true;
 }
 
-bool LAN::StartClient(const char* playername, const char* host)
+bool LAN::ReadClientInit(const ENetEvent& event)
+{
+    const u8* data = event.packet->data;
+    if (event.channelID != Chan_Cmd) return false;
+    if (event.packet->dataLength != 11) return false;
+    if (data[0] != Cmd_ClientInit) return false;
+
+    u32 magic = data[1] | (data[2] << 8) | (data[3] << 16) | (data[4] << 24);
+    u32 version = data[5] | (data[6] << 8) | (data[7] << 16) | (data[8] << 24);
+    if (magic != kLANMagic) return false;
+    if (version != kProtocolVersion) return false;
+
+    // the host is player 0
+    if (data[9] < 1 || data[9] > 15) return false;
+    if (data[10] > 16) return false;
+
+    MyPlayer.ID = data[9];
+    MaxPlayers = data[10];
+    return true;
+}
+
+// Whether port 7064 at [player]'s address is the session host's own
+bool LAN::IsOnHostDevice(const Player& player) const
+{
+    return player.Address == HostAddress || (player.Address & 0xFF) == 127;
+}
+
+bool LAN::HasLinkTo(const Player& player) const
+{
+    for (size_t i = 0; i < Host->peerCount; i++)
+    {
+        const ENetPeer& peer = Host->peers[i];
+        if (peer.data == &player && peer.state != ENET_PEER_STATE_DISCONNECTED) return true;
+    }
+    return false;
+}
+
+void LAN::ConnectToClients()
+{
+    for (int i = 0; i < 16; i++)
+    {
+        Player& player = Players[i];
+        if (i == MyPlayer.ID || player.Status != Player_Client) continue;
+        if (IsOnHostDevice(player) || HasLinkTo(player)) continue;
+
+        ENetAddress addr;
+        addr.host = player.Address;
+        addr.port = kLANPort;
+        ENetPeer* peer = enet_host_connect(Host, &addr, 2, 0);
+        if (peer)
+            peer->data = &player;
+        else
+            Platform::Log(Platform::LogLevel::Warn, "LAN: no connection left for player %d\n", i);
+    }
+}
+
+bool LAN::StartClient(const char* playername, const char* host, const std::function<bool()>& isCancelled)
 {
     if (!Inited) return false;
+    EndSession();
 
-    Host = enet_host_create(nullptr, 16, 2, 0, 0);
+    ENetAddress addr;
+    if (enet_address_set_host(&addr, host) != 0) return false;
+    addr.port = kLANPort;
+
+    // other clients connect to this port; when another copy on this device has it, any port still reaches the host
+    ENetAddress ownaddr;
+    ownaddr.host = ENET_HOST_ANY;
+    ownaddr.port = kLANPort;
+    Host = enet_host_create(&ownaddr, kMaxClientPeers, 2, 0, 0);
+    if (!Host)
+        Host = enet_host_create(nullptr, kMaxClientPeers, 2, 0, 0);
     if (!Host)
     {
         return false;
     }
 
-    ENetAddress addr;
-    enet_address_set_host(&addr, host);
-    addr.port = kLANPort;
     ENetPeer* peer = enet_host_connect(Host, &addr, 2, 0);
     if (!peer)
     {
@@ -302,29 +382,32 @@ bool LAN::StartClient(const char* playername, const char* host)
         if (curtick < starttick) break;
         int timeout = conntimeout - (int)(curtick - starttick);
         if (timeout < 0) break;
-        if (enet_host_service(Host, &event, timeout) > 0)
+        if (isCancelled && isCancelled()) break;
+        int res = enet_host_service(Host, &event, std::min(timeout, kConnectPoll));
+        if (res < 0) break;
+        if (res > 0)
         {
+            // this port is open to others too, and only the host counts here
+            if (event.peer != peer)
+            {
+                if (event.type == ENET_EVENT_TYPE_RECEIVE)
+                    enet_packet_destroy(event.packet);
+                else if (event.type == ENET_EVENT_TYPE_CONNECT)
+                    enet_peer_disconnect(event.peer, 0);
+                continue;
+            }
+
             if (conn == 0 && event.type == ENET_EVENT_TYPE_CONNECT)
             {
                 conn = 1;
             }
             else if (conn == 1 && event.type == ENET_EVENT_TYPE_RECEIVE)
             {
-                u8* data = event.packet->data;
-                if (event.channelID != Chan_Cmd) continue;
-                if (data[0] != Cmd_ClientInit) continue;
-                if (event.packet->dataLength != 11) continue;
-
-                u32 magic = data[1] | (data[2] << 8) | (data[3] << 16) | (data[4] << 24);
-                u32 version = data[5] | (data[6] << 8) | (data[7] << 16) | (data[8] << 24);
-                if (magic != kLANMagic) continue;
-                if (version != kProtocolVersion) continue;
-                if (data[10] > 16) continue;
-
-                MaxPlayers = data[10];
+                bool good = ReadClientInit(event);
+                enet_packet_destroy(event.packet);
+                if (!good) continue;
 
                 // send player information
-                MyPlayer.ID = data[9];
                 u8 cmd[9+sizeof(Player)];
                 cmd[0] = Cmd_PlayerInfo;
                 cmd[1] = (u8)kLANMagic;
@@ -342,19 +425,21 @@ bool LAN::StartClient(const char* playername, const char* host)
                 conn = 2;
                 break;
             }
+            else if (event.type == ENET_EVENT_TYPE_RECEIVE)
+            {
+                enet_packet_destroy(event.packet);
+            }
             else if (event.type == ENET_EVENT_TYPE_DISCONNECT)
             {
                 conn = 0;
                 break;
             }
         }
-        else
-            break;
     }
 
     if (conn != 2)
     {
-        enet_peer_reset(peer);
+        DisconnectPeers();
         enet_host_destroy(Host);
         Host = nullptr;
         return false;
@@ -385,19 +470,47 @@ void LAN::EndSession()
         enet_packet_destroy(packet);
     }
 
-    for (int i = 0; i < 16; i++)
+    if (Host)
     {
-        if (i == MyPlayer.ID) continue;
-
-        if (RemotePeers[i])
-            enet_peer_disconnect(RemotePeers[i], 0);
-
-        RemotePeers[i] = nullptr;
+        DisconnectPeers();
+        enet_host_destroy(Host);
+        Host = nullptr;
     }
 
-    enet_host_destroy(Host);
-    Host = nullptr;
+    Platform::Mutex_Lock(PlayersMutex);
+    memset(Players, 0, sizeof(Players));
+    NumPlayers = 0;
+    Platform::Mutex_Unlock(PlayersMutex);
+
+    memset(RemotePeers, 0, sizeof(RemotePeers));
+    LastHostPeer = nullptr;
+    ConnectedBitmask = 0;
     IsHost = false;
+}
+
+void LAN::DisconnectPeers()
+{
+    int waiting = 0;
+    for (size_t i = 0; i < Host->peerCount; i++)
+    {
+        ENetPeer* peer = &Host->peers[i];
+        if (peer->state == ENET_PEER_STATE_CONNECTED)
+            waiting++;
+        enet_peer_disconnect(peer, 0);
+    }
+
+    // without this the goodbye is never sent, and the other players only notice after a timeout
+    u32 start = (u32)Platform::GetMSCount();
+    u32 elapsed = 0;
+    ENetEvent event;
+    while (waiting > 0 && elapsed < kGoodbyeTimeout && enet_host_service(Host, &event, kGoodbyeTimeout - elapsed) > 0)
+    {
+        if (event.type == ENET_EVENT_TYPE_RECEIVE)
+            enet_packet_destroy(event.packet);
+        else if (event.type == ENET_EVENT_TYPE_DISCONNECT)
+            waiting--;
+        elapsed = (u32)Platform::GetMSCount() - start;
+    }
 }
 
 
@@ -442,11 +555,11 @@ void LAN::ProcessDiscovery()
 
         fd_set fd;
         struct timeval tv;
-        for (;;)
+        for (int i = 0; i < kMaxBeaconsPerPass; i++)
         {
             FD_ZERO(&fd); FD_SET(DiscoverySocket, &fd);
             tv.tv_sec = 0; tv.tv_usec = 0;
-            if (!select(DiscoverySocket+1, &fd, nullptr, nullptr, &tv))
+            if (select(DiscoverySocket+1, &fd, nullptr, nullptr, &tv) <= 0)
                 break;
 
             DiscoveryData beacon;
@@ -454,7 +567,7 @@ void LAN::ProcessDiscovery()
             socklen_t ralen = sizeof(raddr);
 
             int rlen = recvfrom(DiscoverySocket, (char*)&beacon, sizeof(beacon), 0, (sockaddr_t*)&raddr, &ralen);
-            if (rlen < sizeof(beacon)) continue;
+            if (rlen < (int)sizeof(beacon)) continue;
             if (beacon.Magic != kDiscoveryMagic) continue;
             if (beacon.Version != kProtocolVersion) continue;
             if (beacon.MaxPlayers > 16) continue;
@@ -467,6 +580,8 @@ void LAN::ProcessDiscovery()
                 if (beacon.Tick <= DiscoveryList[key].Tick)
                     continue;
             }
+            else if (DiscoveryList.size() >= kMaxDiscoveredGames)
+                continue;
 
             beacon.Magic = tick;
             beacon.SessionName[63] = '\0';
@@ -549,6 +664,8 @@ void LAN::ProcessHostEvent(ENetEvent& event)
 
                 Platform::Mutex_Lock(PlayersMutex);
 
+                // the slot's last player left its name here
+                memset(&Players[id], 0, sizeof(Player));
                 Players[id].ID = id;
                 Players[id].Status = Player_Connecting;
                 Players[id].Address = event.peer->address.host;
@@ -571,6 +688,7 @@ void LAN::ProcessHostEvent(ENetEvent& event)
         {
             Player* player = (Player*)event.peer->data;
             if (!player) break;
+            event.peer->data = nullptr;
 
             ConnectedBitmask &= ~(1 << player->ID);
 
@@ -588,7 +706,11 @@ void LAN::ProcessHostEvent(ENetEvent& event)
 
     case ENET_EVENT_TYPE_RECEIVE:
         {
-            if (event.packet->dataLength < 1) break;
+            if (event.packet->dataLength < 1)
+            {
+                enet_packet_destroy(event.packet);
+                break;
+            }
 
             u8* data = (u8*)event.packet->data;
             switch (data[0])
@@ -610,7 +732,7 @@ void LAN::ProcessHostEvent(ENetEvent& event)
                     player.Name[31] = '\0';
 
                     Player* hostside = (Player*)event.peer->data;
-                    if (player.ID != hostside->ID)
+                    if (!hostside || player.ID != hostside->ID)
                     {
                         enet_peer_disconnect(event.peer, 0);
                         break;
@@ -620,12 +742,15 @@ void LAN::ProcessHostEvent(ENetEvent& event)
 
                     player.Status = Player_Client;
                     player.Address = event.peer->address.host;
+                    player.IsLocalPlayer = false;
+                    player.Ping = 0;
                     memcpy(hostside, &player, sizeof(Player));
 
                     Platform::Mutex_Unlock(PlayersMutex);
 
                     // broadcast updated player list
                     HostUpdatePlayerList();
+                    SendConnectedState(event.peer);
                 }
                 break;
 
@@ -658,36 +783,61 @@ void LAN::ProcessHostEvent(ENetEvent& event)
     }
 }
 
+void LAN::ReadPlayerList(const u8* data)
+{
+    memcpy(Players, data, sizeof(Players));
+    for (int i = 0; i < 16; i++)
+    {
+        Player& player = Players[i];
+        // checked as a number first, since the enum can't hold every value
+        u32 status;
+        memcpy(&status, &data[i * sizeof(Player) + offsetof(Player, Status)], sizeof(status));
+        player.Status = (status <= Player_Disconnected) ? (PlayerStatus)status : Player_None;
+
+        // the rest of the code uses the ID as an index
+        player.ID = i;
+        player.Name[31] = '\0';
+        player.IsLocalPlayer = false;
+        player.Ping = 0;
+    }
+}
+
+void LAN::SendConnectedState(ENetPeer* peer)
+{
+    if (!(ConnectedBitmask & (1 << MyPlayer.ID))) return;
+
+    u8 cmd = Cmd_PlayerConnect;
+    ENetPacket* pkt = enet_packet_create(&cmd, 1, ENET_PACKET_FLAG_RELIABLE);
+    enet_peer_send(peer, Chan_Cmd, pkt);
+}
+
 void LAN::ProcessClientEvent(ENetEvent& event)
 {
     switch (event.type)
     {
     case ENET_EVENT_TYPE_CONNECT:
         {
-            // another client is establishing a direct connection to us
+            // a direct connection with another client, which this one asked for or the other one
 
-            int playerid = -1;
-            for (int i = 0; i < 16; i++)
+            Player* player = (Player*)event.peer->data;
+            for (int i = 0; i < 16 && !player; i++)
             {
-                Player* player = &Players[i];
                 if (i == MyPlayer.ID) continue;
-                if (player->Status != Player_Client) continue;
+                if (Players[i].Status != Player_Client) continue;
 
-                if (player->Address == event.peer->address.host)
-                {
-                    playerid = i;
-                    break;
-                }
+                if (Players[i].Address == event.peer->address.host)
+                    player = &Players[i];
             }
 
-            if (playerid < 0)
+            if (!player)
             {
                 enet_peer_disconnect(event.peer, 0);
                 break;
             }
 
-            RemotePeers[playerid] = event.peer;
-            event.peer->data = &Players[playerid];
+            RemotePeers[player->ID] = event.peer;
+            event.peer->data = player;
+            SendConnectedState(event.peer);
         }
         break;
 
@@ -695,11 +845,17 @@ void LAN::ProcessClientEvent(ENetEvent& event)
         {
             Player* player = (Player*)event.peer->data;
             if (!player) break;
-
-            ConnectedBitmask &= ~(1 << player->ID);
+            event.peer->data = nullptr;
 
             int id = player->ID;
+            // the other one of two connections with the same client may still be there
+            if (RemotePeers[id] != event.peer) break;
+
+            ConnectedBitmask &= ~(1 << id);
             RemotePeers[id] = nullptr;
+
+            // whether another client is still in the session is the host's to say
+            if (id != 0) break;
 
             Platform::Mutex_Lock(PlayersMutex);
             player->Status = Player_Disconnected;
@@ -711,47 +867,27 @@ void LAN::ProcessClientEvent(ENetEvent& event)
 
     case ENET_EVENT_TYPE_RECEIVE:
         {
-            if (event.packet->dataLength < 1) break;
+            if (event.packet->dataLength < 1)
+            {
+                enet_packet_destroy(event.packet);
+                break;
+            }
 
             u8* data = (u8*)event.packet->data;
             switch (data[0])
             {
             case Cmd_PlayerList: // host sending player list
                 {
+                    if (event.peer != RemotePeers[0]) break;
                     if (event.packet->dataLength != (2+sizeof(Players))) break;
                     if (data[1] > 16) break;
 
                     Platform::Mutex_Lock(PlayersMutex);
-
                     NumPlayers = data[1];
-                    memcpy(Players, &data[2], sizeof(Players));
-                    for (int i = 0; i < 16; i++)
-                    {
-                        Players[i].Name[31] = '\0';
-                    }
-
+                    ReadPlayerList(&data[2]);
                     Platform::Mutex_Unlock(PlayersMutex);
 
-                    // establish connections to any new clients
-                    for (int i = 0; i < 16; i++)
-                    {
-                        Player* player = &Players[i];
-                        if (i == MyPlayer.ID) continue;
-                        if (player->Status != Player_Client) continue;
-
-                        if (!RemotePeers[i])
-                        {
-                            ENetAddress peeraddr;
-                            peeraddr.host = player->Address;
-                            peeraddr.port = kLANPort;
-                            ENetPeer* peer = enet_host_connect(Host, &peeraddr, 2, 0);
-                            if (!peer)
-                            {
-                                // TODO deal with this
-                                continue;
-                            }
-                        }
-                    }
+                    ConnectToClients();
                 }
                 break;
 
@@ -792,10 +928,33 @@ void LAN::ProcessEvent(ENetEvent& event)
         ProcessClientEvent(event);
 }
 
+bool LAN::IsMPFrameGood(const ENetEvent& event) const
+{
+    const ENetPacket* packet = event.packet;
+    const Player* sender = (const Player*)event.peer->data;
+    if (!sender || packet->dataLength < sizeof(MPPacketHeader)) return false;
+
+    // the player's place in the list, as the ID in it comes from the network
+    const MPPacketHeader* header = (const MPPacketHeader*)packet->data;
+    return header->Magic == kPacketMagic && header->SenderID == (u32)(sender - Players) && header->SenderID != (u32)MyPlayer.ID;
+}
+
+// Whether [packet] is a DS's request to connect to another one: authentication (its first step) or association
+static bool IsConnectRequest(const ENetPacket* packet)
+{
+    const MPPacketHeader* header = (const MPPacketHeader*)packet->data;
+    const size_t body = 12 + 24;
+    if (header->Type != 0 || packet->dataLength < sizeof(MPPacketHeader) + body + 4) return false;
+
+    const u8* frame = &packet->data[sizeof(MPPacketHeader)];
+    u8 frametype = frame[12] & 0xFC;
+    return frametype == 0x00 || (frametype == 0xB0 && frame[body + 2] == 1);
+}
+
 // 0 = per-frame processing of events and eventual misc. frame
 // 1 = checking if a misc. frame has arrived
 // 2 = waiting for a MP frame
-void LAN::ProcessLAN(int type)
+void LAN::ProcessLAN(int type, int timeout)
 {
     if (!Host) return;
 
@@ -811,7 +970,9 @@ void LAN::ProcessLAN(int type)
         MPPacketHeader* header = (MPPacketHeader*)&enetpacket->data[0];
         u32 packettime = header->Magic;
 
-        if ((packettime > time_last) || (packettime < (time_last - 16)))
+        // a DS that waits for players only listens for some ms after each beacon, and all of that can be over within one frame here
+        u32 maxage = IsConnectRequest(enetpacket) ? kMaxRequestAge : kMaxFrameAge;
+        if ((packettime > time_last) || (packettime < (time_last - maxage)))
         {
             RXQueue.pop();
             enet_packet_destroy(enetpacket);
@@ -834,25 +995,18 @@ void LAN::ProcessLAN(int type)
         }
     }
 
-    int timeout = (type == 2) ? MPRecvTimeout : 0;
-    time_last = (u32)Platform::GetMSCount();
+    const u32 start = (u32)Platform::GetMSCount();
+    const u32 limit = (type == 2) ? timeout : kMaxProcessTime;
+    int wait = (type == 2) ? timeout : 0;
 
     ENetEvent event;
-    while (enet_host_service(Host, &event, timeout) > 0)
+    while (enet_host_service(Host, &event, wait) > 0)
     {
         if (event.type == ENET_EVENT_TYPE_RECEIVE && event.channelID == Chan_MP)
         {
             MPPacketHeader* header = (MPPacketHeader*)&event.packet->data[0];
 
-            bool good = true;
-            if (event.packet->dataLength < sizeof(MPPacketHeader))
-                good = false;
-            else if (header->Magic != 0x4946494E)
-                good = false;
-            else if (header->SenderID == MyPlayer.ID)
-                good = false;
-
-            if (!good)
+            if (!IsMPFrameGood(event))
             {
                 enet_packet_destroy(event.packet);
             }
@@ -874,14 +1028,10 @@ void LAN::ProcessLAN(int type)
             ProcessEvent(event);
         }
 
+        const u32 elapsed = (u32)Platform::GetMSCount() - start;
+        if (elapsed >= limit) return;
         if (type == 2)
-        {
-            u32 time = (u32)Platform::GetMSCount();
-            if (time < time_last) return;
-            timeout -= (int)(time - time_last);
-            if (timeout <= 0) return;
-            time_last = time;
-        }
+            wait = (int)(limit - elapsed);
     }
 }
 
@@ -897,19 +1047,49 @@ void LAN::Process()
     {
         FrameCount = 0;
 
-        Platform::Mutex_Lock(PlayersMutex);
-
-        for (int i = 0; i < 16; i++)
-        {
-            if (Players[i].Status == Player_None) continue;
-            if (i == MyPlayer.ID) continue;
-            if (!RemotePeers[i]) continue;
-
-            Players[i].Ping = RemotePeers[i]->roundTripTime;
-        }
-
-        Platform::Mutex_Unlock(PlayersMutex);
+        UpdatePings();
     }
+}
+
+void LAN::ProcessIdle()
+{
+    if (!Active) return;
+
+    while (!RXQueue.empty())
+    {
+        enet_packet_destroy(RXQueue.front());
+        RXQueue.pop();
+    }
+
+    ProcessDiscovery();
+    if (!Host) return;
+
+    ENetEvent event;
+    for (int i = 0; i < kMaxIdleEvents && enet_host_service(Host, &event, 0) > 0; i++)
+    {
+        if (event.type == ENET_EVENT_TYPE_RECEIVE && event.channelID == Chan_MP)
+            enet_packet_destroy(event.packet);
+        else
+            ProcessEvent(event);
+    }
+
+    UpdatePings();
+}
+
+void LAN::UpdatePings()
+{
+    Platform::Mutex_Lock(PlayersMutex);
+
+    for (int i = 0; i < 16; i++)
+    {
+        if (Players[i].Status == Player_None) continue;
+        if (i == MyPlayer.ID) continue;
+        if (!RemotePeers[i]) continue;
+
+        Players[i].Ping = RemotePeers[i]->roundTripTime;
+    }
+
+    Platform::Mutex_Unlock(PlayersMutex);
 }
 
 
@@ -961,7 +1141,16 @@ int LAN::SendPacketGeneric(u32 type, u8* packet, int len, u64 timestamp)
     if (((type & 0xFFFF) == 2) && LastHostPeer)
         enet_peer_send(LastHostPeer, Chan_MP, enetpacket);
     else
-        enet_host_broadcast(Host, Chan_MP, enetpacket);
+    {
+        // each player once, whatever connections there are
+        for (ENetPeer* peer : RemotePeers)
+        {
+            if (peer)
+                enet_peer_send(peer, Chan_MP, enetpacket);
+        }
+    }
+    if (enetpacket->referenceCount == 0)
+        enet_packet_destroy(enetpacket);
     enet_host_flush(Host);
 
     return len;
@@ -971,7 +1160,7 @@ int LAN::RecvPacketGeneric(u8* packet, bool block, u64* timestamp)
 {
     if (!Host) return 0;
 
-    ProcessLAN(block ? 2 : 1);
+    ProcessLAN(block ? 2 : 1, RecvTimeout);
     if (RXQueue.empty()) return 0;
 
     ENetPacket* enetpacket = RXQueue.front();
@@ -1053,17 +1242,44 @@ u16 LAN::RecvReplies(int inst, u8* packets, u64 timestamp, u16 aidmask)
     if ((myinstmask & ConnectedBitmask) == ConnectedBitmask)
         return 0;
 
+    // while the host waits for replies, another DS may ask to join: that's for the next RecvPacket()
+    auto keepRequests = [this]
+    {
+        while (!RXQueue.empty())
+        {
+            HeldPackets.push_back(RXQueue.front());
+            RXQueue.pop();
+        }
+        for (ENetPacket* packet : HeldPackets)
+            RXQueue.push(packet);
+        HeldPackets.clear();
+    };
+
+    // one limit for the whole call, however many frames come that are no replies
+    const u32 start = (u32)Platform::GetMSCount();
     for (;;)
     {
-        ProcessLAN(2);
-        if (RXQueue.empty())
+        const int left = RecvTimeout - (int)((u32)Platform::GetMSCount() - start);
+        if (left > 0)
+            ProcessLAN(2, left);
+        if (left <= 0 || RXQueue.empty())
         {
             // no more replies available
+            keepRequests();
             return ret;
         }
 
         ENetPacket* enetpacket = RXQueue.front();
         RXQueue.pop();
+        if (IsConnectRequest(enetpacket))
+        {
+            if (HeldPackets.size() < kMaxHeldPackets)
+                HeldPackets.push_back(enetpacket);
+            else
+                enet_packet_destroy(enetpacket);
+            continue;
+        }
+
         MPPacketHeader* header = (MPPacketHeader*)&enetpacket->data[0];
         bool good = true;
         if ((header->Type & 0xFFFF) != 2)
@@ -1095,6 +1311,7 @@ u16 LAN::RecvReplies(int inst, u8* packets, u64 timestamp, u16 aidmask)
             {
                 // all the clients have sent their reply
                 enet_packet_destroy(enetpacket);
+                keepRequests();
                 return ret;
             }
         }

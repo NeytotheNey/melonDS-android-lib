@@ -19,6 +19,7 @@
 #ifndef LAN_H
 #define LAN_H
 
+#include <functional>
 #include <string>
 #include <vector>
 #include <map>
@@ -86,7 +87,8 @@ public:
     bool StartDiscovery();
     void EndDiscovery();
     bool StartHost(const char* player, int numplayers);
-    bool StartClient(const char* player, const char* host);
+    // Blocks for up to 5 s, or until [isCancelled] says so
+    bool StartClient(const char* player, const char* host, const std::function<bool()>& isCancelled = {});
     void EndSession();
 
     std::map<u32, DiscoveryData> GetDiscoveryList();
@@ -95,6 +97,8 @@ public:
     int GetMaxPlayers() { return MaxPlayers; }
 
     void Process() override;
+    // In place of Process() while no frames run: answers the other players and throws the MP frames away
+    void ProcessIdle();
 
     void Begin(int inst) override;
     void End(int inst) override;
@@ -130,14 +134,31 @@ private:
 
     u16 ConnectedBitmask;
 
-    int MPRecvTimeout;
     int LastHostID;
     ENetPeer* LastHostPeer;
     std::queue<ENetPacket*> RXQueue;
+    // Only within RecvReplies(), which puts them back into RXQueue
+    std::vector<ENetPacket*> HeldPackets;
 
     u32 FrameCount;
 
     void ProcessDiscovery();
+    void UpdatePings();
+    // Tells every connected player goodbye, and waits a moment for the answers
+    void DisconnectPeers();
+    // Whether the MP frame has a whole header, with the ID of the player it comes from
+    bool IsMPFrameGood(const ENetEvent& event) const;
+    // Tells [peer] that this player's DS has its wifi on, which it did before [peer] joined
+    void SendConnectedState(ENetPeer* peer);
+    // The host's first message to a client; false if it isn't one
+    bool ReadClientInit(const ENetEvent& event);
+    // Three or more players: a DS that isn't the session's host can host the game, so every client needs the others
+    void ConnectToClients();
+    bool IsOnHostDevice(const Player& player) const;
+    // Whether a connection to [player] is there or being made
+    bool HasLinkTo(const Player& player) const;
+    // [data] is the wire's Players array; the caller holds PlayersMutex
+    void ReadPlayerList(const u8* data);
 
     void HostUpdatePlayerList();
     void ClientUpdatePlayerList();
@@ -145,7 +166,8 @@ private:
     void ProcessHostEvent(ENetEvent& event);
     void ProcessClientEvent(ENetEvent& event);
     void ProcessEvent(ENetEvent& event);
-    void ProcessLAN(int type);
+    // [timeout] is type 2's, in milliseconds
+    void ProcessLAN(int type, int timeout = 0);
 
     int SendPacketGeneric(u32 type, u8* packet, int len, u64 timestamp);
     int RecvPacketGeneric(u8* packet, bool block, u64* timestamp);
