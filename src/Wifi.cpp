@@ -227,6 +227,10 @@ void Wifi::Reset()
     memset(MPClientReplies, 0, sizeof(MPClientReplies));
 
     MPLastSeqno = 0xFFFF;
+    MPRXCmdTime = 0;
+    MPLastCmdTime = 0;
+    MPLastClientTime = 0;
+    MPReplyReady = false;
 
     CmdCounter = 0;
 
@@ -307,6 +311,11 @@ void Wifi::DoSavestate(Savestate* file)
     file->VarArray(MPClientReplies, sizeof(MPClientReplies));
 
     file->Var16(&MPLastSeqno);
+    if (!file->Saving)
+    {
+        MPLastCmdTime = 0;
+        MPReplyReady = false;
+    }
 
     file->Var32((u32*)&USUntilPowerOn);
 
@@ -900,6 +909,33 @@ void Wifi::SendMPReply(u16 clienttime, u16 clientmask)
     slot->CurPhaseTime = 16 + ((clienttime + 10) * clientnum) + PreambleLen(slot->Rate);
 
     IOPORT(W_TXBusy) |= 0x0080;
+}
+
+// The reply lies ready in RAM before the CMD that asks for it. Sent now, it's at the host by then, and the host
+// doesn't have to stop for a whole round trip. The client still sends the reply itself, for a host that has to wait.
+void Wifi::SendMPEarlyReply()
+{
+    if (!MPLastCmdTime || CurChannel == 0) return;
+
+    u32 addr = (IOPORT(W_TXSlotReply1) & 0x0FFF) << 1;
+    if (addr + 12 > 0x1FF4) return;
+    int len = *(u16*)&RAM[addr + 0xA] & 0x3FFF;
+    if (PreambleLen(2) + (len * 4) > MPLastClientTime) return;
+    if ((addr + len) > 0x1FF4)
+        len = 0x1FF4 - addr;
+
+    // the same frame as from TXSendFrame(), which does this in RAM
+    memcpy(TXBuffer, &RAM[addr], 12+len);
+    u16 framectl = *(u16*)&TXBuffer[0xC];
+    if (RAM[addr + 0x4])
+        *(u16*)&TXBuffer[0xC] |= (1<<11);
+    else if (!(IOPORT(W_TXHeaderCnt) & (1<<2)))
+        *(u16*)&TXBuffer[0xC + 22] = IOPORT(W_TXSeqNo) << 4;
+    if ((framectl & (1<<14)) && (IOPORT(W_WEPCnt) & (1<<15)) && len >= 7)
+        *(u32*)&TXBuffer[(0xC + len - 7) & ~0x1] = 0x22334466;
+    TXBuffer[9] = CurChannel;
+
+    Platform::MP_SendEarlyReply(TXBuffer, 12+len, USTimestamp, IOPORT(W_AIDLow), MPLastCmdTime, NDS.UserData);
 }
 
 void Wifi::SendMPAck(u16 cmdcount, u16 clientfail)
@@ -1498,6 +1534,8 @@ void Wifi::FinishRX()
         // reply to CMD frames
 
         u16 clientmask = *(u16*)&RXBuffer[0xC + 26];
+        MPLastCmdTime = MPRXCmdTime;
+        MPLastClientTime = *(u16*)&RXBuffer[0xC + 24];
         if (IOPORT(W_AIDLow) && (clientmask & (1 << IOPORT(W_AIDLow))))
         {
             SendMPReply(*(u16*)&RXBuffer[0xC + 24], clientmask);
@@ -1544,7 +1582,8 @@ void Wifi::MPClientReplyRX(int client)
     u8 txrate;
 
     u8* reply = &MPClientReplies[(client-1)*1024];
-    framelen = *(u16*)&reply[10];
+    // the length comes from the peer
+    framelen = std::min<int>(*(u16*)&reply[10], 1024 - 12);
 
     txrate = reply[8];
 
@@ -1719,6 +1758,7 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
 
             // include the MP reply time window
             NextSync += 112 + ((clienttime + 10) * NumClients(clientmask));
+            MPRXCmdTime = timestamp;
         }
         else if (MACEqual(&RXBuffer[12 + 4], MPAckMAC))
         {
@@ -1768,6 +1808,15 @@ void Wifi::MSTimer()
 void Wifi::USTimer(u32 param)
 {
     USTimestamp += kTimerInterval;
+
+    // a tick later at the earliest, as games also set a reply and take it back at once;
+    // and they clear the client ID for a while, which keeps the reply from being sent
+    if (MPReplyReady && IOPORT(W_AIDLow))
+    {
+        MPReplyReady = false;
+        if (IsMPClient && (IOPORT(W_TXSlotReply1) & 0x8000))
+            SendMPEarlyReply();
+    }
 
     if (IsMPClient && (!ComStatus))
     {
@@ -2425,6 +2474,10 @@ void Wifi::Write(u32 addr, u16 val)
     case W_TXBufGapSize:
     case W_TXBufCount:
         val &= 0x0FFF;
+        break;
+
+    case W_TXSlotReply1:
+        MPReplyReady = (val & 0x8000) != 0;
         break;
 
     case W_TXSlotBeacon:

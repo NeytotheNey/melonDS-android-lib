@@ -97,8 +97,9 @@ public:
     int GetMaxPlayers() { return MaxPlayers; }
 
     void Process() override;
-    // In place of Process() while no frames run: answers the other players and throws the MP frames away
-    void ProcessIdle();
+    // In place of Process() while no frames run: answers the other players and throws the MP frames away.
+    // A paused DS that goes on later still gets the host's first command, which the host can have an early reply for
+    void ProcessIdle(bool ispaused);
 
     void Begin(int inst) override;
     void End(int inst) override;
@@ -107,6 +108,7 @@ public:
     int RecvPacket(int inst, u8* data, u64* timestamp) override;
     int SendCmd(int inst, u8* data, int len, u64 timestamp) override;
     int SendReply(int inst, u8* data, int len, u64 timestamp, u16 aid) override;
+    int SendEarlyReply(int inst, u8* data, int len, u64 timestamp, u16 aid, u64 lastcmd) override;
     int SendAck(int inst, u8* data, int len, u64 timestamp) override;
     int RecvHostPacket(int inst, u8* data, u64* timestamp) override;
     u16 RecvReplies(int inst, u8* data, u64 timestamp, u16 aidmask) override;
@@ -140,6 +142,19 @@ private:
     // Only within RecvReplies(), which puts them back into RXQueue
     std::vector<ENetPacket*> HeldPackets;
 
+    // A client's reply to the command after LastCmd, which came before that command was sent
+    struct EarlyReply
+    {
+        u64 LastCmd;
+        u64 Timestamp;
+        int SenderID;
+        std::vector<u8> Data; // empty if there is none
+    };
+    EarlyReply EarlyReplies[16]; // by client ID (AID)
+    bool SkipHostFrames; // paused, and past the host's first command
+    u16 EarlyReplyPeers; // the players whose app knows early replies
+    u64 LastCmdTime, PrevCmdTime; // timestamps of this DS's last two commands
+
     u32 FrameCount;
 
     void ProcessDiscovery();
@@ -150,6 +165,13 @@ private:
     bool IsMPFrameGood(const ENetEvent& event) const;
     // Tells [peer] that this player's DS has its wifi on, which it did before [peer] joined
     void SendConnectedState(ENetPeer* peer);
+    // Tells a new [peer] that this app knows early replies; one that doesn't ignores it
+    void SendEarlyReplySupport(ENetPeer* peer);
+    // While paused: whether to keep [packet] for later. [numcmds] counts the commands in this pass
+    bool KeepWhilePaused(ENetPacket* packet, int& numcmds);
+    void KeepEarlyReply(const ENetPacket* packet);
+    // Copies the early replies to the last command that are there, and returns their client IDs
+    u16 TakeEarlyReplies(u8* packets, u16 aidmask, u16& sendermask);
     // The host's first message to a client; false if it isn't one
     bool ReadClientInit(const ENetEvent& event);
     // Three or more players: a DS that isn't the session's host can host the game, so every client needs the others

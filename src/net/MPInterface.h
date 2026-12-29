@@ -38,7 +38,7 @@ struct MPPacketHeader
 {
     u32 Magic;
     u32 SenderID;
-    u32 Type;       // 0=regular 1=CMD 2=reply 3=ack
+    u32 Type;       // 0=regular 1=CMD 2=reply 3=ack 4=early reply (LAN)
     u32 Length;
     u64 Timestamp;
 };
@@ -65,6 +65,7 @@ public:
     virtual int RecvPacket(int inst, u8* data, u64* timestamp) = 0;
     virtual int SendCmd(int inst, u8* data, int len, u64 timestamp) = 0;
     virtual int SendReply(int inst, u8* data, int len, u64 timestamp, u16 aid) = 0;
+    virtual int SendEarlyReply(int inst, u8* data, int len, u64 timestamp, u16 aid, u64 lastcmd) { return 0; }
     virtual int SendAck(int inst, u8* data, int len, u64 timestamp) = 0;
     virtual int RecvHostPacket(int inst, u8* data, u64* timestamp) = 0;
     virtual u16 RecvReplies(int inst, u8* data, u64 timestamp, u16 aidmask) = 0;

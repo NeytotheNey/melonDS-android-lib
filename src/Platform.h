@@ -310,6 +310,8 @@ int MP_SendPacket(u8* data, int len, u64 timestamp, void* userdata);
 int MP_RecvPacket(u8* data, u64* timestamp, void* userdata);
 int MP_SendCmd(u8* data, int len, u64 timestamp, void* userdata);
 int MP_SendReply(u8* data, int len, u64 timestamp, u16 aid, void* userdata);
+// The reply a client will send for the command after the one of [lastCmd] (its timestamp), so the host needn't wait for it
+int MP_SendEarlyReply(u8* data, int len, u64 timestamp, u16 aid, u64 lastCmd, void* userdata);
 int MP_SendAck(u8* data, int len, u64 timestamp, void* userdata);
 int MP_RecvHostPacket(u8* data, u64* timestamp, void* userdata);
 u16 MP_RecvReplies(u8* data, u64 timestamp, u16 aidmask, void* userdata);

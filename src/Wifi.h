@@ -244,6 +244,12 @@ private:
 
     u16 MPLastSeqno;
 
+    // For early replies, not in savestates: without them the host waits for the reply itself
+    u64 MPRXCmdTime;        // timestamp of the last CMD frame taken from the host
+    u64 MPLastCmdTime;      // and of the last one this client has handled
+    u16 MPLastClientTime;
+    bool MPReplyReady;      // the game has set a reply since the last tick
+
     int USUntilPowerOn;
 
     // MULTIPLAYER SYNC APPARATUS
@@ -281,6 +287,7 @@ private:
     void FireTX();
     void SendMPDefaultReply();
     void SendMPReply(u16 clienttime, u16 clientmask);
+    void SendMPEarlyReply();
     void SendMPAck(u16 cmdcount, u16 clientfail);
     bool ProcessTX(TXSlot* slot, int num);
 

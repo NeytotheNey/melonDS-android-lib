@@ -524,6 +524,12 @@ int MP_SendReply(u8* data, int len, u64 timestamp, u16 aid, void* userdata)
     return MPInterface::Get().SendReply(inst, data, len, timestamp, aid);
 }
 
+int MP_SendEarlyReply(u8* data, int len, u64 timestamp, u16 aid, u64 lastCmd, void* userdata)
+{
+    int inst = ((EmuInstance*)userdata)->getInstanceID();
+    return MPInterface::Get().SendEarlyReply(inst, data, len, timestamp, aid, lastCmd);
+}
+
 int MP_SendAck(u8* data, int len, u64 timestamp, void* userdata)
 {
     int inst = ((EmuInstance*)userdata)->getInstanceID();

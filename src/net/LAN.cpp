@@ -71,6 +71,7 @@ enum
     Cmd_PlayerList,         // 03 -- host->client -- broadcast updated player list
     Cmd_PlayerConnect,      // 04 -- both -- signal connected state (ready to receive MP frames)
     Cmd_PlayerDisconnect,   // 05 -- both -- signal disconnected state (not receiving MP frames)
+    Cmd_EarlyReplies,       // 06 -- both -- this app sends and takes early replies (not in melonDS, which ignores it)
 };
 
 const int kDiscoveryPort = 7063;
@@ -78,6 +79,7 @@ const int kLANPort = 7064;
 
 const u32 kGoodbyeTimeout = 200; // ms
 const u32 kMaxFrameAge = 16; // ms, one DS frame
+const u32 kMaxHostFrameAge = 500; // ms, as a host with early replies can be a frame ahead, and doesn't send one again
 const u32 kMaxRequestAge = 500; // ms, longer than the usual 200 ms from one beacon to the next
 const int kMaxIdleEvents = 4096; // per ProcessIdle(), more than a second of MP frames
 const int kMaxClientPeers = 32; // two clients can connect to each other at the same time, and keep both connections
@@ -107,6 +109,10 @@ LAN::LAN() noexcept : Inited(false)
     MaxPlayers = 0;
 
     ConnectedBitmask = 0;
+    EarlyReplyPeers = 0;
+    LastCmdTime = 0;
+    PrevCmdTime = 0;
+    SkipHostFrames = false;
 
     LastHostID = -1;
     LastHostPeer = nullptr;
@@ -421,6 +427,7 @@ bool LAN::StartClient(const char* playername, const char* host, const std::funct
                 memcpy(&cmd[9], &MyPlayer, sizeof(Player));
                 ENetPacket* pkt = enet_packet_create(cmd, 9+sizeof(Player), ENET_PACKET_FLAG_RELIABLE);
                 enet_peer_send(event.peer, Chan_Cmd, pkt);
+                SendEarlyReplySupport(event.peer);
 
                 conn = 2;
                 break;
@@ -485,6 +492,7 @@ void LAN::EndSession()
     memset(RemotePeers, 0, sizeof(RemotePeers));
     LastHostPeer = nullptr;
     ConnectedBitmask = 0;
+    EarlyReplyPeers = 0;
     IsHost = false;
 }
 
@@ -691,6 +699,7 @@ void LAN::ProcessHostEvent(ENetEvent& event)
             event.peer->data = nullptr;
 
             ConnectedBitmask &= ~(1 << player->ID);
+            EarlyReplyPeers &= ~(1 << player->ID);
 
             int id = player->ID;
             RemotePeers[id] = nullptr;
@@ -750,6 +759,7 @@ void LAN::ProcessHostEvent(ENetEvent& event)
 
                     // broadcast updated player list
                     HostUpdatePlayerList();
+                    SendEarlyReplySupport(event.peer);
                     SendConnectedState(event.peer);
                 }
                 break;
@@ -771,6 +781,16 @@ void LAN::ProcessHostEvent(ENetEvent& event)
                     if (!player) break;
 
                     ConnectedBitmask &= ~(1 << player->ID);
+                }
+                break;
+
+            case Cmd_EarlyReplies: // player's app knows early replies
+                {
+                    if (event.packet->dataLength != 1) break;
+                    Player* player = (Player*)event.peer->data;
+                    if (!player) break;
+
+                    EarlyReplyPeers |= (1 << player->ID);
                 }
                 break;
             }
@@ -811,6 +831,17 @@ void LAN::SendConnectedState(ENetPeer* peer)
     enet_peer_send(peer, Chan_Cmd, pkt);
 }
 
+void LAN::SendEarlyReplySupport(ENetPeer* peer)
+{
+    u8 cmd = Cmd_EarlyReplies;
+    ENetPacket* pkt = enet_packet_create(&cmd, 1, ENET_PACKET_FLAG_RELIABLE);
+    enet_peer_send(peer, Chan_Cmd, pkt);
+
+    // commands sent reliably make ENet measure the round trip all the time, and after slow ones it would drop
+    // a part of the other frames
+    peer->packetThrottleDeceleration = 0;
+}
+
 void LAN::ProcessClientEvent(ENetEvent& event)
 {
     switch (event.type)
@@ -837,6 +868,7 @@ void LAN::ProcessClientEvent(ENetEvent& event)
 
             RemotePeers[player->ID] = event.peer;
             event.peer->data = player;
+            SendEarlyReplySupport(event.peer);
             SendConnectedState(event.peer);
         }
         break;
@@ -852,6 +884,7 @@ void LAN::ProcessClientEvent(ENetEvent& event)
             if (RemotePeers[id] != event.peer) break;
 
             ConnectedBitmask &= ~(1 << id);
+            EarlyReplyPeers &= ~(1 << id);
             RemotePeers[id] = nullptr;
 
             // whether another client is still in the session is the host's to say
@@ -910,6 +943,16 @@ void LAN::ProcessClientEvent(ENetEvent& event)
                     ConnectedBitmask &= ~(1 << player->ID);
                 }
                 break;
+
+            case Cmd_EarlyReplies: // player's app knows early replies
+                {
+                    if (event.packet->dataLength != 1) break;
+                    Player* player = (Player*)event.peer->data;
+                    if (!player) break;
+
+                    EarlyReplyPeers |= (1 << player->ID);
+                }
+                break;
             }
 
             enet_packet_destroy(event.packet);
@@ -939,6 +982,44 @@ bool LAN::IsMPFrameGood(const ENetEvent& event) const
     return header->Magic == kPacketMagic && header->SenderID == (u32)(sender - Players) && header->SenderID != (u32)MyPlayer.ID;
 }
 
+void LAN::KeepEarlyReply(const ENetPacket* packet)
+{
+    const MPPacketHeader* header = (const MPPacketHeader*)packet->data;
+    const u32 aid = header->Type >> 16;
+    const size_t len = packet->dataLength - sizeof(MPPacketHeader);
+    if (aid < 1 || aid > 15 || header->Length != len || len <= sizeof(u64) || len > sizeof(u64) + 1024) return;
+
+    const u8* data = &packet->data[sizeof(MPPacketHeader)];
+    EarlyReply& reply = EarlyReplies[aid];
+    u64 lastcmd;
+    memcpy(&lastcmd, data, sizeof(u64));
+    // they can overtake each other
+    if (!reply.Data.empty() && lastcmd == reply.LastCmd && header->Timestamp < reply.Timestamp) return;
+
+    reply.LastCmd = lastcmd;
+    reply.Timestamp = header->Timestamp;
+    reply.SenderID = (int)header->SenderID;
+    reply.Data.assign(data + sizeof(u64), data + len);
+}
+
+u16 LAN::TakeEarlyReplies(u8* packets, u16 aidmask, u16& sendermask)
+{
+    u16 ret = 0;
+    for (int aid = 1; aid < 16; aid++)
+    {
+        EarlyReply& reply = EarlyReplies[aid];
+        if (!(aidmask & (1 << aid)) || reply.Data.empty()) continue;
+        // only if the client had it ready when the command was sent, and has seen every command before it
+        if (reply.LastCmd != PrevCmdTime || reply.Timestamp > LastCmdTime) continue;
+
+        memcpy(&packets[(aid-1)*1024], reply.Data.data(), reply.Data.size());
+        reply.Data.clear();
+        sendermask |= (1 << reply.SenderID);
+        ret |= (1 << aid);
+    }
+    return ret;
+}
+
 // Whether [packet] is a DS's request to connect to another one: authentication (its first step) or association
 static bool IsConnectRequest(const ENetPacket* packet)
 {
@@ -957,6 +1038,7 @@ static bool IsConnectRequest(const ENetPacket* packet)
 void LAN::ProcessLAN(int type, int timeout)
 {
     if (!Host) return;
+    SkipHostFrames = false;
 
     u32 time_last = (u32)Platform::GetMSCount();
 
@@ -971,7 +1053,9 @@ void LAN::ProcessLAN(int type, int timeout)
         u32 packettime = header->Magic;
 
         // a DS that waits for players only listens for some ms after each beacon, and all of that can be over within one frame here
-        u32 maxage = IsConnectRequest(enetpacket) ? kMaxRequestAge : kMaxFrameAge;
+        u32 maxage = kMaxFrameAge;
+        if (IsConnectRequest(enetpacket)) maxage = kMaxRequestAge;
+        else if (header->Type == 1 || header->Type == 3) maxage = kMaxHostFrameAge;
         if ((packettime > time_last) || (packettime < (time_last - maxage)))
         {
             RXQueue.pop();
@@ -1006,7 +1090,15 @@ void LAN::ProcessLAN(int type, int timeout)
         {
             MPPacketHeader* header = (MPPacketHeader*)&event.packet->data[0];
 
-            if (!IsMPFrameGood(event))
+            const u32 frametype = IsMPFrameGood(event) ? (header->Type & 0xFFFF) : 0xFFFF;
+            if (frametype == 4)
+            {
+                KeepEarlyReply(event.packet);
+                enet_packet_destroy(event.packet);
+                if (type == 2) return;
+            }
+            // a reply is no misc. frame: the host had the early one, and didn't wait for this one
+            else if (frametype == 0xFFFF || (frametype == 2 && type == 1))
             {
                 enet_packet_destroy(event.packet);
             }
@@ -1051,15 +1143,39 @@ void LAN::Process()
     }
 }
 
-void LAN::ProcessIdle()
+bool LAN::KeepWhilePaused(ENetPacket* packet, int& numcmds)
+{
+    MPPacketHeader* header = (MPPacketHeader*)packet->data;
+    if (SkipHostFrames || (header->Type != 1 && header->Type != 3)) return false;
+    if (header->Type == 1 && ++numcmds > 1)
+    {
+        // the host got no reply to the one before this, so it knows that this DS doesn't answer
+        SkipHostFrames = true;
+        return false;
+    }
+
+    // the pause doesn't make it stale
+    header->Magic = (u32)Platform::GetMSCount();
+    return true;
+}
+
+void LAN::ProcessIdle(bool ispaused)
 {
     if (!Active) return;
 
-    while (!RXQueue.empty())
+    int numcmds = 0;
+    const bool wasskipping = SkipHostFrames;
+    SkipHostFrames = false;
+    for (size_t i = RXQueue.size(); i > 0; i--)
     {
-        enet_packet_destroy(RXQueue.front());
+        ENetPacket* packet = RXQueue.front();
         RXQueue.pop();
+        if (ispaused && KeepWhilePaused(packet, numcmds))
+            RXQueue.push(packet);
+        else
+            enet_packet_destroy(packet);
     }
+    SkipHostFrames |= wasskipping;
 
     ProcessDiscovery();
     if (!Host) return;
@@ -1068,7 +1184,15 @@ void LAN::ProcessIdle()
     for (int i = 0; i < kMaxIdleEvents && enet_host_service(Host, &event, 0) > 0; i++)
     {
         if (event.type == ENET_EVENT_TYPE_RECEIVE && event.channelID == Chan_MP)
-            enet_packet_destroy(event.packet);
+        {
+            if (ispaused && IsMPFrameGood(event) && KeepWhilePaused(event.packet, numcmds))
+            {
+                event.packet->userData = event.peer;
+                RXQueue.push(event.packet);
+            }
+            else
+                enet_packet_destroy(event.packet);
+        }
         else
             ProcessEvent(event);
     }
@@ -1100,6 +1224,10 @@ void LAN::Begin(int inst)
     ConnectedBitmask |= (1 << MyPlayer.ID);
     LastHostID = -1;
     LastHostPeer = nullptr;
+    LastCmdTime = 0;
+    PrevCmdTime = 0;
+    for (EarlyReply& reply : EarlyReplies)
+        reply.Data.clear();
 
     u8 cmd = Cmd_PlayerConnect;
     ENetPacket* pkt = enet_packet_create(&cmd, 1, ENET_PACKET_FLAG_RELIABLE);
@@ -1125,6 +1253,10 @@ int LAN::SendPacketGeneric(u32 type, u8* packet, int len, u64 timestamp)
     // TODO make the reliable part optional?
     //u32 flags = ENET_PACKET_FLAG_RELIABLE;
     u32 flags = ENET_PACKET_FLAG_UNSEQUENCED;
+    // with a client's early reply the host goes on as if the client had got the command, so it must get it;
+    // and in order with the other frames, or the client goes past a command that is sent again
+    if (EarlyReplyPeers && (type == 0 || type == 1 || type == 3))
+        flags = ENET_PACKET_FLAG_RELIABLE;
 
     ENetPacket* enetpacket = enet_packet_create(nullptr, sizeof(MPPacketHeader)+len, flags);
 
@@ -1138,7 +1270,7 @@ int LAN::SendPacketGeneric(u32 type, u8* packet, int len, u64 timestamp)
     if (len)
         memcpy(&enetpacket->data[sizeof(MPPacketHeader)], packet, len);
 
-    if (((type & 0xFFFF) == 2) && LastHostPeer)
+    if (((type & 0xFFFF) == 2 || (type & 0xFFFF) == 4) && LastHostPeer)
         enet_peer_send(LastHostPeer, Chan_MP, enetpacket);
     else
     {
@@ -1206,12 +1338,27 @@ int LAN::RecvPacket(int inst, u8* packet, u64* timestamp)
 
 int LAN::SendCmd(int inst, u8* packet, int len, u64 timestamp)
 {
+    PrevCmdTime = LastCmdTime;
+    LastCmdTime = timestamp;
+    // what's here already was set before this command, also if the client's clock is a bit ahead
+    for (EarlyReply& reply : EarlyReplies)
+        reply.Timestamp = std::min(reply.Timestamp, timestamp);
     return SendPacketGeneric(1, packet, len, timestamp);
 }
 
 int LAN::SendReply(int inst, u8* packet, int len, u64 timestamp, u16 aid)
 {
     return SendPacketGeneric(2 | (aid<<16), packet, len, timestamp);
+}
+
+int LAN::SendEarlyReply(int inst, u8* packet, int len, u64 timestamp, u16 aid, u64 lastcmd)
+{
+    if (!LastHostPeer || !(EarlyReplyPeers & (1 << LastHostID)) || len <= 0 || len > 1024) return 0;
+
+    u8 data[sizeof(u64) + 1024];
+    memcpy(data, &lastcmd, sizeof(u64));
+    memcpy(&data[sizeof(u64)], packet, len);
+    return SendPacketGeneric(4 | (aid<<16), data, sizeof(u64) + len, timestamp);
 }
 
 int LAN::SendAck(int inst, u8* packet, int len, u64 timestamp)
@@ -1259,15 +1406,23 @@ u16 LAN::RecvReplies(int inst, u8* packets, u64 timestamp, u16 aidmask)
     const u32 start = (u32)Platform::GetMSCount();
     for (;;)
     {
+        ret |= TakeEarlyReplies(packets, aidmask & ~ret, myinstmask);
+        if (((myinstmask & ConnectedBitmask) == ConnectedBitmask) || ((ret & aidmask) == aidmask))
+        {
+            keepRequests();
+            return ret;
+        }
+
         const int left = RecvTimeout - (int)((u32)Platform::GetMSCount() - start);
-        if (left > 0)
-            ProcessLAN(2, left);
-        if (left <= 0 || RXQueue.empty())
+        if (left <= 0)
         {
             // no more replies available
             keepRequests();
             return ret;
         }
+
+        ProcessLAN(2, left);
+        if (RXQueue.empty()) continue;
 
         ENetPacket* enetpacket = RXQueue.front();
         RXQueue.pop();
