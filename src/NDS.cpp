@@ -131,6 +131,9 @@ NDS::NDS(NDSArgs&& args, int type, void* userdata) noexcept :
 
 NDS::~NDS() noexcept
 {
+    // Unmapping reads the ARM9's DTCM setting, and the ARM9 is destroyed before the JIT
+    JIT.Memory.Reset();
+
     UnregisterEventFuncs(Event_Div);
     UnregisterEventFuncs(Event_Sqrt);
     // The destructor for each component is automatically called by the compiler

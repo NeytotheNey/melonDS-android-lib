@@ -685,6 +685,8 @@ bool DecodeLiteral(bool thumb, const FetchedInstr& instr, u32& addr)
             addr = (instr.Addr + 8) + ((instr.Instr & 0xFFF) * (instr.Instr & (1 << 23) ? 1 : -1));
             return true;
         case ARMInstrInfo::ak_LDRH_IMM:
+        case ARMInstrInfo::ak_LDRSB_IMM:
+        case ARMInstrInfo::ak_LDRSH_IMM:
             addr = (instr.Addr + 8) + (((instr.Instr & 0xF00) >> 4 | (instr.Instr & 0xF)) * (instr.Instr & (1 << 23) ? 1 : -1));
             return true;
         default:
@@ -1202,7 +1204,7 @@ void ARMJIT::CompileBlock(ARM* cpu) noexcept
             {
                 Log(LogLevel::Warn,"literal in non executable memory?\n");
             }
-            if (InvalidLiterals.Find(translatedAddr) == -1)
+            if (translatedAddr && InvalidLiterals.Find(translatedAddr) == -1)
             {
                 u32 translatedAddrRounded = translatedAddr & ~0x1FF;
 
