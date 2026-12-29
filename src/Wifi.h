@@ -249,6 +249,7 @@ private:
     u64 MPLastCmdTime;      // and of the last one this client has handled
     u16 MPLastClientTime;
     bool MPReplyReady;      // the game has set a reply since the last tick
+    u64 MPQuietUntil;       // the host sends no CMD before that, by its last ack
 
     int USUntilPowerOn;
 

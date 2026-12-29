@@ -231,6 +231,7 @@ void Wifi::Reset()
     MPLastCmdTime = 0;
     MPLastClientTime = 0;
     MPReplyReady = false;
+    MPQuietUntil = 0;
 
     CmdCounter = 0;
 
@@ -315,6 +316,7 @@ void Wifi::DoSavestate(Savestate* file)
     {
         MPLastCmdTime = 0;
         MPReplyReady = false;
+        MPQuietUntil = 0;
     }
 
     file->Var32((u32*)&USUntilPowerOn);
@@ -1759,12 +1761,25 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
             // include the MP reply time window
             NextSync += 112 + ((clienttime + 10) * NumClients(clientmask));
             MPRXCmdTime = timestamp;
+            MPQuietUntil = 0;
         }
         else if (MACEqual(&RXBuffer[12 + 4], MPAckMAC))
         {
             u32 runahead = *(u32*)&RXBuffer[0];
 
             NextSync += runahead;
+
+            // the run-ahead time ends at the host's next beacon, but the CMD window it's in may go on after that;
+            // the same sum as in SendMPAck()
+            u32 cmdtime = *(u16*)&RXBuffer[12+24] * 10;
+            u16 clientfail = *(u16*)&RXBuffer[12+26];
+            cmdtime -= std::min<u32>(cmdtime, (cmdtime < 1010) ? 220 : 10);
+            MPQuietUntil = clientfail ? 0 : (RXTimestamp + cmdtime);
+        }
+        else if (NextSync < MPQuietUntil)
+        {
+            // a beacon: without this the client would stop here until the next CMD, and be late with its reply
+            NextSync = MPQuietUntil;
         }
     }
     else
