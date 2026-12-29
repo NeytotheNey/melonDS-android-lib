@@ -29,7 +29,9 @@
     #define sockaddr_t  SOCKADDR
     #define sockaddr_in_t  SOCKADDR_IN
 #else
+    #include <ifaddrs.h>
     #include <unistd.h>
+    #include <net/if.h>
     #include <netinet/in.h>
     #include <sys/select.h>
     #include <sys/socket.h>
@@ -554,6 +556,26 @@ void LAN::ProcessDiscovery()
         saddr.sin_port = htons(kDiscoveryPort);
 
         sendto(DiscoverySocket, (const char*)&beacon, sizeof(beacon), 0, (const sockaddr_t*)&saddr, sizeof(saddr));
+
+#ifndef __WIN32__
+        // that one only goes to the network the internet is on; a phone's own hotspot is another one.
+        // a client that gets both takes the first, as they have the same tick
+
+        struct ifaddrs* interfaces = nullptr;
+        if (getifaddrs(&interfaces) != 0)
+            return;
+
+        for (struct ifaddrs* i = interfaces; i; i = i->ifa_next)
+        {
+            if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+            if (!(i->ifa_flags & IFF_UP) || !(i->ifa_flags & IFF_BROADCAST) || !i->ifa_broadaddr) continue;
+
+            saddr.sin_addr = ((const sockaddr_in_t*)i->ifa_broadaddr)->sin_addr;
+            sendto(DiscoverySocket, (const char*)&beacon, sizeof(beacon), 0, (const sockaddr_t*)&saddr, sizeof(saddr));
+        }
+
+        freeifaddrs(interfaces);
+#endif
     }
     else
     {
