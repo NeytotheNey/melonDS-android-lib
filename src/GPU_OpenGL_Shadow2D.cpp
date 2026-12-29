@@ -132,8 +132,8 @@ int GLCompositor::PrepareShadow2D(const GPU& gpu, int backbuf, bool hasFramebuff
                 && !held && !hiresShown && !Shadow.Failed && rec->LineReason(block, true, true) == R_None;
             if (wingsOnly)
                 reason = R_None;
-            // Unit B's wide lines leave the middle to the CPU: its map copy has entries the game doesn't (WideMap)
-            if (reason == R_None && wideView && rec->WideUnit == 1 && (block[W_Flags] & F_UnitB) && (block[W_Flags] & F_Wide))
+            // With WideWings the wide lines leave the middle to the CPU: the map copy has entries the game doesn't (WideMap)
+            if (reason == R_None && wideView && rec->WideWings && (block[W_Flags] & F_UnitB) == rec->WideUnit && (block[W_Flags] & F_Wide))
                 wingsOnly = true;
             u32 hires = Scale >= 2 && !wingsOnly ? HiresBGs(block) : 0;
             if (reason == R_None && rec->Mode == 1 && !hires && !(wideView && (block[W_Flags] & F_Wide)))
@@ -366,7 +366,7 @@ void GLCompositor::UploadShadow2D(const GPU& gpu, Shadow2DRecorder& rec) noexcep
 
     if (!rec.WideMap.empty())
     {
-        const u32 page = Page_BBG + rec.WideMapStart / 512;
+        const u32 page = (rec.WideUnit ? Page_BBG : Page_ABG) + rec.WideMapStart / 512;
         const u32 pages = (u32)(rec.WideMap.size() * 2 / 512);
         std::vector<u16> patched(rec.WideMap.size());
         for (u32 i = 0; i < pages; i++)

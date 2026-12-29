@@ -981,8 +981,9 @@ public:
     void SetShadow2D(int mode, bool log, bool check, int wide) noexcept;
     // Unit A's per-layer wide modes and how far each BG may draw past the edges; the frontend sets them between frames.
     void SetShadow2DWide(u32 modes, u32 left, u32 right) noexcept;
-    // The same for unit B, with map entries for the columns past the screen (Shadow2DRecorder::WideMap); after SetShadow2DWide.
-    void SetShadow2DWideB(u32 modes, u32 left, u32 right, u32 mapStart, const std::vector<u16>& map, const std::vector<bool>& mapSet) noexcept;
+    // The same for a unit (0 A, 1 B) whose wide lines draw only their wings, with map entries for the columns past the screen
+    // (Shadow2DRecorder::WideMap); after SetShadow2DWide.
+    void SetShadow2DWideMap(u32 unit, u32 modes, u32 left, u32 right, u32 mapStart, const std::vector<u16>& map, const std::vector<bool>& mapSet) noexcept;
 
     void SetHiresCapture(bool enable) noexcept;
 

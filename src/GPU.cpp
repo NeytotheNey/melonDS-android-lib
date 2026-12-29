@@ -364,18 +364,20 @@ void GPU::SetShadow2DWide(u32 modes, u32 left, u32 right) noexcept
     Shadow2D->WideLeft = left;
     Shadow2D->WideRight = right;
     Shadow2D->WideUnit = 0;
+    Shadow2D->WideWings = false;
     Shadow2D->WideMap.clear();
     Shadow2D->WideMapSet.clear();
 }
 
-void GPU::SetShadow2DWideB(u32 modes, u32 left, u32 right, u32 mapStart, const std::vector<u16>& map, const std::vector<bool>& mapSet) noexcept
+void GPU::SetShadow2DWideMap(u32 unit, u32 modes, u32 left, u32 right, u32 mapStart, const std::vector<u16>& map, const std::vector<bool>& mapSet) noexcept
 {
     if (!Shadow2D)
         return;
     Shadow2D->WideModes = modes;
     Shadow2D->WideLeft = left;
     Shadow2D->WideRight = right;
-    Shadow2D->WideUnit = 1;
+    Shadow2D->WideUnit = unit;
+    Shadow2D->WideWings = true;
     Shadow2D->WideMapStart = mapStart;
     Shadow2D->WideMap = map;
     Shadow2D->WideMapSet = mapSet;
