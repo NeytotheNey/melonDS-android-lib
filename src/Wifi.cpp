@@ -1728,6 +1728,7 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
             IsMP = true;
             IsMPClient = true;
             USTimestamp = timestamp;
+            MPQuietUntil = 0; // it was on the previous host's clock
             NextSync = RXTimestamp + (framelen * (txrate==0x14 ? 4:8));
         }
 
@@ -1774,7 +1775,7 @@ bool Wifi::CheckRX(int type) // 0=regular 1=MP replies 2=MP host frames
             u32 cmdtime = *(u16*)&RXBuffer[12+24] * 10;
             u16 clientfail = *(u16*)&RXBuffer[12+26];
             cmdtime -= std::min<u32>(cmdtime, (cmdtime < 1010) ? 220 : 10);
-            MPQuietUntil = clientfail ? 0 : (RXTimestamp + cmdtime);
+            MPQuietUntil = clientfail ? 0 : (timestamp + cmdtime);
         }
         else if (NextSync < MPQuietUntil)
         {

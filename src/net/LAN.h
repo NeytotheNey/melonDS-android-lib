@@ -145,9 +145,9 @@ private:
     // A client's reply to the command after LastCmd, which came before that command was sent
     struct EarlyReply
     {
-        u64 LastCmd;
-        u64 Timestamp;
-        int SenderID;
+        u64 LastCmd = 0;
+        u64 Timestamp = 0;
+        int SenderID = 0;
         std::vector<u8> Data; // empty if there is none
     };
     EarlyReply EarlyReplies[16]; // by client ID (AID)
