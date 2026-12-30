@@ -76,6 +76,8 @@ public:
     void PrepareCaptureFrame() override {}
     u32* GetLine(int line) override;
     void FlushCommands() override;
+    [[nodiscard]] bool SupportsBlitAfterRender() const noexcept override { return true; }
+    bool KeepFrameForBlit(const GPU& gpu) override;
 
     void Blit(const GPU& gpu) override;
     // From the compositor during Blit, once or more: binds the 3D picture to the active unit.

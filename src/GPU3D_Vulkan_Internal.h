@@ -94,7 +94,9 @@ struct VulkanRenderer::State
 
     // what a Blit shows: the image submitted last, null before the first targets
     VulkanSharedImage* Shown = nullptr;
-    // the compositor bound Shown in this Blit
+    // from KeepFrameForBlit to the Blit after the render: Shown before it, which stays whole as the render draws the other image; else null
+    VulkanSharedImage* Kept = nullptr;
+    // the compositor bound the picture in this Blit
     bool Bound = false;
 
     // the smaller of Vulkan's and OpenGL's limits, as the compositor's output has to fit too
@@ -146,6 +148,7 @@ struct VulkanRenderer::State
     [[nodiscard]] int ResolveViewMargin(int margin, int width, int scale) const noexcept;
     int FrameTargetWidth(const GPU& gpu) noexcept;
     [[nodiscard]] int FrameTargetMargin(const GPU& gpu, int targetWidth) const noexcept;
+    [[nodiscard]] VulkanSharedImage* BlitPicture() const noexcept { return Kept ? Kept : Shown; }
 
     // These return false after a failure.
     bool ResizeTargets(int scale, int width, int margin);

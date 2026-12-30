@@ -277,6 +277,8 @@ bool VulkanRenderer::State::ResizeTargets(int scale, int width, int margin)
 // New images and targets with a transparent picture, as a Blit can come before the next render; a failure keeps the old picture.
 bool VulkanRenderer::State::MakeTargets(int width, int height)
 {
+    // KeepFrameForBlit refuses a resizing render, so this is a view that changed since
+    Kept = nullptr;
     if (!Frames.WaitAll())
         return false;
 
@@ -330,6 +332,17 @@ bool VulkanRenderer::State::SubmitFrame(VkFrame& frame, VulkanSharedImage& image
     if (!Frames.Submit(frame, wait, signal) || !image.AfterSubmit())
         return false;
     Shown = &image;
+    return true;
+}
+
+// The compositor's size follows the targets, so a resizing render gets the Blit first.
+bool VulkanRenderer::KeepFrameForBlit(const GPU& gpu)
+{
+    const int width = S->FrameTargetWidth(gpu);
+    if (S->RequestedScale != S->ScaleFactor || width != S->TargetWidth || S->FrameTargetMargin(gpu, width) != S->TargetMargin)
+        return false;
+
+    S->Kept = S->Shown;
     return true;
 }
 

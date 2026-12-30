@@ -114,8 +114,9 @@ void VulkanRenderer::Blit(const GPU& gpu)
     {
         VkCallTimer timer(S->Log.Handoff);
         // A failure is seen through HasFailed; this frame is drawn already.
-        (void)S->Shown->EndGLUse();
+        (void)S->BlitPicture()->EndGLUse();
     }
+    S->Kept = nullptr;
 
     // Not flushed here, the frontend's frame-end flush sends it.
     if (gpu.GLPace != 0)
@@ -127,14 +128,15 @@ void VulkanRenderer::Blit(const GPU& gpu)
 void VulkanRenderer::SetupAccelFrame()
 {
     // no image only when making the first ones failed
-    if (!S->Shown)
+    VulkanSharedImage* picture = S->BlitPicture();
+    if (!picture)
     {
         glBindTexture(GL_TEXTURE_2D, 0);
         return;
     }
     VkCallTimer timer(S->Log.Handoff);
     // It binds the texture after a failure too, which is seen through HasFailed.
-    (void)S->Shown->BindForGL();
+    (void)picture->BindForGL();
     S->Bound = true;
 }
 
