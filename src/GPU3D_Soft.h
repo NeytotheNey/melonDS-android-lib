@@ -440,6 +440,11 @@ private:
 
     // PolygonRAMSize: WideMelon's wide list can hold that many
     RendererPolygon PolygonList[PolygonRAMSize];
+
+    // Per band of lines, one bit for each PolygonList entry that touches it, so a line skips most other polygons.
+    static constexpr int BandHeight = 8;
+    std::array<std::array<u64, PolygonRAMSize / 64>, 192 / BandHeight> PolygonBands;
+
     void TextureLookup(const GPU& gpu, u32 texparam, u32 texpal, s16 s, s16 t, u16* color, u8* alpha) const;
     u32 RenderPixel(const GPU& gpu, const Polygon* polygon, u8 vr, u8 vg, u8 vb, s16 s, s16 t) const;
     void PlotTranslucentPixel(const GPU3D& gpu3d, u32 pixeladdr, u32 color, u32 z, u32 polyattr, u32 shadow);
