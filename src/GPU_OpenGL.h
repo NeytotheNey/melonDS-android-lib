@@ -402,6 +402,19 @@ private:
 
     // returns the top screen's lines with 3D wings, held ones included (OutputLayout::TopWingLines)
     int PrepareWingHold(const GPU& gpu, int backbuf) noexcept;
+    // Where the wings are in HeldWingsTex: side by side, or with a margin where they are in the output.
+    struct HeldWingsLayout
+    {
+        int Left, Right, Margin, Above;
+        [[nodiscard]] int Width() const noexcept { return Left + Right + (Margin ? 256 : 0); }
+        [[nodiscard]] int RightX() const noexcept { return Width() - Right; }
+        [[nodiscard]] int Below() const noexcept { return 2 * Margin - Above; }
+        // line 0 of a half, as HalfLineRow
+        [[nodiscard]] int LineRow(int half) const noexcept { return half == 0 ? Above : 192 + 2 * Margin + 2; }
+    };
+    [[nodiscard]] HeldWingsLayout CurrentHeldLayout() const noexcept { return {WingLeft(), WingRight(), Margin, RowsAbove()}; }
+    void CreateHeldWings(int width) noexcept;
+    void MoveHeldWings(const HeldWingsLayout& from) noexcept;
     void CopyHeldWings(int backbuf) noexcept;
 
     // Hi-res display capture: one GL_R16UI copy per capture bank (A-D) at the output scale, valid only over the rows its last pass wrote.

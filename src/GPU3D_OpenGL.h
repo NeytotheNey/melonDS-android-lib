@@ -65,6 +65,11 @@ public:
     [[nodiscard]] int GetViewShiftY() const noexcept override { return ViewShiftY; }
     [[nodiscard]] int GetOutputShiftX() const noexcept override { return TargetShiftX; }
     [[nodiscard]] int GetOutputShiftY() const noexcept override { return TargetShiftY; }
+    // Whether targets of WideMelon's widest and tallest view fit the GPU at this scale, so a wider view keeps its width.
+    [[nodiscard]] bool FitsWidestView() const noexcept
+    {
+        return TargetFits(WideMelon::MaxWidth, ScaleFactor) && MarginFits(WideMelon::MaxMargin, ScaleFactor);
+    }
     [[nodiscard]] bool RunsHiresCapture(int debug) const noexcept override { return Worker ? WorkerRunsHiresCapture : CurGLCompositor.RunsHiresCapture(debug); }
 
     void VCount144(GPU& gpu) override {};

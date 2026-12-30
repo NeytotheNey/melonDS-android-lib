@@ -362,6 +362,10 @@ void GLCompositor::SetRenderSettings(int scale, int scale3D, int viewWidth, int 
     if (scale != scale3D || Scale != Scale3D)
         Log(LogLevel::Info, "compositor: output at %dx, 3D at %dx\n", scale, scale3D);
 
+    // the held wings go along with a view that changes under them, or a dual-screen 3D game's top screen would lose its wings for a frame
+    const bool keepsWings = scale == Scale && viewWidth != 256 && (WingHold[0].SinceCopy <= 2 || WingHold[1].SinceCopy <= 2);
+    const HeldWingsLayout heldLayout = CurrentHeldLayout();
+
     // Hi-res capture copies are at the output scale; the filtered 2D map is at the 3D's, so it stays when only the output scale changes.
     if (scale != Scale)
         FreeHiresBanks();
@@ -390,8 +394,11 @@ void GLCompositor::SetRenderSettings(int scale, int scale3D, int viewWidth, int 
     }
     ScreenH = (384+2 + 2*Margin) * scale;
 
-    // held wings are only reused at the width, margin and scale they were made at
-    ResetWingHold();
+    // held wings are only reused at the scale they were made at
+    if (keepsWings)
+        MoveHeldWings(heldLayout);
+    else
+        ResetWingHold();
 
     // A frontend's textures are at the old size, so the buffers revert to the compositor's own until it passes new ones.
     for (int i = 0; i < 2; i++)
