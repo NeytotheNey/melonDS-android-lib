@@ -127,30 +127,43 @@ ComputeRenderer::ComputeWorkSizes ComputeRenderer::ComputeWorkBytes() const noex
     return sizes;
 }
 
-// Allocate the final tile memory, bin results and work descriptions; checked in SporkGL, plain in Compute.
+// Allocate the final tile memory, bin results and work descriptions that are too small; checked in SporkGL, plain in Compute.
 bool ComputeRenderer::AllocComputeBuffers(bool checked)
 {
     const ComputeWorkSizes sizes = ComputeWorkBytes();
-    auto data = [checked](GLuint buffer, s64 size, const char* what)
+    auto data = [this, checked](GLuint buffer, s64 size, s64& room, const char* what)
     {
+        if (room >= size)
+            return true;
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
-        if (checked)
-            return WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)size, what);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)size, nullptr, GL_DYNAMIC_DRAW);
+        room = 0;
+        if (!checked)
+            glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)size, nullptr, GL_DYNAMIC_DRAW);
+        else if (!WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)size, what))
+            return false;
+        room = size;
+        WarmBuffers.push_back(buffer);
         return true;
     };
-    bool ok = data(FinalTileMemory, sizes.FinalTile, "final tile memory");
-    ok = data(BinResultMemory, sizes.BinResult, "bin results") && ok;
-    ok = data(WorkDescMemory, sizes.WorkDesc, "work descriptions") && ok;
+    bool ok = data(FinalTileMemory, sizes.FinalTile, ComputeWorkRoom.FinalTile, "final tile memory");
+    ok = data(BinResultMemory, sizes.BinResult, ComputeWorkRoom.BinResult, "bin results") && ok;
+    ok = data(WorkDescMemory, sizes.WorkDesc, ComputeWorkRoom.WorkDesc, "work descriptions") && ok;
     return ok;
 }
 
-// Tile memory at the starting room: the remembered one when bigger and allocated, else 6 work tiles a tile.
+// Tile memory at the starting room: the remembered one when bigger and allocated, else 6 work tiles a tile. One with that room stays.
 void ComputeRenderer::AllocStartTileMemory()
 {
-    int startTiles = TilesPerLine*TileLines*6;
-    if (!(RememberedWorkTiles > startTiles && AllocTileMemory(std::min(RememberedWorkTiles, MaxWorkTiles))))
+    const int startTiles = TilesPerLine*TileLines*6;
+    const int wantedTiles = std::max(startTiles, std::min(RememberedWorkTiles, MaxWorkTiles));
+    if (WorkTileRoom >= wantedTiles)
+        return;
+    // the old storage first, so it isn't there twice
+    ShrinkTileMemory();
+    if (wantedTiles == startTiles || !AllocTileMemory(wantedTiles))
         AllocTileMemory(startTiles);
+    if (WorkTileRoom > 0)
+        WarmBuffers.insert(WarmBuffers.end(), TileMemory, TileMemory + TileLayers);
 }
 
 // First Compute render after SporkGL: allocate the work buffers as ResizeTargets would; retry later on failure.
@@ -174,6 +187,7 @@ void ComputeRenderer::FreeComputeWork() noexcept
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
         glBufferData(GL_SHADER_STORAGE_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);
     }
+    ComputeWorkRoom = {};
     ComputeWorkAlloc = false;
 }
 
@@ -313,7 +327,8 @@ void ComputeRenderer::GrowWorkBuffers(u32 workTiles, u32 spans)
     // Remember the rooms that were all allocated so the next start of this game begins there.
     if (UseRooms && !RoomsKeyChanged)
     {
-        ComputeWorkRooms::Remember(RoomKey(), WorkTileRoom, XSpanRoom);
+        // tile memory kept from bigger targets can have more room than these can use
+        ComputeWorkRooms::Remember(RoomKey(), std::min(WorkTileRoom, MaxWorkTiles), XSpanRoom);
         // and AllocComputeWork starts at it too, as Remember keeps the bigger room
         RememberedWorkTiles = std::max(RememberedWorkTiles, WorkTileRoom);
     }
@@ -372,7 +387,7 @@ u64 ComputeRenderer::ZeroBuffer(GLuint buffer) noexcept
 }
 
 // Write every byte of these buffers once on the GPU so page commits happen before the first render.
-double ComputeRenderer::TouchBuffers(std::initializer_list<GLuint> buffers, u64& bytes) noexcept
+double ComputeRenderer::TouchBuffers(const std::vector<GLuint>& buffers, u64& bytes) noexcept
 {
     bytes = 0;
     if (!WarmZeroReady(nullptr))
@@ -396,17 +411,11 @@ double ComputeRenderer::TouchBuffers(std::initializer_list<GLuint> buffers, u64&
 #endif
 }
 
-// ComputeWarm writes every work buffer once; none holds data a render reads before writing it.
+// ComputeWarm writes every new work buffer once; none holds data a render reads before writing it.
 void ComputeRenderer::Warm()
 {
     u64 bytes = 0;
-    // Skip rooms of 0 (failed allocations), unused tile layers and buffers without storage.
-    auto layer = [this](int i) { return WorkTileRoom > 0 && i < TileLayers ? TileMemory[i] : 0; };
-    GLuint xspans = XSpanRoom > 0 ? XSpanSetupMemory : 0;
-    GLuint setupIndices = XSpanRoom > 0 ? YSpanIndicesTextureMemory : 0;
-    auto work = [this](GLuint buffer) { return ComputeWorkAlloc ? buffer : 0; };
-    [[maybe_unused]] double memoryMs = TouchBuffers({ layer(0), layer(1), layer(2), xspans, setupIndices,
-        work(FinalTileMemory), work(BinResultMemory), work(WorkDescMemory) }, bytes);
+    [[maybe_unused]] double memoryMs = TouchBuffers(WarmBuffers, bytes);
 
 #ifdef MELONADE_DEBUG_TOOLS
     Platform::Log(Platform::LogLevel::Info, "COMPWARM memory=%.1f bytes=%llu scale=%d width=%d tile=%d worktiles=%d xspans=%d\n",

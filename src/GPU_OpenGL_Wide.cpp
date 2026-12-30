@@ -86,6 +86,25 @@ bool GLCompositor::PrepareWide() noexcept
     return true;
 }
 
+// A new HeldWingsTex [width] pixels wide and as tall as the output, bound to the active unit and as the draw framebuffer.
+void GLCompositor::CreateHeldWings(int width) noexcept
+{
+    glGenTextures(1, &HeldWingsTex);
+    glBindTexture(GL_TEXTURE_2D, HeldWingsTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, ScreenH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+
+    glGenFramebuffers(1, &HeldWingsFB);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, HeldWingsFB);
+    glFramebufferTexture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, HeldWingsTex, 0);
+
+    HeldWingsW = width;
+    HeldWingsH = ScreenH;
+}
+
 int GLCompositor::PrepareWingHold(const GPU& gpu, int backbuf) noexcept
 {
     int topWingLines = 0;
@@ -119,28 +138,13 @@ int GLCompositor::PrepareWingHold(const GPU& gpu, int backbuf) noexcept
     WingCopy[1] = live[1] && WingHold[0].SinceLive <= 2;
 
     // with a margin, the output's size, as the margin rows are kept full width (CopyHeldWings)
-    int heldW = Margin ? ScreenW : (WingLeft() + WingRight()) * Scale;
+    int heldW = CurrentHeldLayout().Width() * Scale;
     if ((WingCopy[0] || WingCopy[1]) && (HeldWingsW != heldW || HeldWingsH != ScreenH))
     {
-        if (!HeldWingsTex)
-        {
-            glGenTextures(1, &HeldWingsTex);
-            glGenFramebuffers(1, &HeldWingsFB);
-        }
-
+        glDeleteFramebuffers(1, &HeldWingsFB);
+        glDeleteTextures(1, &HeldWingsTex);
         glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, HeldWingsTex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, heldW, ScreenH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, HeldWingsFB);
-        glFramebufferTexture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, HeldWingsTex, 0);
-
-        HeldWingsW = heldW;
-        HeldWingsH = ScreenH;
+        CreateHeldWings(heldW);
         // what was in the old texture is gone
         WingHold[0].SinceCopy = WingHold[1].SinceCopy = WingHoldNever;
     }
@@ -186,6 +190,50 @@ int GLCompositor::PrepareWingHold(const GPU& gpu, int backbuf) noexcept
     for (int i = 0; i < 6; i++)
         topWingLines += __builtin_popcount(WingHoldLines[i]);
     return topWingLines;
+}
+
+// The held wings for the view just set, from the texture as [from] had it: what both views have, black around it.
+void GLCompositor::MoveHeldWings(const HeldWingsLayout& from) noexcept
+{
+    const HeldWingsLayout to = CurrentHeldLayout();
+    GLint lastTexture = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &lastTexture);
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    if (scissor)
+        glDisable(GL_SCISSOR_TEST);
+
+    const GLuint oldTex = HeldWingsTex, oldFB = HeldWingsFB;
+    CreateHeldWings(to.Width() * Scale);
+    const GLfloat black[4] = {0, 0, 0, 0};
+    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearBufferfv(GL_COLOR, 0, black);
+
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, oldFB);
+    auto copy = [this](int fromX, int fromY, int toX, int toY, int width, int height)
+    {
+        if (width > 0 && height > 0)
+            glBlitFramebuffer(fromX * Scale, fromY * Scale, (fromX + width) * Scale, (fromY + height) * Scale,
+                              toX * Scale, toY * Scale, (toX + width) * Scale, (toY + height) * Scale, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    };
+    const int left = std::min(from.Left, to.Left), right = std::min(from.Right, to.Right);
+    for (int half = 0; half < 2; half++)
+    {
+        copy(from.Left - left, from.LineRow(half), to.Left - left, to.LineRow(half), left, 192);
+        copy(from.RightX(), from.LineRow(half), to.RightX(), to.LineRow(half), right, 192);
+    }
+    if (from.Margin && to.Margin)
+    {
+        const int above = std::min(from.Above, to.Above), width = left + 256 + right;
+        copy(from.Left - left, from.Above - above, to.Left - left, to.Above - above, width, above);
+        copy(from.Left - left, from.Above + 192, to.Left - left, to.Above + 192, width, std::min(from.Below(), to.Below()));
+    }
+
+    glDeleteFramebuffers(1, &oldFB);
+    glDeleteTextures(1, &oldTex);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)lastTexture == oldTex ? HeldWingsTex : (GLuint)lastTexture);
+    if (scissor)
+        glEnable(GL_SCISSOR_TEST);
 }
 
 // Copies the wings of the halves PrepareWingHold picked from the output just drawn (first WingLeft() and last WingRight() columns).

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 namespace WideMelon
@@ -53,6 +54,36 @@ inline int32_t ProjectY(int32_t y, int32_t w, int height, int shiftY)
 inline int ClampShift(int shift, int room)
 {
     return shift < -room ? -room : shift > room ? room : shift;
+}
+
+// A view's size and place: its width, margin and shift (as GLRenderer::SetViewWidth, SetViewMargin and SetViewShift).
+struct ViewPlace
+{
+    int Width = NativeWidth;
+    int Margin = 0;
+    int ShiftX = 0;
+    int ShiftY = 0;
+    bool operator==(const ViewPlace& other) const noexcept
+    {
+        return Width == other.Width && Margin == other.Margin && ShiftX == other.ShiftX && ShiftY == other.ShiftY;
+    }
+    bool operator!=(const ViewPlace& other) const noexcept { return !(*this == other); }
+};
+
+// The targets for polygons built for [drawn] while [asked] is the view for new ones: as big as the bigger of the two, and at [asked]'s
+// place as far as they hold all of [drawn]. So a view that only moves keeps their size, and they move once its polygons are drawn.
+inline ViewPlace TargetFor(const ViewPlace& asked, const ViewPlace& drawn)
+{
+    // half of what each has besides the native screen, and the shift within the target's
+    auto shiftFor = [](int half, int askedShift, int drawnHalf, int drawnShift)
+    {
+        const int room = half - drawnHalf;
+        return std::clamp(askedShift, drawnShift - room, drawnShift + room);
+    };
+    ViewPlace target {std::max(asked.Width, drawn.Width), std::max(asked.Margin, drawn.Margin), 0, 0};
+    target.ShiftX = shiftFor((target.Width - NativeWidth) / 2, asked.ShiftX, (drawn.Width - NativeWidth) / 2, drawn.ShiftX);
+    target.ShiftY = shiftFor(target.Margin, asked.ShiftY, drawn.Margin, drawn.ShiftY);
+    return target;
 }
 
 }

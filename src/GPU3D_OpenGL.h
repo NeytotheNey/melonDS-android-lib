@@ -65,6 +65,11 @@ public:
     [[nodiscard]] int GetViewShiftY() const noexcept override { return ViewShiftY; }
     [[nodiscard]] int GetOutputShiftX() const noexcept override { return TargetShiftX; }
     [[nodiscard]] int GetOutputShiftY() const noexcept override { return TargetShiftY; }
+    // Whether targets of WideMelon's widest and tallest view fit the GPU at this scale, so a wider view keeps its width.
+    [[nodiscard]] bool FitsWidestView() const noexcept
+    {
+        return TargetFits(WideMelon::MaxWidth, ScaleFactor) && MarginFits(WideMelon::MaxMargin, ScaleFactor);
+    }
     [[nodiscard]] bool RunsHiresCapture(int debug) const noexcept override { return Worker ? WorkerRunsHiresCapture : CurGLCompositor.RunsHiresCapture(debug); }
 
     void VCount144(GPU& gpu) override {};
@@ -211,22 +216,10 @@ private:
     bool ScaleFits(int scale) const noexcept;
     int FitScale(int scale) const noexcept;
     int ResolveViewWidth(int width, int scale) noexcept;
-    // the targets' width, margin and shift (TargetWidth and the rest)
-    struct TargetView
-    {
-        int Width = 256;
-        int Margin = 0;
-        int ShiftX = 0;
-        int ShiftY = 0;
-        bool operator==(const TargetView& other) const noexcept
-        {
-            return Width == other.Width && Margin == other.Margin && ShiftX == other.ShiftX && ShiftY == other.ShiftY;
-        }
-        bool operator!=(const TargetView& other) const noexcept { return !(*this == other); }
-    };
-    [[nodiscard]] TargetView CurrentTarget() const noexcept { return {TargetWidth, TargetMargin, TargetShiftX, TargetShiftY}; }
-    TargetView FrameTarget(const GPU& gpu) noexcept;
-    bool ResizeTargets(bool betterpolygons, int scale, const TargetView& target) noexcept;
+    // TargetWidth and the rest
+    [[nodiscard]] WideMelon::ViewPlace CurrentTarget() const noexcept { return {TargetWidth, TargetMargin, TargetShiftX, TargetShiftY}; }
+    WideMelon::ViewPlace FrameTarget(const GPU& gpu) noexcept;
+    bool ResizeTargets(bool betterpolygons, int scale, const WideMelon::ViewPlace& target) noexcept;
     void FillNewColorBuffer(GLuint lastColorTex, int lastW, int lastH) noexcept;
     void KeepColorBuffer() noexcept;
     void ResolveDepth(const GPU3D& gpu3d) noexcept;
@@ -430,6 +423,8 @@ private:
     bool TexMemDirtyAll = true;
     // the colour target was reallocated (scale, width): the frame can't be skipped
     bool TargetsChanged = true;
+    // the view of the polygons last drawn: with another one adaptive 3D can't leave the frame out, as the targets show the new one's part
+    WideMelon::ViewPlace DrawnView {};
     u16 TexPalConvBuffer[1024 * 48] {};
 
     int ScaleFactor {};

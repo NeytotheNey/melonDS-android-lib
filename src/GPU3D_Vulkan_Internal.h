@@ -73,7 +73,7 @@ private:
     const s64 StartNs;
 };
 
-// The view the targets are sized for, in DS pixels, as GLRenderer::TargetView.
+// The view the targets are sized for, in DS pixels, as WideMelon::ViewPlace.
 struct VkTargetView
 {
     int Width = 256, Margin = 0;

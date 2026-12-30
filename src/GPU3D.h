@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "Savestate.h"
+#include "WideMelon.h"
 #include "FIFO.h"
 #include "GPU3D_DepthRows.h"
 #include "GPU3D_VertexId.h"
@@ -547,6 +548,7 @@ public:
     int RenderViewMargin = 0;  // and its margin
     int RenderViewShiftX = 0;  // and its shift
     int RenderViewShiftY = 0;
+    [[nodiscard]] WideMelon::ViewPlace RenderView() const noexcept { return {RenderViewWidth, RenderViewMargin, RenderViewShiftX, RenderViewShiftY}; }
     // Whether the scene was built into the wide list, for the renderers' list sizes; derived on a state load.
     bool RenderWideList = false;
 
@@ -761,7 +763,7 @@ public:
     // The vertical margin new geometry is built for and the output's current margin; 0 unless wide.
     [[nodiscard]] virtual int GetViewMargin() const noexcept { return 0; }
     [[nodiscard]] virtual int GetOutputMargin() const noexcept { return 0; }
-    // The view shift for new geometry and the output; only OpenGL and Vulkan shift.
+    // The view shift for new geometry and the output; always 0 on the software renderer.
     [[nodiscard]] virtual int GetViewShiftX() const noexcept { return 0; }
     [[nodiscard]] virtual int GetViewShiftY() const noexcept { return 0; }
     [[nodiscard]] virtual int GetOutputShiftX() const noexcept { return 0; }

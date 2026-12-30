@@ -273,7 +273,7 @@ void VulkanRenderer::SetOutputNeed(const GPU& gpu, int frontendNeed) noexcept
     S->Compositor->LogOutputCap(gpu, frontendNeed);
 }
 
-// As GLRenderer's: the native 256 x 192 plus whatever the view or polygons extend; shrinks only after new geometry.
+// Not WideMelon::TargetFor: the native 256 x 192 plus whatever the view or polygons extend; shrinks only after new geometry.
 VkTargetView VulkanRenderer::State::FrameTarget(const GPU& gpu) noexcept
 {
     const GPU3D& gpu3d = gpu.GPU3D;

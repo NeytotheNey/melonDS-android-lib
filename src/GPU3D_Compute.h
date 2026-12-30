@@ -19,6 +19,7 @@
 #ifndef GPU3D_COMPUTE
 #define GPU3D_COMPUTE
 
+#include <array>
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
@@ -68,14 +69,25 @@ public:
     // (see the Rasterise shader). not something the DS does, so it's off by default
     void SetColorDither(bool dither) noexcept;
 
-    // WideMelon: same rules as GLRenderer's; a width change recompiles every shader and targets round up to coarse tiles.
+    // WideMelon: same rules as GLRenderer's; targets round up to coarse tiles, and only 256 to wide or back recompiles the shaders.
     void SetViewWidth(int width) noexcept;
     [[nodiscard]] int GetViewWidth() const noexcept override { return ViewWidth; }
     [[nodiscard]] int GetOutputWidth() const noexcept override { return TargetWidth; }
-    // The vertical margin (camera stage 2) follows GLRenderer's rules and recompiles the shaders like a width change.
+    // The vertical margin (camera stage 2) follows GLRenderer's rules.
     void SetViewMargin(int margin) noexcept;
     [[nodiscard]] int GetViewMargin() const noexcept override { return ViewMargin; }
     [[nodiscard]] int GetOutputMargin() const noexcept override { return TargetMargin; }
+    // The view off center by GLRenderer's rules; a new shift keeps the targets and the shaders.
+    void SetViewShift(int x, int y) noexcept;
+    [[nodiscard]] int GetViewShiftX() const noexcept override { return ViewShiftX; }
+    [[nodiscard]] int GetViewShiftY() const noexcept override { return ViewShiftY; }
+    [[nodiscard]] int GetOutputShiftX() const noexcept override { return TargetShiftX; }
+    [[nodiscard]] int GetOutputShiftY() const noexcept override { return TargetShiftY; }
+    // Whether targets of this view fit the GPU at the scale in use, so it keeps its size.
+    [[nodiscard]] bool FitsView(int width, int margin) const noexcept
+    {
+        return ScaleFactor > 0 && TargetFits(width, ScaleFactor) && MarginFits(width, margin, ScaleFactor);
+    }
     [[nodiscard]] bool RunsHiresCapture(int debug) const noexcept override { return CurGLCompositor.RunsHiresCapture(debug); }
     void SavestateLoaded() override;
 
@@ -336,9 +348,12 @@ private:
         u32 FogOffset, FogShift, FogColor;
 
         s32 ClearBitmapOffset[2];
+
+        // read by a wide target's programs only
+        s32 WideSize[4], WideOutput[4];
     };
-    // std140: the ivec2 needs 8 byte alignment, which the 146 uints before it already give
-    static_assert(offsetof(MetaUniform, ClearBitmapOffset) == 584 && sizeof(MetaUniform) == 592,
+    // std140: the ivec2 needs 8 byte alignment and the ivec4s 16, which what comes before them already gives
+    static_assert(offsetof(MetaUniform, ClearBitmapOffset) == 584 && offsetof(MetaUniform, WideSize) == 592 && sizeof(MetaUniform) == 624,
         "MetaUniform must match the std140 layout of the shader's MetaUniform block");
     GLuint MetaUniformMemory {};
 
@@ -401,8 +416,10 @@ private:
     bool WarmZeroFailed = false;
     bool WarmZeroReady(OpenGL::ShaderCacheStats* cache);
     u64 ZeroBuffer(GLuint buffer) noexcept;
-    double TouchBuffers(std::initializer_list<GLuint> buffers, u64& bytes) noexcept;
+    double TouchBuffers(const std::vector<GLuint>& buffers, u64& bytes) noexcept;
     void Warm();
+    // the ones ResizeTargets gave new storage
+    std::vector<GLuint> WarmBuffers;
     // glUseProgram, which debug builds also count for COMPSLOW
     void UseProgram(GLuint program)
     {
@@ -443,6 +460,8 @@ private:
     {
         s64 FinalTile, BinResult, WorkDesc;
     };
+    // the storage they have, which can be of an earlier, bigger size of the targets
+    ComputeWorkSizes ComputeWorkRoom {};
     ComputeWorkSizes ComputeWorkBytes() const noexcept;
     [[nodiscard]] s64 TileLayerBytes(int workTiles) const noexcept
     {
@@ -537,6 +556,15 @@ private:
     int ViewMargin = 0;
     int TargetMargin = 0;
     int OutputHeight = 0;
+    // The shift as in GLRenderer: asked for, what new geometry gets, and the targets'.
+    int RequestedViewShiftX = 0, RequestedViewShiftY = 0;
+    int ViewShiftX = 0, ViewShiftY = 0;
+    int TargetShiftX = 0, TargetShiftY = 0;
+    // the view of the polygons the last render was asked for
+    WideMelon::ViewPlace DrawnView {};
+    // the target's columns left of DS column 0 and rows above line 0
+    [[nodiscard]] int TargetLeft() const noexcept { return (TargetWidth - WideMelon::NativeWidth) / 2 + TargetShiftX; }
+    [[nodiscard]] int TargetTop() const noexcept { return TargetMargin + TargetShiftY; }
 
     // Per frame, as in GLRenderer: wide view flags and the shift when the two widths differ.
     bool WideFrame {};
@@ -553,6 +581,10 @@ private:
     OpenGL::ShaderCacheStats ShaderBatch {};
     s64 ShaderBatchNs = 0;
 
+    // What the programs are built for besides their own defines; a wide target's size isn't part of it (WideSizes in the shaders).
+    using ProgramConfig = std::array<int, 11>;
+    ProgramConfig BuiltFor {};
+
     bool CompileShaderStep(int step);
     // Compute programs of the batch in progress that didn't build (COMPFAIL, COMPSHADER's failed=).
     int BatchFailures = 0;
@@ -568,15 +600,18 @@ private:
     bool BuffersFit(int width, int margin, int scale) const noexcept;
     bool MarginFits(int width, int margin, int scale) const noexcept;
     int ResolveViewMargin(int margin, int width, int scale) noexcept;
-    int FrameTargetMargin(const GPU& gpu, int targetWidth) const noexcept;
     bool ScaleFits(int scale) const noexcept;
     int FitScale(int scale) const noexcept;
     int ResolveViewWidth(int width, int scale) noexcept;
-    void ResizeTargets(int scale, bool highResolutionCoordinates, int targetWidth, int targetMargin);
+    void ResolveViewShift() noexcept;
+    void ResizeTargets(int scale, bool highResolutionCoordinates, const WideMelon::ViewPlace& target);
     bool AllocTileMemory(int workTiles);
     bool AllocXSpans(int spans);
     void GrowWorkBuffers(u32 workTiles, u32 spans);
-    int FrameTargetWidth(const GPU& gpu) noexcept;
+    // TargetWidth and the rest
+    [[nodiscard]] WideMelon::ViewPlace CurrentTarget() const noexcept { return {TargetWidth, TargetMargin, TargetShiftX, TargetShiftY}; }
+    WideMelon::ViewPlace FrameTarget(const GPU& gpu) noexcept;
+    void SetTargetShift(int x, int y) noexcept;
     void KeepFramebuffer() noexcept;
     void ReadBackCaptureFrame(CaptureReadback::Buffer& buffer) noexcept;
     [[nodiscard]] int ResolveCaptureSpinUs(int requested) const noexcept;

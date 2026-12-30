@@ -503,7 +503,7 @@ void GLRenderer::SetRenderSettings(bool betterpolygons, int scale) noexcept
     ViewMargin = ResolveViewMargin(RequestedViewMargin, ViewWidth, scale);
     ResolveViewShift();
 
-    TargetView target {TargetWidth, 0, TargetShiftX, 0};
+    WideMelon::ViewPlace target {TargetWidth, 0, TargetShiftX, 0};
     if (!TargetFits(target.Width, scale))
         target = {ViewWidth, 0, ViewShiftX, 0};
     target.Margin = WideMelon::SanitizeMargin(TargetMargin, target.Width);
@@ -558,7 +558,7 @@ void GLRenderer::ApplyOutputNeed(const GPU& gpu, int frontendNeed) noexcept
 }
 
 // true when anything changed
-bool GLRenderer::ResizeTargets(bool betterpolygons, int scale, const TargetView& target) noexcept
+bool GLRenderer::ResizeTargets(bool betterpolygons, int scale, const WideMelon::ViewPlace& target) noexcept
 {
     if (betterpolygons == BetterPolygons && scale == ScaleFactor && target == CurrentTarget())
         return false;
@@ -578,8 +578,11 @@ bool GLRenderer::ResizeTargets(bool betterpolygons, int scale, const TargetView&
     TargetShiftY = target.ShiftY;
     BetterPolygons = betterpolygons;
     TargetsChanged = true;
-    // the pixel buffers are reallocated below
+    // of the last place, or of the pixel buffers reallocated below
     EarlyCapture = false;
+    // the view only moved (never between frames), so the buffers stay
+    if (!betweenFrames && target.Width * scale == ScreenW && (192 + 2 * target.Margin) * scale == ScreenH)
+        return true;
 
     ScreenW = target.Width * scale;
     ScreenH = (192 + 2 * target.Margin) * scale;
@@ -663,40 +666,29 @@ void GLRenderer::FillNewColorBuffer(GLuint lastColorTex, int lastW, int lastH) n
         glEnable(GL_SCISSOR_TEST);
 }
 
-// The view RenderFrame sizes for: the native 256 x 192 plus whatever the view or polygons extend; shrinks only after new geometry.
-GLRenderer::TargetView GLRenderer::FrameTarget(const GPU& gpu) noexcept
+// The view RenderFrame draws into (WideMelon::TargetFor); shrinks only after new geometry.
+WideMelon::ViewPlace GLRenderer::FrameTarget(const GPU& gpu) noexcept
 {
-    const GPU3D& gpu3d = gpu.GPU3D;
-    const int viewWing = (ViewWidth - WideMelon::NativeWidth) / 2;
-    const int renderWing = (gpu3d.RenderViewWidth - WideMelon::NativeWidth) / 2;
-    const int left = std::max(viewWing + ViewShiftX, renderWing + gpu3d.RenderViewShiftX);
-    int right = std::max(viewWing - ViewShiftX, renderWing - gpu3d.RenderViewShiftX);
-    right += (left + right) & 1;
-    TargetView target {WideMelon::NativeWidth + left + right, 0, (left - right) / 2, 0};
+    const WideMelon::ViewPlace asked {ViewWidth, gpu.WideY ? ViewMargin : 0, ViewShiftX, gpu.WideY ? ViewShiftY : 0};
+    WideMelon::ViewPlace target = WideMelon::TargetFor(asked, gpu.GPU3D.RenderView());
     if (Worker && target.Width != WideMelon::NativeWidth && !CurGLCompositor.IsWideTried())
         Worker->Run(GLThread::Reason_Target, [this]() { CurGLCompositor.PrepareWide(); });
-    if (target.Width > WideMelon::MaxWidth || !TargetFits(target.Width, ScaleFactor) ||
-        (target.Width != WideMelon::NativeWidth && !CurGLCompositor.PrepareWide()))
-        target = {ViewWidth, 0, ViewShiftX, 0};
-    if (target.Width == WideMelon::NativeWidth)
-        return target;
-
-    const int viewMargin = gpu.WideY ? ViewMargin : 0;
-    const int viewShiftY = gpu.WideY ? ViewShiftY : 0;
-    const int top = std::max(viewMargin + viewShiftY, gpu3d.RenderViewMargin + gpu3d.RenderViewShiftY);
-    int bottom = std::max(viewMargin - viewShiftY, gpu3d.RenderViewMargin - gpu3d.RenderViewShiftY);
-    bottom += (top + bottom) & 1;
-    target.Margin = (top + bottom) / 2;
-    target.ShiftY = (top - bottom) / 2;
-    if (target.Margin > WideMelon::MaxMargin || !MarginFits(target.Margin, ScaleFactor))
+    if (!TargetFits(target.Width, ScaleFactor) || (target.Width != WideMelon::NativeWidth && !CurGLCompositor.PrepareWide()))
     {
-        target.Margin = viewMargin;
-        target.ShiftY = viewShiftY;
+        target.Width = ViewWidth;
+        target.ShiftX = ViewShiftX;
+    }
+    if (target.Width == WideMelon::NativeWidth)
+        return {};
+    if (!MarginFits(target.Margin, ScaleFactor))
+    {
+        target.Margin = asked.Margin;
+        target.ShiftY = asked.ShiftY;
     }
     return target;
 }
 
-// The compositor's size follows the targets, so a resizing render gets the Blit first; else the spare buffer is used.
+// The compositor's layout follows the targets, so a resizing or shifting render gets the Blit first; else the spare buffer is used.
 bool GLRenderer::KeepFrameForBlit(const GPU& gpu)
 {
     if (FrameTarget(gpu) != CurrentTarget())
@@ -2396,13 +2388,17 @@ void GLRenderer::RenderFrame(GPU& gpu)
     FrameChanges.TexPalChanged = gpu.MakeVRAMFlat_TexPalCoherent(FrameChanges.TexPal);
 
     // Targets match the polygons drawn here; this runs after the frame's Blit, and only when targets stay with a kept Blit.
-    const TargetView target = FrameTarget(gpu);
+    const WideMelon::ViewPlace target = FrameTarget(gpu);
     if (target != CurrentTarget())
     {
         OnGLNow(GLThread::Reason_Target, [&]() { ResizeTargets(BetterPolygons, ScaleFactor, target); });
         WorkerRunsHiresCapture = CurGLCompositor.RunsHiresCapture(gpu.HiresCaptureDebug);
         keep = false;
     }
+    const WideMelon::ViewPlace drawnView = gpu.GPU3D.RenderView();
+    if (drawnView != DrawnView)
+        TargetsChanged = true;
+    DrawnView = drawnView;
 
     if (!Worker)
     {

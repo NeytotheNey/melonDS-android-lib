@@ -305,8 +305,8 @@ layout (std430, binding = 6) buffer BinResultBuffer
 #endif
 
 const int BinningCoarseMaskStart = 0;
-const int BinningMaskStart = BinningCoarseMaskStart+TilesPerLine*TileLines*CoarseBinStride;
-const int BinningWorkOffsetsStart = BinningMaskStart+TilesPerLine*TileLines*BinStride;
+#define BinningMaskStart (BinningCoarseMaskStart+TilesPerLine*TileLines*CoarseBinStride)
+#define BinningWorkOffsetsStart (BinningMaskStart+TilesPerLine*TileLines*BinStride)
 
 )"};
 
@@ -329,7 +329,7 @@ layout (std430, binding = 7) buffer WorkDescBuffer
 };
 
 const uint WorkDescsUnsortedStart = 0u;
-const uint WorkDescsSortedStart = WorkDescsUnsortedStart+uint(MaxWorkTiles);
+#define WorkDescsSortedStart (WorkDescsUnsortedStart+uint(MaxWorkTiles))
 
 )"};
 
@@ -388,8 +388,8 @@ layout (std430, binding = 5) buffer ResultBuffer
 };
 
 const uint ResultColorStart = 0u;
-const uint ResultDepthStart = ResultColorStart+uint(ScreenWidth)*uint(ScreenHeight)*2u;
-const uint ResultAttrStart = ResultDepthStart+uint(ScreenWidth)*uint(ScreenHeight)*2u;
+#define ResultDepthStart (ResultColorStart+uint(ScreenWidth)*uint(ScreenHeight)*2u)
+#define ResultAttrStart (ResultDepthStart+uint(ScreenWidth)*uint(ScreenHeight)*2u)
 )"};
 
 inline const char* const Common = R"(
@@ -398,9 +398,10 @@ const int CoarseTileCountX = 8;
 const int CoarseTileW = (CoarseTileCountX * TileSize);
 const int CoarseTileH = (CoarseTileCountY * TileSize);
 
-const int FramebufferStride = ScreenWidth*ScreenHeight;
-const int TilesPerLine = ScreenWidth/TileSize;
-const int TileLines = ScreenHeight/TileSize;
+// macros, as a wide target's size is in the uniform block (WideSizes) and not a constant
+#define FramebufferStride (ScreenWidth*ScreenHeight)
+#define TilesPerLine (ScreenWidth/TileSize)
+#define TileLines (ScreenHeight/TileSize)
 
 // MaxPolygons is 4096 for WideMelon's wide list, else 2048; PolyIdxBits is 12 or 11.
 const int BinStride = MaxPolygons/32;
@@ -428,6 +429,13 @@ layout (std140, binding = 0) uniform MetaUniform
     uint FogOffset, FogShift, FogColor;
 
     ivec2 ClearBitmapOffset;
+
+#ifdef WideSizes
+    // ScreenWidth, ScreenHeight, MaxWorkTiles
+    ivec4 WideSize;
+    // the output's width and height in pixels, and the native pixels left of DS column 0 and above line 0
+    ivec4 WideOutput;
+#endif
 };
 
 #ifdef InterpSpans
@@ -2354,28 +2362,19 @@ void main()
 
     vec4 result = vec4(float(bitfieldExtract(color.x, 16, 8)), float(bitfieldExtract(color.x, 8, 8)), float(color.x & 0x3FU), float(bitfieldExtract(color.x, 24, 8)));
     result /= vec4(63.0, 63.0, 63.0, 31.0);
-#ifdef WideOutputHeight
-    // camera stage 2: the rows the tiles were rounded up by too
-    if (gl_GlobalInvocationID.x < uint(WideOutputWidth) && gl_GlobalInvocationID.y < uint(WideOutputHeight))
-#elif defined(WideOutputWidth)
-    // WideMelon: the columns the tiles were rounded up by stay out of the output
-    if (gl_GlobalInvocationID.x < uint(WideOutputWidth))
+#ifdef WideSizes
+    // WideMelon: the columns and rows the tiles were rounded up by stay out of the output
+    if (gl_GlobalInvocationID.x < uint(WideOutput.x) && gl_GlobalInvocationID.y < uint(WideOutput.y))
 #endif
     imageStore(FinalFB, ivec2(gl_GlobalInvocationID.xy), result);
 
-#ifdef WideOutputHeight
-    // the middle 192 rows of a view with a margin, the centre 256 columns as below
+#ifdef WideSizes
+    // The game sees only the native 256x192, so capture and GetLine take that part of a wide view.
     const int scale = ScreenScale;
-    ivec2 lowresCoordinate = ivec2(gl_GlobalInvocationID.xy) / scale - ivec2(WideLowResOffset, WideLowResMargin);
+    ivec2 lowresCoordinate = ivec2(gl_GlobalInvocationID.xy) / scale - WideOutput.zw;
     ivec2 lowresCoordinateRest = ivec2(gl_GlobalInvocationID.xy) % scale;
     if (lowresCoordinateRest == ivec2(0, 0) && lowresCoordinate.x >= 0 && lowresCoordinate.x < 256
         && lowresCoordinate.y >= 0 && lowresCoordinate.y < 192)
-#elif defined(WideOutputWidth)
-    // The game sees only the native 256, so capture and GetLine take the centre of a wide view.
-    const int scale = ScreenHeight/192;
-    ivec2 lowresCoordinate = ivec2(gl_GlobalInvocationID.xy) / scale - ivec2(WideLowResOffset, 0);
-    ivec2 lowresCoordinateRest = ivec2(gl_GlobalInvocationID.xy) % scale;
-    if (lowresCoordinateRest == ivec2(0, 0) && lowresCoordinate.x >= 0 && lowresCoordinate.x < 256)
 #else
     // It's a division by constant, so using the builtin division is fine
     const int scale = ScreenWidth/256;
