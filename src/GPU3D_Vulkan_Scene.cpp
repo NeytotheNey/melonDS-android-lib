@@ -231,6 +231,8 @@ bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
         out.TexWord = polygon->TexParam & 0xFFFF;
         UseTexelHeap(input, scene.WBuffer, out);
         out.Lines = polygon->Type == 1;
+        out.Light = out.Ui = false;
+        out.AlphaClass = VkAlphaClass_Full | VkAlphaClass_Partial;
     }
     return anyOpaqueDraw;
 }

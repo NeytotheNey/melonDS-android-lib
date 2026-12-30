@@ -54,6 +54,12 @@ constexpr u32 kVkTexWordHeap = 0x40000000;
 constexpr u32 kVkTexWordColor = 0x400000;  // in the color plane too
 constexpr u32 kVkTexWordAlpha = 0x800000;  // whose alpha is in the records
 
+// Bits of VkSceneVertex::Attr that POLYGON_ATTR leaves free, GLRenderer's VtxAttr_ ones: what the fragment shader writes to attribute A.
+constexpr u32 kVkVtxAttrUi = 1u << 10;           // a UI texture's polygon
+constexpr u32 kVkVtxAttrLight = 1u << 12;        // a light texture's
+constexpr u32 kVkVtxAttrSunShadow = 1u << 13;    // a sun shadow's vertex
+constexpr u32 kVkVtxAttrOtherCamera = 1u << 30;  // a polygon of another camera than VkSceneInput::TagCamera
+
 // Set 0 binding 0, a std140 uniform buffer (uConfig in shaders_vk/Common.glsl); colors are v / 31 in R, G, B order.
 struct VkSceneConfig
 {
@@ -319,6 +325,7 @@ struct VkTextureDirty
 
 class VkTextureScan;
 class VkTexelHeap;
+class VkTextureSets;
 
 // All that BuildVkScene reads, so a test can fill it without a GPU; pointers are the caller's and only read during the call.
 struct VkSceneInput
@@ -363,6 +370,16 @@ struct VkSceneInput
     // GPU::GLTexCache: decodes the textures ahead, null for none
     VkTexelHeap* Heap = nullptr;
 
+    // GPU::GLTransSkip bits 0 and 1: leaves out translucent polygons' draws that can't change a pixel
+    int TransSkip = 0;
+
+    // the frontend's hidden, light, UI and focus textures, null while it has none
+    VkTextureSets* Sets = nullptr;
+
+    // the frontend wants depth: draws write attribute A, and polygons of a camera other than TagCamera are marked
+    bool DepthWanted = false;
+    u8 TagCamera = GPU3D::NoSceneCamera;
+
     [[nodiscard]] int TargetLeft() const noexcept { return (TargetWidth - 256) / 2 + TargetShiftX; }
     [[nodiscard]] int TargetTop() const noexcept { return TargetMargin + TargetShiftY; }
 };
@@ -381,6 +398,13 @@ constexpr u32 kVkRenderKeyNoDiscard = 0x8000;
 // And the one for VkPipelineKey::TexPlane.
 constexpr u32 kVkRenderKeyTexPlane = 0x40000;
 
+// What a translucent polygon drawn as opaque too has: pixels of alpha 31, for its opaque draw, and of 1 to 30, for the translucent one.
+enum VkAlphaClass : u8
+{
+    VkAlphaClass_Full = 1,
+    VkAlphaClass_Partial = 2,
+};
+
 struct VkScenePolygon
 {
     const Polygon* PolyData;  // the input's, gone when RenderFrame returns
@@ -392,6 +416,11 @@ struct VkScenePolygon
     u32 RenderKey;
     u32 TexWord;
     bool Lines;
+    // its texture is one of the light or the UI textures
+    bool Light;
+    bool Ui;
+    // VkAlphaClass bits, both unless VkSceneInput::TransSkip bit 1 found less
+    u8 AlphaClass;
 };
 
 // Set 0 binding 3's element: inward normal and offset, in target pixels, less than 0 outside; w is 0.
