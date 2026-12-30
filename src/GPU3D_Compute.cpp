@@ -495,6 +495,7 @@ void ComputeRenderer::SetViewWidth(int width) noexcept
     {
         ViewWidth = ResolveViewWidth(RequestedViewWidth, ScaleFactor);
         ViewMargin = ResolveViewMargin(RequestedViewMargin, ViewWidth, ScaleFactor);
+        ResolveViewShift();
     }
 }
 
@@ -502,7 +503,24 @@ void ComputeRenderer::SetViewMargin(int margin) noexcept
 {
     RequestedViewMargin = std::clamp(margin, 0, WideMelon::MaxMargin);
     if (ScaleFactor > 0)
+    {
         ViewMargin = ResolveViewMargin(RequestedViewMargin, ViewWidth, ScaleFactor);
+        ResolveViewShift();
+    }
+}
+
+void ComputeRenderer::SetViewShift(int x, int y) noexcept
+{
+    RequestedViewShiftX = std::clamp(x, -WideMelon::MaxWidth, WideMelon::MaxWidth);
+    RequestedViewShiftY = std::clamp(y, -WideMelon::MaxMargin, WideMelon::MaxMargin);
+    ResolveViewShift();
+}
+
+// as GLRenderer's: the shift asked for, within the view's columns and rows on each side
+void ComputeRenderer::ResolveViewShift() noexcept
+{
+    ViewShiftX = WideMelon::ClampShift(RequestedViewShiftX, (ViewWidth - WideMelon::NativeWidth) / 2);
+    ViewShiftY = WideMelon::ClampShift(RequestedViewShiftY, ViewMargin);
 }
 
 void ComputeRenderer::SetRenderSettings(const GPU& gpu, int scale, bool highResolutionCoordinates)
@@ -512,6 +530,7 @@ void ComputeRenderer::SetRenderSettings(const GPU& gpu, int scale, bool highReso
     scale = FitScale(scale);
     ViewWidth = ResolveViewWidth(RequestedViewWidth, scale);
     ViewMargin = ResolveViewMargin(RequestedViewMargin, ViewWidth, scale);
+    ResolveViewShift();
 
     // A new renderer has no polygons yet, so it starts at the view width and compiles its shaders once.
     int targetWidth = ScaleFactor == -1 ? ViewWidth : TargetWidth;
@@ -536,7 +555,10 @@ void ComputeRenderer::SetRenderSettings(const GPU& gpu, int scale, bool highReso
     UpdateSporkMode(gpu);
     // and a computefuse change, which decides whether ResizeTargets allocates tile memory
     UpdateFuseMode(gpu);
-    ResizeTargets(scale, highResolutionCoordinates, targetWidth, targetMargin);
+    const bool isNew = ScaleFactor == -1;
+    ResizeTargets(scale, highResolutionCoordinates, targetWidth, targetMargin,
+        WideMelon::ClampShift(isNew ? ViewShiftX : TargetShiftX, (targetWidth - WideMelon::NativeWidth) / 2),
+        WideMelon::ClampShift(isNew ? ViewShiftY : TargetShiftY, targetMargin));
 }
 
 // GPU::OutputCap: the targets stay as they are, only the compositor's output follows the need
@@ -553,7 +575,8 @@ void ComputeRenderer::SetOutputNeed(const GPU& gpu, int frontendNeed) noexcept
         OutputAnyRatio = anyRatio;
         // before the targets' first setup, that one caps it
         if (ScaleFactor > 0)
-            CurGLCompositor.SetRenderSettings(GLCompositor::CappedScale(ScaleFactor, need, anyRatio), ScaleFactor, TargetWidth, TargetMargin);
+            CurGLCompositor.SetRenderSettings(GLCompositor::CappedScale(ScaleFactor, need, anyRatio), ScaleFactor, TargetWidth, TargetMargin,
+                                              TargetShiftX, TargetShiftY);
     }
 
     // debug: a line when the cap's outcome or its reason changes
@@ -569,7 +592,20 @@ void ComputeRenderer::SetColorDither(bool dither) noexcept
     }
 }
 
-void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, int targetWidth, int targetMargin)
+// The targets as they are, with the DS screen at another place in them.
+void ComputeRenderer::SetTargetShift(int x, int y) noexcept
+{
+    if (x == TargetShiftX && y == TargetShiftY)
+        return;
+    TargetShiftX = x;
+    TargetShiftY = y;
+    CurGLCompositor.SetRenderSettings(GLCompositor::CappedScale(ScaleFactor, OutputNeed, OutputAnyRatio), ScaleFactor, TargetWidth, TargetMargin,
+                                      TargetShiftX, TargetShiftY);
+    // the image is of the last place, so the next frame has to be drawn even if it's the same
+    ForceRender = true;
+}
+
+void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, int targetWidth, int targetMargin, int targetShiftX, int targetShiftY)
 {
 #ifdef MELONADE_DEBUG_TOOLS
     // HASH3DF's ring is a few full images, so it doesn't stay once the switch is off
@@ -579,18 +615,14 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
         Hash3DFull.reset();
     }
 #endif
-    CurGLCompositor.SetRenderSettings(GLCompositor::CappedScale(scale, OutputNeed, OutputAnyRatio), scale, targetWidth, targetMargin);
-
-    if (ScaleFactor != -1)
-    {
-        DeleteShaders();
-    }
-
-    ShaderStepIdx = 0;
+    CurGLCompositor.SetRenderSettings(GLCompositor::CappedScale(scale, OutputNeed, OutputAnyRatio), scale, targetWidth, targetMargin,
+                                      targetShiftX, targetShiftY);
 
     ScaleFactor = scale;
     TargetWidth = targetWidth;
     TargetMargin = targetMargin;
+    TargetShiftX = targetShiftX;
+    TargetShiftY = targetShiftY;
     OutputHeight = (192 + 2 * TargetMargin) * ScaleFactor;
 
     TileSize = TileSizeFor(TargetWidth, TargetMargin, ScaleFactor, ForcedTileSize);
@@ -638,6 +670,16 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, i
 
     // the tile memory's layout, which the shaders compiled after this are built for
     TileLayers = TileLayersFor(OptMask);
+    // Another size of a wide target keeps the programs, except SporkGL's, whose batch also makes its targets.
+    const bool wide = TargetWidth != WideMelon::NativeWidth;
+    const ProgramConfig config {ScaleFactor, TileSize, MaxPolygons, TileLayers, OptMask & ComputeOpt_Shaders, BinMode, CalcMode, FlatMode,
+        SetupSSBO, PreciseZWanted, wide};
+    if (!wide || config != BuiltFor || NeedsShaderCompile() || MissingPrograms != 0 || (SporkWanted != 0 && !SporkFailed))
+    {
+        DeleteShaders();
+        ShaderStepIdx = 0;
+        BuiltFor = config;
+    }
 #ifdef MELONADE_DEBUG_TOOLS
     // the only way to tell that one buffer fell back to two
     Platform::Log(Platform::LogLevel::Info, "COMPTILES buffers=%d opt=%d scale=%d tile=%d maxblock=%lld\n",
@@ -1266,16 +1308,18 @@ void ComputeRenderer::ReadSwitchesAndResize(GPU& gpu, bool& keep)
     }
     int targetWidth = FrameTargetWidth(gpu);
     int targetMargin = FrameTargetMargin(gpu, targetWidth);
+    int targetShiftX = FrameTargetShiftX(gpu, targetWidth), targetShiftY = FrameTargetShiftY(gpu, targetMargin);
     if (targetWidth != TargetWidth || targetMargin != TargetMargin
         || TileSizeFor(targetWidth, targetMargin, ScaleFactor, ForcedTileSize) != TileSize || optChanged
         || MaxPolygonsFor(targetWidth, WideList) != MaxPolygons)
     {
         keep = false;
-        ResizeTargets(ScaleFactor, HiresCoordinates, targetWidth, targetMargin);
+        ResizeTargets(ScaleFactor, HiresCoordinates, targetWidth, targetMargin, targetShiftX, targetShiftY);
         int current, count;
         while (NeedsShaderCompile())
             ShaderCompileStep(current, count);
     }
+    SetTargetShift(targetShiftX, targetShiftY);
     if (NeedsShaderCompile())
     {
         int current, count;
@@ -1850,11 +1894,14 @@ void ComputeRenderer::FillMetaUniform(const GPU& gpu, int numPolygons, u32 numVa
         meta.ClearDepth = ((gpu.GPU3D.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF;
         meta.ClearAttr = gpu.GPU3D.RenderClearAttr1 & 0x3F008000;
 
-        // Native pixels wrapping at 256 across the target, x=0 at the centre 256 columns of a wide one.
-        int xorigin = (TargetWidth - WideMelon::NativeWidth) / 2;
-        meta.ClearBitmapOffset[0] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 16) & 0xFF) - xorigin) & 0xFF;
-        meta.ClearBitmapOffset[1] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 24) & 0xFF) - TargetMargin) & 0xFF;
+        // Native pixels wrapping at 256 across the target, x=0 at DS column 0 of a wide one.
+        meta.ClearBitmapOffset[0] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 16) & 0xFF) - TargetLeft()) & 0xFF;
+        meta.ClearBitmapOffset[1] = ((int)((gpu.GPU3D.RenderClearAttr2 >> 24) & 0xFF) - TargetTop()) & 0xFF;
     }
+    const s32 wideSize[4] = {ScreenWidth, ScreenHeight, MaxWorkTiles, 0};
+    const s32 wideOutput[4] = {TargetWidth * ScaleFactor, OutputHeight, TargetLeft(), TargetTop()};
+    std::copy(std::begin(wideSize), std::end(wideSize), meta.WideSize);
+    std::copy(std::begin(wideOutput), std::end(wideOutput), meta.WideOutput);
     for (u32 i = 0; i < 32; i++)
     {
         meta.ToonTable[i*4+0] = Color6(gpu.GPU3D.RenderToonTable[i]);
@@ -1943,9 +1990,10 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     }
 
     WideFrame = TargetWidth != WideMelon::NativeWidth || gpu.GPU3D.RenderViewWidth != WideMelon::NativeWidth;
-    WideXAdjust = (TargetWidth - gpu.GPU3D.RenderViewWidth) << 3;
+    // the target's columns left of DS column 0 less the polygons' (and rows above line 0), in hi-res pixels
+    WideXAdjust = (TargetLeft() - ((gpu.GPU3D.RenderViewWidth - WideMelon::NativeWidth) / 2 + gpu.GPU3D.RenderViewShiftX)) * 16;
     WideFrameY = TargetMargin != 0 || gpu.GPU3D.RenderViewMargin != 0;
-    WideYAdjust = (TargetMargin - gpu.GPU3D.RenderViewMargin) << 4;
+    WideYAdjust = (TargetTop() - (gpu.GPU3D.RenderViewMargin + gpu.GPU3D.RenderViewShiftY)) * 16;
 
     assert(!NeedsShaderCompile());
     u8 clrBitmapDirty = 0;
@@ -2221,7 +2269,31 @@ int ComputeRenderer::FrameTargetMargin(const GPU& gpu, int targetWidth) const no
     return targetMargin;
 }
 
-// The compositor's size follows the targets, so a resizing render gets the Blit first; else the spare image is kept for it.
+// A side's columns (or rows) in a target [total] wider than the DS screen: as near [view]'s as the polygons' own on both sides allow.
+static int TargetSide(int total, int view, int drawn, int drawnFar) noexcept
+{
+    return std::max(std::min(view, total - drawnFar), drawn);
+}
+
+// The shift RenderFrame draws with: the polygons' own, or in a target bigger than their view one that has all of it.
+int ComputeRenderer::FrameTargetShiftX(const GPU& gpu, int targetWidth) const noexcept
+{
+    const int wing = (targetWidth - WideMelon::NativeWidth) / 2;
+    const int drawnWing = (gpu.GPU3D.RenderViewWidth - WideMelon::NativeWidth) / 2;
+    const int left = TargetSide(2 * wing, (ViewWidth - WideMelon::NativeWidth) / 2 + ViewShiftX,
+        drawnWing + gpu.GPU3D.RenderViewShiftX, drawnWing - gpu.GPU3D.RenderViewShiftX);
+    return WideMelon::ClampShift(left - wing, wing);
+}
+
+int ComputeRenderer::FrameTargetShiftY(const GPU& gpu, int targetMargin) const noexcept
+{
+    const int drawnMargin = gpu.GPU3D.RenderViewMargin;
+    const int top = TargetSide(2 * targetMargin, ViewMargin + ViewShiftY, drawnMargin + gpu.GPU3D.RenderViewShiftY,
+        drawnMargin - gpu.GPU3D.RenderViewShiftY);
+    return WideMelon::ClampShift(top - targetMargin, targetMargin);
+}
+
+// The compositor's layout follows the targets, so a resizing or shifting render gets the Blit first; else the spare image is kept for it.
 bool ComputeRenderer::KeepFrameForBlit(const GPU& gpu)
 {
     // as RenderFrame will see it, which TileSizeFor goes by too
@@ -2229,6 +2301,7 @@ bool ComputeRenderer::KeepFrameForBlit(const GPU& gpu)
     int targetWidth = FrameTargetWidth(gpu);
     int targetMargin = FrameTargetMargin(gpu, targetWidth);
     if (targetWidth != TargetWidth || targetMargin != TargetMargin
+        || FrameTargetShiftX(gpu, targetWidth) != TargetShiftX || FrameTargetShiftY(gpu, targetMargin) != TargetShiftY
         || TileSizeFor(targetWidth, targetMargin, ScaleFactor, ForcedTileSizeOf(gpu)) != TileSize
         || MaxPolygonsFor(targetWidth, WideList) != MaxPolygons)
         return false;

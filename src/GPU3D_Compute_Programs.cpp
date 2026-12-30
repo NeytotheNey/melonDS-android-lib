@@ -163,12 +163,21 @@ std::string ComputeRenderer::ShaderPrelude(const std::string& source, const char
         shaderSource += "#define OptPackAttr\n";
     if (TileLayers == 1)
         shaderSource += "#define OptOneTileBuffer\n";
-    shaderSource += "#define ScreenWidth ";
-    shaderSource += std::to_string(ScreenWidth);
-    shaderSource += "\n#define ScreenHeight ";
-    shaderSource += std::to_string(ScreenHeight);
-    shaderSource += "\n#define MaxWorkTiles ";
-    shaderSource += std::to_string(MaxWorkTiles);
+    if (TargetWidth != WideMelon::NativeWidth)
+    {
+        // WideMelon: a wide target's size comes from the uniform block, so a new size keeps the programs.
+        shaderSource += "#define WideSizes\n#define ScreenWidth WideSize.x\n#define ScreenHeight WideSize.y\n#define MaxWorkTiles WideSize.z\n#define ScreenScale ";
+        shaderSource += std::to_string(ScaleFactor);
+    }
+    else
+    {
+        shaderSource += "#define ScreenWidth ";
+        shaderSource += std::to_string(ScreenWidth);
+        shaderSource += "\n#define ScreenHeight ";
+        shaderSource += std::to_string(ScreenHeight);
+        shaderSource += "\n#define MaxWorkTiles ";
+        shaderSource += std::to_string(MaxWorkTiles);
+    }
     shaderSource += "\n#define MaxPolygons ";
     shaderSource += std::to_string(MaxPolygons);
     shaderSource += "\n#define PolyIdxBits ";
@@ -181,24 +190,6 @@ std::string ComputeRenderer::ShaderPrelude(const std::string& source, const char
     shaderSource += std::to_string(CoarseTileArea);
     shaderSource += "\n#define ClearCoarseBinMaskLocalSize ";
     shaderSource += std::to_string(ClearCoarseBinMaskLocalSize);
-    if (TargetWidth != WideMelon::NativeWidth)
-    {
-        // WideMelon: the target's real width in pixels and where its centre 256 starts, for capture.
-        shaderSource += "\n#define WideOutputWidth ";
-        shaderSource += std::to_string(TargetWidth * ScaleFactor);
-        shaderSource += "\n#define WideLowResOffset ";
-        shaderSource += std::to_string((TargetWidth - WideMelon::NativeWidth) / 2);
-        if (TargetMargin != 0)
-        {
-            // Camera stage 2: the real height and the rows above DS line 0 in native pixels, for capture.
-            shaderSource += "\n#define ScreenScale ";
-            shaderSource += std::to_string(ScaleFactor);
-            shaderSource += "\n#define WideOutputHeight ";
-            shaderSource += std::to_string(OutputHeight);
-            shaderSource += "\n#define WideLowResMargin ";
-            shaderSource += std::to_string(TargetMargin);
-        }
-    }
 
     shaderSource += ComputeRendererShaders::Common;
     // GPU::PreciseDepth: exact depth interpolation; off adds nothing.
