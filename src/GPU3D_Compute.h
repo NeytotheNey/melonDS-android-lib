@@ -468,7 +468,7 @@ private:
         return (s64)(TileLayers == 1 ? 8 : 4)*TileSize*TileSize*workTiles;
     }
     [[nodiscard]] bool DefersComputeWork() const noexcept { return SporkWanted != 0 && !SporkFailed; }
-    bool AllocComputeBuffers(bool checked);
+    bool AllocComputeBuffers();
     void AllocStartTileMemory();
     void AllocComputeWork();
     void FreeComputeWork() noexcept;

@@ -226,6 +226,11 @@ int VulkanRenderer::GetOutputShiftY() const noexcept
     return S->Target.ShiftY;
 }
 
+bool VulkanRenderer::FitsWidestView() const noexcept
+{
+    return S->TargetFits(WideMelon::MaxWidth, S->RequestedScale) && S->MarginFits(WideMelon::MaxMargin, S->RequestedScale);
+}
+
 int VulkanRenderer::GetScaleFactor() const noexcept
 {
     return S->ScaleFactor;
@@ -273,40 +278,27 @@ void VulkanRenderer::SetOutputNeed(const GPU& gpu, int frontendNeed) noexcept
     S->Compositor->LogOutputCap(gpu, frontendNeed);
 }
 
-// Not WideMelon::TargetFor: the native 256 x 192 plus whatever the view or polygons extend; shrinks only after new geometry.
-VkTargetView VulkanRenderer::State::FrameTarget(const GPU& gpu) noexcept
+// As GLRenderer's: the view RenderFrame draws into (WideMelon::TargetFor); shrinks only after new geometry.
+WideMelon::ViewPlace VulkanRenderer::State::FrameTarget(const GPU& gpu) noexcept
 {
-    const GPU3D& gpu3d = gpu.GPU3D;
-    const int viewWing = (ViewWidth - WideMelon::NativeWidth) / 2;
-    const int renderWing = (gpu3d.RenderViewWidth - WideMelon::NativeWidth) / 2;
-    // where only the shift differs the polygons' alone counts, as its new columns are still empty and the images can stay
-    const int viewShiftX = viewWing == renderWing ? gpu3d.RenderViewShiftX : ViewShiftX;
-    const int left = std::max(viewWing + viewShiftX, renderWing + gpu3d.RenderViewShiftX);
-    int right = std::max(viewWing - viewShiftX, renderWing - gpu3d.RenderViewShiftX);
-    right += (left + right) & 1;
-    VkTargetView target {WideMelon::NativeWidth + left + right, 0, (left - right) / 2, 0};
-    if (target.Width > WideMelon::MaxWidth || !TargetFits(target.Width, RequestedScale)
-        || (target.Width != WideMelon::NativeWidth && !Compositor->PrepareWide()))
-        target = {ViewWidth, 0, viewShiftX, 0};
-    if (target.Width == WideMelon::NativeWidth)
-        return target;
-
-    const int viewMargin = gpu.WideY ? ViewMargin : 0;
-    const int viewShiftY = viewMargin == gpu3d.RenderViewMargin ? gpu3d.RenderViewShiftY : gpu.WideY ? ViewShiftY : 0;
-    const int top = std::max(viewMargin + viewShiftY, gpu3d.RenderViewMargin + gpu3d.RenderViewShiftY);
-    int bottom = std::max(viewMargin - viewShiftY, gpu3d.RenderViewMargin - gpu3d.RenderViewShiftY);
-    bottom += (top + bottom) & 1;
-    target.Margin = (top + bottom) / 2;
-    target.ShiftY = (top - bottom) / 2;
-    if (target.Margin > WideMelon::MaxMargin || !MarginFits(target.Margin, RequestedScale))
+    const WideMelon::ViewPlace asked {ViewWidth, gpu.WideY ? ViewMargin : 0, ViewShiftX, gpu.WideY ? ViewShiftY : 0};
+    WideMelon::ViewPlace target = WideMelon::TargetFor(asked, gpu.GPU3D.RenderView());
+    if (!TargetFits(target.Width, RequestedScale) || (target.Width != WideMelon::NativeWidth && !Compositor->PrepareWide()))
     {
-        target.Margin = viewMargin;
-        target.ShiftY = viewShiftY;
+        target.Width = ViewWidth;
+        target.ShiftX = ViewShiftX;
+    }
+    if (target.Width == WideMelon::NativeWidth)
+        return {};
+    if (!MarginFits(target.Margin, RequestedScale))
+    {
+        target.Margin = asked.Margin;
+        target.ShiftY = asked.ShiftY;
     }
     return target;
 }
 
-bool VulkanRenderer::State::ResizeTargets(int scale, const VkTargetView& target)
+bool VulkanRenderer::State::ResizeTargets(int scale, const WideMelon::ViewPlace& target)
 {
     if (Device->HasFailed())
         return false;
@@ -462,7 +454,7 @@ bool VulkanRenderer::State::SubmitFrame(VkFrame& frame, VkPicture& picture)
 // The compositor's size follows the targets, so a resizing render gets the Blit first.
 bool VulkanRenderer::KeepFrameForBlit(const GPU& gpu)
 {
-    if (S->RequestedScale != S->ScaleFactor || !(S->FrameTarget(gpu) == S->Target))
+    if (S->RequestedScale != S->ScaleFactor || S->FrameTarget(gpu) != S->Target)
         return false;
 
     S->Kept = S->Shown;
@@ -672,6 +664,12 @@ void VulkanRenderer::RenderFrame(GPU& gpu)
     {
         if (!S->ResizeTargets(S->RequestedScale, S->FrameTarget(gpu)))
             return;
+    }
+    // polygons of another view: adaptive 3D can't leave them out, as the frontend shows the new view's part of the targets
+    if (gpu.GPU3D.RenderView() != S->DrawnView)
+    {
+        S->DrawnView = gpu.GPU3D.RenderView();
+        S->TargetsChanged = true;
     }
     // a redraw at line 0 has no part in it, so a frame checks for the first depth once
     if (!S->UpdateDepthOut(gpu.VCount == 215))
