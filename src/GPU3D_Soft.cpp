@@ -1402,17 +1402,22 @@ void SoftRenderer::RenderPolygonScanline(const GPU& gpu, RendererPolygon* rp, s3
 
 void SoftRenderer::RenderScanline(const GPU& gpu, s32 y, int npolys)
 {
-    for (int i = 0; i < npolys; i++)
+    const auto& band = PolygonBands[y / BandHeight];
+    for (int word = 0; word < (npolys + 63) / 64; word++)
     {
-        RendererPolygon* rp = &PolygonList[i];
-        Polygon* polygon = rp->PolyData;
-
-        if (y >= polygon->YTop && (y < polygon->YBottom || (y == polygon->YTop && polygon->YBottom == polygon->YTop)))
+        // lowest bit first: the polygons keep their order
+        for (u64 bits = band[word]; bits; bits &= bits - 1)
         {
-            if (polygon->IsShadowMask)
-                RenderShadowMaskScanline(gpu.GPU3D, rp, y);
-            else
-                RenderPolygonScanline(gpu, rp, y);
+            RendererPolygon* rp = &PolygonList[word * 64 + __builtin_ctzll(bits)];
+            Polygon* polygon = rp->PolyData;
+
+            if (y >= polygon->YTop && (y < polygon->YBottom || (y == polygon->YTop && polygon->YBottom == polygon->YTop)))
+            {
+                if (polygon->IsShadowMask)
+                    RenderShadowMaskScanline(gpu.GPU3D, rp, y);
+                else
+                    RenderPolygonScanline(gpu, rp, y);
+            }
         }
     }
 }
@@ -1717,11 +1722,23 @@ void SoftRenderer::ClearBuffers(const GPU& gpu)
 
 void SoftRenderer::RenderPolygons(const GPU& gpu, bool threaded, Polygon** polygons, int npolys)
 {
+    for (auto& band : PolygonBands)
+        std::fill_n(band.begin(), (npolys + 63) / 64, 0);
+
     int j = 0;
     for (int i = 0; i < npolys; i++)
     {
-        if (polygons[i]->Degenerate) continue;
-        SetupPolygon(&PolygonList[j++], polygons[i]);
+        Polygon* polygon = polygons[i];
+        if (polygon->Degenerate) continue;
+
+        // a polygon with no height still draws its top line
+        const int first = std::max(polygon->YTop, 0);
+        const int last = std::min(std::max(polygon->YTop, polygon->YBottom - 1), 191);
+        if (first > last) continue;
+
+        for (int band = first / BandHeight; band <= last / BandHeight; band++)
+            PolygonBands[band][j / 64] |= u64{1} << (j % 64);
+        SetupPolygon(&PolygonList[j++], polygon);
     }
 
     RenderScanline(gpu, 0, j);
