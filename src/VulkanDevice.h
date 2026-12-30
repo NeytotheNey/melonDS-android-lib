@@ -103,7 +103,7 @@ struct VulkanBuffer
     bool Coherent = true;
 };
 
-// Used by one thread at a time, the emulator thread for the renderer's; its owner destroys everything made from it first.
+// One thread's, the emulator thread for the renderer's: Fail, Forgive, memory and the queue; the depth thread only reads Vk, Device and Caps. Its owner destroys everything made from it first.
 class VulkanDevice
 {
 public:

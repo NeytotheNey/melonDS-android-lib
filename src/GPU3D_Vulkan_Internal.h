@@ -112,6 +112,8 @@ struct VulkanRenderer::State
     // the compositor bound the picture's color, and its depth, in this Blit
     bool Bound = false;
     bool DepthBound = false;
+    // OutputLayout::DepthPending of the last Blit
+    bool DepthPending = false;
 
     // the frontend has a depth texture for the next frames (SetOutputDepthTexture)
     bool DepthWanted = false;
@@ -196,7 +198,7 @@ struct VulkanRenderer::State
     bool ResizeTargets(int scale, const WideMelon::ViewPlace& target);
     bool MakeTargets(int width, int height);
     bool ClearPicture();
-    bool UpdateDepthOut();
+    bool UpdateDepthOut(bool canMake);
     bool FreeDepthOut();
     bool SubmitFrame(VkFrame& frame, VkPicture& picture);
     bool DrawFrame(const GPU& gpu, const VkTextureDirty& dirty);
@@ -206,6 +208,8 @@ struct VulkanRenderer::State
     bool KeepsCadence(const GPU& gpu, bool changed, u32 drawWhy) noexcept;
     [[nodiscard]] VkSceneInput SceneInput(const GPU& gpu) const noexcept;
     [[nodiscard]] bool NeedsDepthOut() const noexcept { return DepthWanted && !DepthFailed; }
+    // the depth images are there, some frames after the frontend first wants depth
+    [[nodiscard]] bool HasDepthOut() const noexcept { return Pictures[0].Depth != nullptr; }
     bool MakeDepthOut();
     DepthCamera SceneDepthCamera(const GPU3D& gpu3d) noexcept;
 

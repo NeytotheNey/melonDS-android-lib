@@ -43,6 +43,8 @@ enum VkSet : u32
     VkSet_Count,
 };
 
+enum class VkDepthStep { More, Ready, Failed };
+
 class VulkanPipelines
 {
 public:
@@ -63,8 +65,8 @@ public:
     // Always false after a failure, as the frontend loops on it.
     [[nodiscard]] bool NeedsCompile() const noexcept;
     void CompileStep(int& current, int& count);
-    // The first time makes all that only frames with depth need: two passes and the resolve's, sun shadows' and likely tagged pipelines; false after Fail.
-    bool CreateDepth();
+    // Called once a frame until Ready: two passes, then a thread makes the pipelines only frames with depth need, the resolve's, sun shadows' and likely tagged.
+    VkDepthStep CreateDepth();
     // Writes the cache file if pipelines were made since the last time and it grew; a few ms.
     void Save();
 
@@ -93,6 +95,12 @@ public:
     VkRenderPass SunPass = VK_NULL_HANDLE;
 
 private:
+    // Get's part that any thread can do: it changes nothing here and doesn't Fail.
+    VkResult Make(VkPipelineKey key, VkPipeline& pipeline) const;
+    bool StartDepth();
+    // Waits for the thread, if there is one, and takes over its pipelines; its result stays in the worker.
+    void JoinDepth();
+
     struct State;
     std::unique_ptr<State> S;
 };

@@ -417,7 +417,7 @@ struct VkSceneInput
     // the frontend's hidden, light, UI and focus textures and the texture listing, null while it has none of them
     VkTextureSets* Sets = nullptr;
 
-    // the frontend wants depth: draws write attribute A, and polygons of a camera other than TagCamera are marked
+    // the picture gets depth: draws write attribute A, and polygons of a camera other than TagCamera are marked
     bool DepthWanted = false;
     u8 TagCamera = GPU3D::NoSceneCamera;
 
