@@ -399,9 +399,8 @@ bool VulkanRenderer::State::UpdateDepthOut()
 
 bool VulkanRenderer::State::MakeDepthOut()
 {
-    Pipelines.WantDepthTags();
     // made ahead, as a failure in the middle of a frame would be the picture's too
-    if (!Pipelines.Get(VkDepthResolveKey()))
+    if (!Pipelines.CreateDepth())
         return false;
     VkImageView views[kVkFrames] {};
     for (u32 i = 0; i < kVkFrames; i++)

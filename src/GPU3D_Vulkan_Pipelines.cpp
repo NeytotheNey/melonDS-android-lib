@@ -466,7 +466,7 @@ struct VulkanPipelines::State
     std::unordered_map<u32, VkPipeline> Pipelines;  // by VkPipelineKey::Packed
     std::vector<VkPipelineKey> Likely;
     size_t LikelyDone = 0;
-    bool HasDepthTags = false;  // WantDepthTags was called
+    bool HasDepth = false;  // CreateDepth was done
 
     bool OpenCache(const std::string& path);
     void SaveCache();
@@ -513,13 +513,12 @@ void VulkanPipelines::State::SaveCache()
         Log(LogLevel::Warn, "Vulkan: couldn't write the pipeline cache (%zu bytes)\n", file.size());
 }
 
-// The final pass's three, the sun shadows' two and the first of the draw list's.
+// The final pass's three and the first of the draw list's.
 void VulkanPipelines::State::ListLikely()
 {
     Likely.resize(kLikelyKeys);
     Likely.resize(std::min(ListVkPipelineKeys(Likely.data(), kLikelyKeys), kLikelyKeys));
-    Likely.insert(Likely.begin(), {VkEdgeKey(), VkFogKey(false), VkFogKey(true), VkSunKey(VkRenderMode_Opaque),
-        VkSunKey(VkRenderMode_Translucent)});
+    Likely.insert(Likely.begin(), {VkEdgeKey(), VkFogKey(false), VkFogKey(true)});
     LikelyDone = 0;
 }
 
@@ -536,7 +535,6 @@ bool VulkanPipelines::Create(VulkanDevice& device, const std::string& cachePath)
     const bool ok = MakeSampler(device, NearestSampler) && MakeSetLayouts(device, NearestSampler, SetLayouts)
         && MakeLayout(device, SetLayouts, Layout) && MakePool(device, S->Pool) && MakeScenePass(device, false, ScenePass)
         && MakeScenePass(device, true, SceneKeepPass) && MakeFinalPass(device, VK_ATTACHMENT_LOAD_OP_LOAD, FinalPass)
-        && MakeFinalPass(device, VK_ATTACHMENT_LOAD_OP_DONT_CARE, DepthResolvePass) && MakeSunPass(device, SunPass)
         && S->OpenCache(cachePath);
     if (ok)
         S->ListLikely();
@@ -626,17 +624,26 @@ void VulkanPipelines::CompileStep(int& current, int& count)
     Platform::ShaderCompileProgress(NeedsCompile() ? current : count, count);
 }
 
-void VulkanPipelines::WantDepthTags()
+bool VulkanPipelines::CreateDepth()
 {
-    if (S->HasDepthTags)
-        return;
-    S->HasDepthTags = true;
-    for (size_t i = 0, count = S->Likely.size(); i < count; i++)
-    {
-        const VkPipelineKey tagged = VkTagKey(S->Likely[i]);
-        if (tagged != S->Likely[i])
-            S->Likely.push_back(tagged);
-    }
+    if (S->HasDepth)
+        return true;
+    if (!MakeFinalPass(*S->Device, VK_ATTACHMENT_LOAD_OP_DONT_CARE, DepthResolvePass) || !MakeSunPass(*S->Device, SunPass))
+        return false;
+    std::vector<VkPipelineKey> keys {VkDepthResolveKey(), VkSunKey(VkRenderMode_Opaque), VkSunKey(VkRenderMode_Translucent)};
+    for (const VkPipelineKey key : S->Likely)
+        if (VkTagKey(key) != key)
+            keys.push_back(VkTagKey(key));
+    const int count = (int)keys.size();
+    int made = 0;
+    while (made < count && Get(keys[made]))
+        Platform::ShaderCompileProgress(++made, count);
+    S->HasDepth = made == count;
+    // done after a failure too, which ends the frontend's message
+    if (!S->HasDepth)
+        Platform::ShaderCompileProgress(count, count);
+    S->SaveCache();
+    return S->HasDepth;
 }
 
 void VulkanPipelines::Save()
