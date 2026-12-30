@@ -184,21 +184,27 @@ void VulkanReadback::ReadShown(VulkanSharedImage& image)
         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image.Texture, 0);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffers[1]);
         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, native, 0);
-        if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        const bool readable = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (readable)
+        {
+            // the blit of OpenGL's own capture; the shader in Record follows its texels, on Mesa not all of them in a wide view
+            glDisable(GL_SCISSOR_TEST);
+            glBlitFramebuffer(SkippedX, SkippedY, SkippedX + kWidth * SkippedScale, SkippedY + kHeight * SkippedScale, 0, 0, kWidth, kHeight,
+                              GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
+        else
             Platform::Log(Platform::LogLevel::Error, "Vulkan renderer: OpenGL can't read a shared image, so a capture gets an old picture\n");
-
-        // the blit of OpenGL's own capture, whose texels the shader in Record follows
-        glDisable(GL_SCISSOR_TEST);
-        glBlitFramebuffer(SkippedX, SkippedY, SkippedX + kWidth * SkippedScale, SkippedY + kHeight * SkippedScale, 0, 0, kWidth, kHeight,
-                          GL_COLOR_BUFFER_BIT, GL_NEAREST);
         // also after a failure, which HasFailed shows
         (void)image.EndGLUse();
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffers[1]);
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-        glReadPixels(0, 0, kWidth, kHeight, GL_RGBA, GL_UNSIGNED_BYTE, Framebuffer);
-        // as Readback.comp: 6 bits each, red and blue swapped back, and 5 of alpha
-        for (u32& pixel : Framebuffer)
-            pixel = (pixel >> 18 & 0x3F) | (pixel >> 2 & 0x3F00) | (pixel << 14 & 0x3F0000) | (pixel >> 3 & 0x1F000000);
+        if (readable)
+        {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffers[1]);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            glReadPixels(0, 0, kWidth, kHeight, GL_RGBA, GL_UNSIGNED_BYTE, Framebuffer);
+            // as Readback.comp: 6 bits each, red and blue swapped back, and 5 of alpha
+            for (u32& pixel : Framebuffer)
+                pixel = (pixel >> 18 & 0x3F) | (pixel >> 2 & 0x3F00) | (pixel << 14 & 0x3F0000) | (pixel >> 3 & 0x1F000000);
+        }
 
         glDeleteFramebuffers(2, framebuffers);
         glDeleteTextures(1, &native);
