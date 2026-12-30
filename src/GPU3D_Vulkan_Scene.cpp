@@ -20,6 +20,7 @@
 
 #include "GPU3D_Vulkan_Scene.h"
 #include "GPU3D_Vulkan_TexScan.h"
+#include "GPU3D_Vulkan_TexSets.h"
 #include "GPU3D_Vulkan_TexelHeap.h"
 
 #include <algorithm>
@@ -216,6 +217,10 @@ bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
     {
         const Polygon* polygon = input.Polygons[i];
         if (polygon->Degenerate) continue;
+        VkTextureSets::Marks marks {};
+        if (input.Sets) [[unlikely]]
+            marks = input.Sets->Use(*polygon, (input.DispCnt & (1<<0)) != 0);
+        if (marks.Hidden) continue;
 
         if (scene.FirstTranslucent < 0 && polygon->Translucent)
             scene.FirstTranslucent = (int)scene.NumPolygons;
@@ -231,7 +236,8 @@ bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
         out.TexWord = polygon->TexParam & 0xFFFF;
         UseTexelHeap(input, scene.WBuffer, out);
         out.Lines = polygon->Type == 1;
-        out.Light = out.Ui = false;
+        out.Light = marks.Light;
+        out.Ui = marks.Ui;
         out.AlphaClass = VkAlphaClass_Full | VkAlphaClass_Partial;
     }
     return anyOpaqueDraw;

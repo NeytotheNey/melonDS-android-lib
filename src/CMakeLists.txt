@@ -183,6 +183,8 @@ if (ENABLE_VKRENDERER)
         GPU3D_Vulkan_Targets.h
         GPU3D_Vulkan_TexScan.cpp
         GPU3D_Vulkan_TexScan.h
+        GPU3D_Vulkan_TexSets.cpp
+        GPU3D_Vulkan_TexSets.h
         GPU3D_Vulkan_TexelHeap.cpp
         GPU3D_Vulkan_TexelHeap.h
         GPU3D_Vulkan_Textures.cpp

@@ -737,7 +737,7 @@ public:
     virtual bool SetupAccelDepth(DepthCamera& camera) { return false; }
     // the frontend's sun shadows (see SunShadows), given before each frame like the depth texture. only the OpenGL renderer draws them
     virtual void SetSunShadows(const SunShadows& sun) {}
-    // Hidden textures by content hash: the OpenGL renderer skips their polygons; 0 shows all.
+    // Hidden textures by content hash: the OpenGL and Vulkan renderers skip their polygons; 0 shows all.
     virtual void SetHiddenTextures(const u32* hashes, u32 count) {}
     // Light textures by content hash: their pixels get flag 32 in the depth's flags; only OpenGL marks them.
     virtual void SetLightTextures(const u32* hashes, u32 count) {}
@@ -745,7 +745,7 @@ public:
     virtual void SetUiTextures(const u32* hashes, u32 count) {}
     // Focus textures by content hash: the biggest such polygon per scene goes out as the depth's focus.
     virtual void SetFocusTextures(const u32* hashes, u32 count) {}
-    // debug: while on, the OpenGL renderer lists each frame's textures it draws (TextureList), nullptr from the others or while off
+    // debug: while on, the OpenGL and Vulkan renderers list each frame's textures they draw (TextureList), nullptr from the others or while off
     virtual void SetTextureListing(bool on) {}
     [[nodiscard]] virtual const TextureList* GetTextureList() const { return nullptr; }
     // Comp1x (K2c): how the compositor last drew into output buffer [buffer]; false if nothing drew since.
