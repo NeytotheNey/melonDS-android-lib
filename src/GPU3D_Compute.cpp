@@ -674,7 +674,8 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, c
     // Another size of a wide target keeps the programs, except SporkGL's, whose batch also makes its targets.
     const ProgramConfig config {ScaleFactor, TileSize, MaxPolygons, TileLayers, OptMask & ComputeOpt_Shaders, BinMode, CalcMode, FlatMode,
         SetupSSBO, PreciseZWanted, TargetWidth != WideMelon::NativeWidth};
-    if (config != BuiltFor || NeedsShaderCompile() || MissingPrograms != 0 || (SporkWanted != 0 && !SporkFailed))
+    const bool keepsPrograms = config == BuiltFor && !NeedsShaderCompile() && MissingPrograms == 0 && !DefersComputeWork();
+    if (!keepsPrograms)
     {
         DeleteShaders();
         ShaderStepIdx = 0;
@@ -695,8 +696,14 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, c
     int roomTiles = 0, roomSpans = 0;
     bool roomsFound = UseRooms && ComputeWorkRooms::Find(RoomKey(), roomTiles, roomSpans);
     RememberedWorkTiles = roomsFound ? roomTiles : 0;
-    // Allocate the rooms last, as the biggest, so a remembered room never starves the other buffers.
-    ShrinkWorkBuffers();
+    // With the same programs the work buffers' layout is the same too, so the ones that are big enough stay: new storage costs a late frame.
+    if (!keepsPrograms || !ComputeWorkAlloc)
+    {
+        // Allocate the rooms last, as the biggest, so a remembered room never starves the other buffers.
+        ShrinkWorkBuffers();
+        ComputeWorkRoom = {};
+        WarmBuffers.clear();
+    }
 
     // SporkGL mode: the work buffers get storage at the first render its passes draw; Compute mode does not check.
     const bool deferWork = DefersComputeWork();
@@ -730,8 +737,14 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, c
 
     // GPU span indices start at a 16th (33k spans at 4x) or the remembered room; polygon setup still stops at maxYSpanIndices.
     allocStart = SteadyNowNs();
-    if (!(roomsFound && roomSpans > startSpans && AllocXSpans(std::min(roomSpans, maxYSpanIndices))))
-        AllocXSpans(startSpans);
+    const int wantedSpans = std::max(startSpans, std::min(roomSpans, maxYSpanIndices));
+    if (XSpanRoom < wantedSpans)
+    {
+        if (wantedSpans == startSpans || !AllocXSpans(wantedSpans))
+            AllocXSpans(startSpans);
+        if (XSpanRoom > 0)
+            WarmBuffers.insert(WarmBuffers.end(), { XSpanSetupMemory, YSpanIndicesTextureMemory });
+    }
     s64 spanAllocNs = SteadyNowNs() - allocStart;
     // the rooms are this key's from here on (see Reset)
     RoomsKeyChanged = false;
@@ -1973,8 +1986,9 @@ void ComputeRenderer::RenderFrame(GPU& gpu)
     if (WarmPending)
     {
         WarmPending = false;
-        if (WarmEnabled)
+        if (WarmEnabled && !WarmBuffers.empty())
             Warm();
+        WarmBuffers.clear();
     }
     SLOW_LAP(Warm);
 

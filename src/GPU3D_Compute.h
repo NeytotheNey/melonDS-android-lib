@@ -416,8 +416,10 @@ private:
     bool WarmZeroFailed = false;
     bool WarmZeroReady(OpenGL::ShaderCacheStats* cache);
     u64 ZeroBuffer(GLuint buffer) noexcept;
-    double TouchBuffers(std::initializer_list<GLuint> buffers, u64& bytes) noexcept;
+    double TouchBuffers(const std::vector<GLuint>& buffers, u64& bytes) noexcept;
     void Warm();
+    // the ones ResizeTargets gave new storage
+    std::vector<GLuint> WarmBuffers;
     // glUseProgram, which debug builds also count for COMPSLOW
     void UseProgram(GLuint program)
     {
@@ -458,6 +460,8 @@ private:
     {
         s64 FinalTile, BinResult, WorkDesc;
     };
+    // the storage they have, which can be of an earlier, bigger size of the targets
+    ComputeWorkSizes ComputeWorkRoom {};
     ComputeWorkSizes ComputeWorkBytes() const noexcept;
     [[nodiscard]] s64 TileLayerBytes(int workTiles) const noexcept
     {
