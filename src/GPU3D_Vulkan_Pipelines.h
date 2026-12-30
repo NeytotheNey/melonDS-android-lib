@@ -43,6 +43,8 @@ enum VkSet : u32
     VkSet_Count,
 };
 
+enum class VkDepthStep { More, Ready, Failed };
+
 class VulkanPipelines
 {
 public:
@@ -63,8 +65,8 @@ public:
     // Always false after a failure, as the frontend loops on it.
     [[nodiscard]] bool NeedsCompile() const noexcept;
     void CompileStep(int& current, int& count);
-    // The first time makes all that only frames with depth need: two passes and the resolve's, sun shadows' and likely tagged pipelines; false after Fail.
-    bool CreateDepth();
+    // A step of a few ms, one per frame, of all that only frames with depth need: two passes and the resolve's, sun shadows' and likely tagged pipelines.
+    VkDepthStep CreateDepth();
     // Writes the cache file if pipelines were made since the last time and it grew; a few ms.
     void Save();
 

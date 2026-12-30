@@ -378,17 +378,21 @@ bool VulkanRenderer::State::ClearPicture()
     return SubmitFrame(*frame, picture);
 }
 
-// Makes or frees the depth images as the frontend wants depth or not; false after a failure that isn't only the depth's.
-bool VulkanRenderer::State::UpdateDepthOut()
+// Makes, over some frames, or frees the depth images as the frontend wants depth or not; false after a failure that isn't only the depth's.
+bool VulkanRenderer::State::UpdateDepthOut(bool canMake)
 {
-    if (NeedsDepthOut() == (Pictures[0].Depth != nullptr))
+    if (NeedsDepthOut() == HasDepthOut())
         return true;
     if (!NeedsDepthOut())
         return FreeDepthOut();
-    if (MakeDepthOut())
+    if (!canMake)
+        return true;
+    // pipelines made ahead, as a failure in the middle of a frame would be the picture's too
+    const VkDepthStep step = Pipelines.CreateDepth();
+    if (step == VkDepthStep::More || (step == VkDepthStep::Ready && MakeDepthOut()))
         return true;
 
-    // given up on, so NeedsDraw doesn't draw every still frame again for depth it never gets
+    // given up on, so no later frame tries again
     DepthFailed = true;
     const char* what = Device->GetErrorPlace();
     if (!Device->Forgive())
@@ -399,9 +403,6 @@ bool VulkanRenderer::State::UpdateDepthOut()
 
 bool VulkanRenderer::State::MakeDepthOut()
 {
-    // made ahead, as a failure in the middle of a frame would be the picture's too
-    if (!Pipelines.CreateDepth())
-        return false;
     VkImageView views[kVkFrames] {};
     for (u32 i = 0; i < kVkFrames; i++)
     {
@@ -541,11 +542,11 @@ bool VulkanRenderer::State::NeedsDraw(const GPU& gpu, const VkTextureDirty& dirt
     // A GLSeams change forces a redraw even for a still scene, so the toggle shows.
     const bool seamsChanged = gpu.GLSeams != SeamsDrawn;
     SeamsDrawn = gpu.GLSeams;
-    // the frontend wants depth now, and the picture was drawn without
-    const bool needsDepth = NeedsDepthOut() && !(Shown && Shown->HasDepth);
+    // depth can be drawn now, and the picture was drawn without
+    const bool needsDepth = HasDepthOut() && !(Shown && Shown->HasDepth);
     // what adaptive 3D can't leave out
     const u32 drawWhy = (TargetsChanged ? 1u << AdaptiveWhy_Targets : 0) | (seamsChanged ? 1u << AdaptiveWhy_Seams : 0)
-        | (needsDepth ? 1u << AdaptiveWhy_NeedsDepth : 0) | (DepthWanted && Sun != SunDrawn ? 1u << AdaptiveWhy_Sun : 0)
+        | (needsDepth ? 1u << AdaptiveWhy_NeedsDepth : 0) | (HasDepthOut() && Sun != SunDrawn ? 1u << AdaptiveWhy_Sun : 0)
         | (TextureSets->HasChanged() ? 1u << AdaptiveWhy_Textures : 0);
     const bool changed = drawWhy != 0 || dirty.TextureChanged || dirty.PaletteChanged || !gpu.GPU3D.RenderFrameIdentical;
     const bool at215 = gpu.VCount == 215;
@@ -562,7 +563,7 @@ bool VulkanRenderer::State::NeedsDraw(const GPU& gpu, const VkTextureDirty& dirt
 bool VulkanRenderer::State::KeepsCadence(const GPU& gpu, bool changed, u32 drawWhy) noexcept
 {
     const int divisor = std::clamp(gpu.Adaptive3D, 1, AdaptiveCadence::MaxDivisor);
-    const u32 why = divisor == 1 ? 0 : drawWhy | (DepthWanted ? 1u << AdaptiveWhy_DepthWanted : 0)
+    const u32 why = divisor == 1 ? 0 : drawWhy | (HasDepthOut() ? 1u << AdaptiveWhy_DepthWanted : 0)
         | AdaptiveSharedWhy(gpu.VCount, AdaptiveRedraw, Kept != nullptr, CapturedSinceRender, gpu.GPU2D_A.CaptureCnt,
                             gpu.GPU3D.CanHalfCameraSkipRender(), PaceFenceQueue::NowNs() - AdaptiveRenderNs);
     const u32 refusedBefore = gpu.Adaptive3DCount.Refused;
@@ -605,7 +606,7 @@ VkSceneInput VulkanRenderer::State::SceneInput(const GPU& gpu) const noexcept
     input.Scan = TextureScan.get();
     input.Heap = gpu.GLTexCache != 0 ? TexelHeap.get() : nullptr;
     input.TransSkip = gpu.GLTransSkip & 3;
-    input.DepthWanted = NeedsDepthOut();
+    input.DepthWanted = HasDepthOut();
     if (input.DepthWanted && gpu3d.RenderCamera.Valid)
         input.TagCamera = gpu3d.RenderCamera.Index;
     input.Sets = TextureSets->IsActive() ? TextureSets.get() : nullptr;
@@ -672,7 +673,8 @@ void VulkanRenderer::RenderFrame(GPU& gpu)
         if (!S->ResizeTargets(S->RequestedScale, S->FrameTarget(gpu)))
             return;
     }
-    if (!S->UpdateDepthOut())
+    // a redraw at line 0 has no part in it, so a frame gets one step at most
+    if (!S->UpdateDepthOut(gpu.VCount == 215))
         return;
 
     const bool draw = S->NeedsDraw(gpu, dirty);

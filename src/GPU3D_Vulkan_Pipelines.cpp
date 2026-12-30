@@ -21,6 +21,7 @@
 #include "GPU3D_Vulkan_Pipelines.h"
 
 #include <algorithm>
+#include <chrono>
 #include <iterator>
 #include <unordered_map>
 #include <vector>
@@ -56,6 +57,13 @@ namespace
 constexpr u32 kMaxSets = 8;
 // How many of the draw list's keys are made ahead: all that a wide set of games needed; one made late can cost a frame.
 constexpr u32 kLikelyKeys = 146;
+// A step of CreateDepth starts no further pipeline after this long.
+constexpr float kDepthStepMs = 2;
+
+float MsSince(std::chrono::steady_clock::time_point start)
+{
+    return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
 
 // ---- the saved pipeline cache
 
@@ -466,11 +474,17 @@ struct VulkanPipelines::State
     std::unordered_map<u32, VkPipeline> Pipelines;  // by VkPipelineKey::Packed
     std::vector<VkPipelineKey> Likely;
     size_t LikelyDone = 0;
+    // CreateDepth's, empty before its first step
+    std::vector<VkPipelineKey> DepthKeys;
+    size_t DepthDone = 0;
+    int DepthSteps = 0;
+    float DepthLongestMs = 0;
     bool HasDepth = false;  // CreateDepth was done
 
     bool OpenCache(const std::string& path);
     void SaveCache();
     void ListLikely();
+    void ListDepth();
 };
 
 // A file that can't be used only costs time.
@@ -520,6 +534,15 @@ void VulkanPipelines::State::ListLikely()
     Likely.resize(std::min(ListVkPipelineKeys(Likely.data(), kLikelyKeys), kLikelyKeys));
     Likely.insert(Likely.begin(), {VkEdgeKey(), VkFogKey(false), VkFogKey(true)});
     LikelyDone = 0;
+}
+
+// The depth resolve's, the sun shadows' two and the likely ones that tag.
+void VulkanPipelines::State::ListDepth()
+{
+    DepthKeys = {VkDepthResolveKey(), VkSunKey(VkRenderMode_Opaque), VkSunKey(VkRenderMode_Translucent)};
+    for (const VkPipelineKey key : Likely)
+        if (VkTagKey(key) != key)
+            DepthKeys.push_back(VkTagKey(key));
 }
 
 VulkanPipelines::VulkanPipelines() : S(std::make_unique<State>()) {}
@@ -624,26 +647,36 @@ void VulkanPipelines::CompileStep(int& current, int& count)
     Platform::ShaderCompileProgress(NeedsCompile() ? current : count, count);
 }
 
-bool VulkanPipelines::CreateDepth()
+VkDepthStep VulkanPipelines::CreateDepth()
 {
     if (S->HasDepth)
-        return true;
-    if (!MakeFinalPass(*S->Device, VK_ATTACHMENT_LOAD_OP_DONT_CARE, DepthResolvePass) || !MakeSunPass(*S->Device, SunPass))
-        return false;
-    std::vector<VkPipelineKey> keys {VkDepthResolveKey(), VkSunKey(VkRenderMode_Opaque), VkSunKey(VkRenderMode_Translucent)};
-    for (const VkPipelineKey key : S->Likely)
-        if (VkTagKey(key) != key)
-            keys.push_back(VkTagKey(key));
-    const int count = (int)keys.size();
-    int made = 0;
-    while (made < count && Get(keys[made]))
-        Platform::ShaderCompileProgress(++made, count);
-    S->HasDepth = made == count;
-    // done after a failure too, which ends the frontend's message
-    if (!S->HasDepth)
-        Platform::ShaderCompileProgress(count, count);
-    S->SaveCache();
-    return S->HasDepth;
+        return VkDepthStep::Ready;
+    const auto start = std::chrono::steady_clock::now();
+    if (S->DepthKeys.empty())
+    {
+        if (!MakeFinalPass(*S->Device, VK_ATTACHMENT_LOAD_OP_DONT_CARE, DepthResolvePass) || !MakeSunPass(*S->Device, SunPass))
+            return VkDepthStep::Failed;
+        S->ListDepth();
+    }
+    if (S->DepthDone == S->DepthKeys.size())
+    {
+        // in a step without pipelines, as it takes some ms too
+        S->SaveCache();
+        S->HasDepth = true;
+        Log(LogLevel::Info, "Vulkan: made %zu pipelines for depth in %d frames, the longest %.1f ms, saved the cache in %.1f ms\n",
+            S->DepthDone, S->DepthSteps, S->DepthLongestMs, MsSince(start));
+        return VkDepthStep::More;
+    }
+    do
+    {
+        if (!Get(S->DepthKeys[S->DepthDone]))
+            return VkDepthStep::Failed;
+        S->DepthDone++;
+    }
+    while (S->DepthDone < S->DepthKeys.size() && MsSince(start) < kDepthStepMs);
+    S->DepthSteps++;
+    S->DepthLongestMs = std::max(S->DepthLongestMs, MsSince(start));
+    return VkDepthStep::More;
 }
 
 void VulkanPipelines::Save()
