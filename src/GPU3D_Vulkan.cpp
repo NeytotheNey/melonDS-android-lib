@@ -429,7 +429,7 @@ DepthCamera VulkanRenderer::State::SceneDepthCamera(const GPU3D& gpu3d) noexcept
     if (Scene->HasPolygons)
     {
         camera = ToDepthCamera(gpu3d.RenderCamera);
-        // camera.Focus is the focus textures' polygon, which nothing finds yet (VkSceneInput::Sets)
+        camera.Focus = TextureSets->GetFocus();
     }
     camera.Focus.WBuffer = Scene->WBuffer;
     camera.Focus.Scene = ++DepthScenes;
@@ -451,6 +451,36 @@ bool VulkanRenderer::State::SubmitFrame(VkFrame& frame, VkPicture& picture)
         return false;
     Shown = &picture;
     return true;
+}
+
+void VulkanRenderer::SetHiddenTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetHidden(hashes, count);
+}
+
+void VulkanRenderer::SetLightTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetLight(hashes, count);
+}
+
+void VulkanRenderer::SetUiTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetUi(hashes, count);
+}
+
+void VulkanRenderer::SetFocusTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetFocus(hashes, count);
+}
+
+void VulkanRenderer::SetTextureListing(bool on)
+{
+    S->TextureSets->SetListing(on);
+}
+
+const TextureList* VulkanRenderer::GetTextureList() const
+{
+    return S->TextureSets->GetList();
 }
 
 void VulkanRenderer::Reset(GPU& gpu)
@@ -479,6 +509,9 @@ void VulkanRenderer::State::SyncTextureMemory(GPU& gpu, VkTextureDirty& dirty)
         dirty.TextureChanged = dirty.PaletteChanged = true;
         TexMemDirtyAll = false;
     }
+
+    // Here and not in DrawFrame, so the hashes also see the changes of a frame that isn't drawn.
+    TextureSets->BeginFrame(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
 }
 
 // False when the picture would be the same, so the next Blits show the last one again.
@@ -489,6 +522,8 @@ bool VulkanRenderer::State::NeedsDraw(const GPU& gpu, const VkTextureDirty& dirt
     SeamsDrawn = gpu.GLSeams;
     // the frontend wants depth now, and the picture was drawn without
     const bool needsDepth = NeedsDepthOut() && !(Shown && Shown->HasDepth);
+    if (TextureSets->HasChanged())
+        return true;
     return TargetsChanged || needsDepth || seamsChanged || dirty.TextureChanged || dirty.PaletteChanged || !gpu.GPU3D.RenderFrameIdentical;
 }
 
@@ -525,6 +560,7 @@ VkSceneInput VulkanRenderer::State::SceneInput(const GPU& gpu) const noexcept
     input.DepthWanted = NeedsDepthOut();
     if (input.DepthWanted && gpu3d.RenderCamera.Valid)
         input.TagCamera = gpu3d.RenderCamera.Index;
+    input.Sets = TextureSets->IsActive() ? TextureSets.get() : nullptr;
     return input;
 }
 
@@ -532,6 +568,7 @@ bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirt
 {
     TextureScan->BeginFrame(gpu.VRAMFlat_Texture, dirty);
     TexelHeap->BeginFrame(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
+    TextureSets->BeginScene();
     const VkSceneInput input = SceneInput(gpu);
     BuildVkScene(input, *Scene);
     BuildVkDrawList(*Scene, *Draws);

@@ -624,7 +624,7 @@ struct DepthCamera
     std::array<float, 4> Viewport {};
     // False when W-buffered, orthographic, under half the polygons use it, or no depth; Proj and Viewport still hold the pick.
     bool Valid = false;
-    // the scene's focus, which goes with its camera whether or not that's Valid (only the OpenGL renderer finds one)
+    // the scene's focus, which goes with its camera whether or not that's Valid (only the OpenGL and Vulkan renderers find one)
     DepthFocus Focus {};
 };
 // A scene camera as the frontend gets it: 20.12 as exact floats, viewport as left, top, width, height.
@@ -739,15 +739,15 @@ public:
     virtual bool SetupAccelDepth(DepthCamera& camera) { return false; }
     // the frontend's sun shadows (see SunShadows), given before each frame like the depth texture. only the OpenGL renderer draws them
     virtual void SetSunShadows(const SunShadows& sun) {}
-    // Hidden textures by content hash: the OpenGL renderer skips their polygons; 0 shows all.
+    // Hidden textures by content hash: the OpenGL and Vulkan renderers skip their polygons; 0 shows all.
     virtual void SetHiddenTextures(const u32* hashes, u32 count) {}
-    // Light textures by content hash: their pixels get flag 32 in the depth's flags; only OpenGL marks them.
+    // Light textures by content hash: their pixels get flag 32 in the depth's flags; only OpenGL and Vulkan mark them.
     virtual void SetLightTextures(const u32* hashes, u32 count) {}
-    // UI textures by content hash: the depth hands their pixels over as 2D on top; only OpenGL marks them.
+    // UI textures by content hash: the depth hands their pixels over as 2D on top; only OpenGL and Vulkan mark them.
     virtual void SetUiTextures(const u32* hashes, u32 count) {}
     // Focus textures by content hash: the biggest such polygon per scene goes out as the depth's focus.
     virtual void SetFocusTextures(const u32* hashes, u32 count) {}
-    // debug: while on, the OpenGL renderer lists each frame's textures it draws (TextureList), nullptr from the others or while off
+    // debug: while on, the OpenGL and Vulkan renderers list each frame's textures they draw (TextureList), nullptr from the others or while off
     virtual void SetTextureListing(bool on) {}
     [[nodiscard]] virtual const TextureList* GetTextureList() const { return nullptr; }
     // Comp1x (K2c): how the compositor last drew into output buffer [buffer]; false if nothing drew since.

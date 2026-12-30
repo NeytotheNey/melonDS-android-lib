@@ -391,7 +391,7 @@ struct VkSceneInput
     // GPU::GLTransSkip bits 0 and 1: leaves out translucent polygons' draws that can't change a pixel
     int TransSkip = 0;
 
-    // the frontend's hidden, light, UI and focus textures, null while it has none
+    // the frontend's hidden, light, UI and focus textures and the texture listing, null while it has none of them
     VkTextureSets* Sets = nullptr;
 
     // the frontend wants depth: draws write attribute A, and polygons of a camera other than TagCamera are marked
@@ -478,7 +478,7 @@ struct VkScene
     bool WideFrameY;
     int FrameMargin, FrameTop, TargetTop;
 
-    // the polygons to draw, in render order without the degenerate ones; FirstTranslucent is -1 when there is none
+    // the polygons to draw, in render order without the degenerate and hidden ones; FirstTranslucent is -1 when there is none
     u32 NumPolygons;
     int FirstTranslucent;
     VkScenePolygon Polygons[PolygonRAMSize];

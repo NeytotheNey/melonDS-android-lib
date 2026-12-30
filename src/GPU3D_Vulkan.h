@@ -69,6 +69,13 @@ public:
     [[nodiscard]] int GetOutputShiftX() const noexcept override;
     [[nodiscard]] int GetOutputShiftY() const noexcept override;
 
+    void SetHiddenTextures(const u32* hashes, u32 count) override;
+    void SetLightTextures(const u32* hashes, u32 count) override;
+    void SetUiTextures(const u32* hashes, u32 count) override;
+    void SetFocusTextures(const u32* hashes, u32 count) override;
+    void SetTextureListing(bool on) override;
+    [[nodiscard]] const TextureList* GetTextureList() const override;
+
     void Reset(GPU& gpu) override;
     void Stop(const GPU& gpu) override;
     void SavestateLoaded() override;
