@@ -236,6 +236,39 @@ bool MakeFinalPass(VulkanDevice& device, VkRenderPass& pass)
     return MakePass(device, &attachment, 1, subpass, dependencies, pass);
 }
 
+// The attributes and depth of SceneKeepPass, which the final pass may have sampled.
+bool MakeSunPass(VulkanDevice& device, VkRenderPass& pass)
+{
+    constexpr VkImageLayout attrLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    constexpr VkAttachmentLoadOp load = VK_ATTACHMENT_LOAD_OP_LOAD;
+    constexpr VkAttachmentStoreOp store = VK_ATTACHMENT_STORE_OP_STORE;
+    // the stencil is kept too, for the tools that copy it
+    const VkAttachmentDescription attachments[] =
+    {
+        {0, kVkAttrFormat, VK_SAMPLE_COUNT_1_BIT, load, store, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            attrLayout, attrLayout},
+        {0, device.Caps.DepthFormat, VK_SAMPLE_COUNT_1_BIT, load, store, load, store, depthLayout, depthLayout},
+    };
+    // the scene's fragment shader writes the color to location 0
+    constexpr VkAttachmentReference colors[] = {{VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_UNDEFINED}, {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
+    constexpr VkAttachmentReference depth {1, depthLayout};
+    VkSubpassDescription subpass {};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = std::size(colors);
+    subpass.pColorAttachments = colors;
+    subpass.pDepthStencilAttachment = &depth;
+    constexpr VkSubpassDependency dependencies[] =
+    {
+        // after the scene pass, whose own dependency ends at the first two stages, and the final pass's reads
+        {VK_SUBPASS_EXTERNAL, 0, kColorStage | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, kColorStage | kDepthStages, kColorWrite,
+            kColorAccess | kDepthAccess, 0},
+        // to the depth resolve, or a tool's copies; storing the depth counts as a write
+        {0, VK_SUBPASS_EXTERNAL, kColorStage | kDepthStages, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+            kColorWrite | kDepthWrite, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT, 0},
+    };
+    return MakePass(device, attachments, std::size(attachments), subpass, dependencies, pass);
+}
+
 // ---- pipelines
 
 struct Shader
@@ -339,6 +372,12 @@ void SetBlend(VkPipelineKey key, VkPipelineColorBlendAttachmentState (&targets)[
         (VkBlendFactor)state.SrcAlpha, (VkBlendFactor)state.DstAlpha, (VkBlendOp)state.AlphaOp, key.ColorWrite ? 0xFu : 0u};
     targets[1] = {};
     targets[1].colorWriteMask = key.AttrMask;
+    if (key.Sun)
+    {
+        // the larger tag stays; VK_BLEND_OP_MAX ignores the factors
+        targets[1].blendEnable = VK_TRUE;
+        targets[1].alphaBlendOp = VK_BLEND_OP_MAX;
+    }
 }
 
 VkResult MakeModule(const VulkanDevice& device, const Shader& shader, VkShaderModule& module)
@@ -466,12 +505,13 @@ void VulkanPipelines::State::SaveCache()
         Log(LogLevel::Warn, "Vulkan: couldn't write the pipeline cache (%zu bytes)\n", file.size());
 }
 
-// The final pass's three and the first of the draw list's.
+// The final pass's three, the sun shadows' two and the first of the draw list's.
 void VulkanPipelines::State::ListLikely()
 {
     Likely.resize(kLikelyKeys);
     Likely.resize(std::min(ListVkPipelineKeys(Likely.data(), kLikelyKeys), kLikelyKeys));
-    Likely.insert(Likely.begin(), {VkEdgeKey(), VkFogKey(false), VkFogKey(true)});
+    Likely.insert(Likely.begin(), {VkEdgeKey(), VkFogKey(false), VkFogKey(true), VkSunKey(VkRenderMode_Opaque),
+        VkSunKey(VkRenderMode_Translucent)});
     LikelyDone = 0;
 }
 
@@ -487,7 +527,8 @@ bool VulkanPipelines::Create(VulkanDevice& device, const std::string& cachePath)
     S->Device = &device;
     const bool ok = MakeSampler(device, NearestSampler) && MakeSetLayouts(device, NearestSampler, SetLayouts)
         && MakeLayout(device, SetLayouts, Layout) && MakePool(device, S->Pool) && MakeScenePass(device, false, ScenePass)
-        && MakeScenePass(device, true, SceneKeepPass) && MakeFinalPass(device, FinalPass) && S->OpenCache(cachePath);
+        && MakeScenePass(device, true, SceneKeepPass) && MakeFinalPass(device, FinalPass) && MakeSunPass(device, SunPass)
+        && S->OpenCache(cachePath);
     if (ok)
         S->ListLikely();
     else
@@ -505,7 +546,7 @@ void VulkanPipelines::Destroy()
         for (const auto& [key, pipeline] : S->Pipelines)
             vk.vkDestroyPipeline(device, pipeline, nullptr);
         vk.vkDestroyPipelineCache(device, S->Cache, nullptr);
-        for (const VkRenderPass pass : {ScenePass, SceneKeepPass, FinalPass})
+        for (const VkRenderPass pass : {ScenePass, SceneKeepPass, FinalPass, SunPass})
             vk.vkDestroyRenderPass(device, pass, nullptr);
         vk.vkDestroyDescriptorPool(device, S->Pool, nullptr);
         vk.vkDestroyPipelineLayout(device, Layout, nullptr);
@@ -518,7 +559,7 @@ void VulkanPipelines::Destroy()
         layout = VK_NULL_HANDLE;
     Layout = VK_NULL_HANDLE;
     NearestSampler = VK_NULL_HANDLE;
-    ScenePass = SceneKeepPass = FinalPass = VK_NULL_HANDLE;
+    ScenePass = SceneKeepPass = FinalPass = SunPass = VK_NULL_HANDLE;
 }
 
 VkPipeline VulkanPipelines::Get(VkPipelineKey key)
@@ -542,7 +583,7 @@ VkPipeline VulkanPipelines::Get(VkPipelineKey key)
     if (result == VK_SUCCESS)
         result = MakeModule(device, shaders[1], modules[1]);
     if (result == VK_SUCCESS)
-        result = MakePipeline(device, key, modules, Layout, InFinalPass(key) ? FinalPass : ScenePass, S->Cache, pipeline);
+        result = MakePipeline(device, key, modules, Layout, InFinalPass(key) ? FinalPass : key.Sun ? SunPass : ScenePass, S->Cache, pipeline);
     for (const VkShaderModule module : modules)
         device.Vk.vkDestroyShaderModule(device.Device, module, nullptr);
     if (result != VK_SUCCESS)
