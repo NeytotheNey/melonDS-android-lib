@@ -154,6 +154,9 @@ struct VulkanRenderer::State
     bool TargetsChanged = true;
     bool TexMemDirtyAll = true;
     int SeamsDrawn = 0;
+    // the frontend's sun shadows and the last drawn ones, as new ones need an unchanged scene drawn again
+    SunShadows Sun;
+    SunShadows SunDrawn;
 
     // GPU::GLPace: as GLRenderer's, a fence per unfinished Blit
     PaceFenceQueue PaceFences {500000000, GL_SYNC_FLUSH_COMMANDS_BIT};

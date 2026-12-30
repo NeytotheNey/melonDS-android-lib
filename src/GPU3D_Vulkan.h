@@ -96,6 +96,7 @@ public:
     bool SetupAccelDepth(DepthCamera& camera) override;
     void SetOutputTexture(int buffer, u32 texture) override;
     void SetOutputDepthTexture(int buffer, u32 texture) override;
+    void SetSunShadows(const SunShadows& sun) override;
     bool TakeOutputLayout(int buffer, OutputLayout& layout) override;
     [[nodiscard]] bool RunsHiresCapture(int debug) const noexcept override;
 

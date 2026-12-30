@@ -630,7 +630,7 @@ struct DepthCamera
 // A scene camera as the frontend gets it: 20.12 as exact floats, viewport as left, top, width, height.
 DepthCamera ToDepthCamera(const GPU3D::SceneCamera& camera) noexcept;
 
-// Sun shadows: while On, the OpenGL renderer draws each polygon a second time flattened away from the sun.
+// Sun shadows: while On, the renderer draws each polygon a second time flattened away from the sun.
 struct SunShadows
 {
     bool On = false;
@@ -737,7 +737,7 @@ public:
     virtual void SetOutputDepthTexture(int buffer, u32 texture) {}
     // Binds the 3D depth for the compositor's depth pass with its camera in [camera]; false if none.
     virtual bool SetupAccelDepth(DepthCamera& camera) { return false; }
-    // the frontend's sun shadows (see SunShadows), given before each frame like the depth texture. only the OpenGL renderer draws them
+    // the frontend's sun shadows (see SunShadows), given before each frame like the depth texture. OpenGL and Vulkan draw them
     virtual void SetSunShadows(const SunShadows& sun) {}
     // Hidden textures by content hash: the OpenGL and Vulkan renderers skip their polygons; 0 shows all.
     virtual void SetHiddenTextures(const u32* hashes, u32 count) {}

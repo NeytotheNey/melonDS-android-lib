@@ -483,6 +483,11 @@ const TextureList* VulkanRenderer::GetTextureList() const
     return S->TextureSets->GetList();
 }
 
+void VulkanRenderer::SetSunShadows(const SunShadows& sun)
+{
+    S->Sun = sun;
+}
+
 void VulkanRenderer::Reset(GPU& gpu)
 {
     // Held wings, hi-res capture copies and the filtered 2D map belong to the old scene.
@@ -522,7 +527,7 @@ bool VulkanRenderer::State::NeedsDraw(const GPU& gpu, const VkTextureDirty& dirt
     SeamsDrawn = gpu.GLSeams;
     // the frontend wants depth now, and the picture was drawn without
     const bool needsDepth = NeedsDepthOut() && !(Shown && Shown->HasDepth);
-    if (TextureSets->HasChanged())
+    if (TextureSets->HasChanged() || (DepthWanted && Sun != SunDrawn))
         return true;
     return TargetsChanged || needsDepth || seamsChanged || dirty.TextureChanged || dirty.PaletteChanged || !gpu.GPU3D.RenderFrameIdentical;
 }
@@ -561,6 +566,10 @@ VkSceneInput VulkanRenderer::State::SceneInput(const GPU& gpu) const noexcept
     if (input.DepthWanted && gpu3d.RenderCamera.Valid)
         input.TagCamera = gpu3d.RenderCamera.Index;
     input.Sets = TextureSets->IsActive() ? TextureSets.get() : nullptr;
+    input.Sun = &Sun;
+    input.Camera = &gpu3d.RenderCamera;
+    input.Cameras = &gpu3d.RenderCameras;
+    input.TextureMemory = gpu.VRAMFlat_Texture;
     return input;
 }
 
@@ -571,6 +580,7 @@ bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirt
     TextureSets->BeginScene();
     const VkSceneInput input = SceneInput(gpu);
     BuildVkScene(input, *Scene);
+    SunDrawn = Sun;
     BuildVkDrawList(*Scene, *Draws);
 
     VkFrame* frame;

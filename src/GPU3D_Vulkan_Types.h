@@ -277,7 +277,8 @@ struct VkPipelineKey
     u32 AttrMask : 4;      // VkAttrMask
     u32 Stencil : 4;       // VkStencil
     u32 TexPlane : 1;      // scene, in the likeliest keys: every texel is in the heap's color plane, so the shader has no other way to get one
-    u32 Unused : 6;        // 0
+    u32 Sun : 1;           // scene: the sun shadows' draws, in their own pass and with the larger value in the attribute target
+    u32 Unused : 5;        // 0
 
     [[nodiscard]] u32 Packed() const noexcept
     {
@@ -327,6 +328,18 @@ inline VkPipelineKey VkTagKey(VkPipelineKey key) noexcept
 {
     if (key.Program == VkProgram_Scene && key.DepthWrite)
         key.AttrMask |= VkAttrMask_Tag;
+    return key;
+}
+
+// The sun shadows' pipeline, for VkRenderMode_Opaque or VkRenderMode_Translucent.
+inline VkPipelineKey VkSunKey(VkRenderMode mode) noexcept
+{
+    VkPipelineKey key {};
+    key.Program = VkProgram_Scene;
+    key.Mode = mode;
+    key.DepthCompare = VkCompare_LessEqual;
+    key.AttrMask = VkAttrMask_Tag;
+    key.Sun = 1;
     return key;
 }
 
@@ -398,6 +411,12 @@ struct VkSceneInput
     bool DepthWanted = false;
     u8 TagCamera = GPU3D::NoSceneCamera;
 
+    // the frontend's sun shadows, null for none, and what else they need: GPU3D's RenderCamera and RenderCameras, GPU::VRAMFlat_Texture
+    const SunShadows* Sun = nullptr;
+    const GPU3D::SceneCamera* Camera = nullptr;
+    const GPU3D::CameraTable* Cameras = nullptr;
+    const u8* TextureMemory = nullptr;
+
     [[nodiscard]] int TargetLeft() const noexcept { return (TargetWidth - 256) / 2 + TargetShiftX; }
     [[nodiscard]] int TargetTop() const noexcept { return TargetMargin + TargetShiftY; }
 };
@@ -448,6 +467,16 @@ struct VkSceneEdge
 };
 static_assert(sizeof(VkSceneEdge) == 16);
 
+// Sun shadows that draw together, as VkRenderMode_Opaque or VkRenderMode_Translucent.
+struct VkSunDraw
+{
+    u32 FirstIndex;
+    u32 NumIndices;
+    VkRenderMode Mode;
+};
+// What moves their depth forward, GLRenderer's SunShadowDepthBias.
+constexpr float kVkSunDepthBias = 3.0f * 512.0f;
+
 // About 3 MB, allocated once by its owner and filled again for each frame; only the Num parts are valid.
 struct VkScene
 {
@@ -489,12 +518,15 @@ struct VkScene
     u32 EdgeInfo[kVkMaxVertices];
     u32 NumEdges;
     VkSceneEdge Edges[kVkMaxEdges];
-    // the polygons' and then the skirts'
+    // the polygons', then the skirts' and the sun shadows'
     u32 NumIndices;
     u16 Indices[kVkMaxIndices];
     // the skirts' until BuildVkScene appends them to Indices
     u32 NumSkirtIndices;
     u16 SkirtIndices[kVkMaxSkirtIndices];
+    // the opaque ones, then the translucent ones; at most one a shadow and mode
+    u32 NumSunDraws;
+    VkSunDraw SunDraws[2 * PolygonRAMSize];
 };
 
 // ---- a frame's draws, made by BuildVkDrawList

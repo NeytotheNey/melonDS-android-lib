@@ -21,10 +21,41 @@
 #ifndef GPU3D_VULKAN_SCENE_H
 #define GPU3D_VULKAN_SCENE_H
 
+#include <algorithm>
+
 #include "GPU3D_Vulkan_Types.h"
 
 namespace melonDS
 {
+
+// How a polygon's positions become target pixels.
+struct VkPositionMap
+{
+    int Scale;
+    int PosFrac;
+    bool PosSub;  // keeps the hi-res fraction
+    bool WideX, WideY;
+    int XAdjust, YAdjust;  // the target's columns and rows before native 0 less the polygons', in hi-res pixels
+
+    // a hi-res position times scale in 1 / (1 << PosFrac) target pixels
+    [[nodiscard]] u32 FromHires(s32 scaled) const noexcept
+    {
+        if (PosSub)
+            return (((u32)scaled << PosFrac) + (8u >> PosFrac)) >> 4;
+        return ((u32)scaled >> 4) << PosFrac;
+    }
+
+    // wide views always go through the hi-res position, which GPU3D already placed on the wide target
+    [[nodiscard]] u32 MapHires(s32 hires, bool wide, int adjust) const noexcept
+    {
+        return FromHires((wide ? std::max(hires + adjust, 0) : hires) * Scale);
+    }
+
+    [[nodiscard]] u32 Map(s32 native, s32 hires, bool wide, int adjust) const noexcept
+    {
+        return wide || Scale > 1 ? MapHires(hires, wide, adjust) : (u32)native << PosFrac;
+    }
+};
 
 // Fills all of scene but the unused array elements from input, and can't fail; calls the two below for each polygon.
 void BuildVkScene(const VkSceneInput& input, VkScene& scene);

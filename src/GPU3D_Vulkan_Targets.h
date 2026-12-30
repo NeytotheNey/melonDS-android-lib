@@ -56,6 +56,7 @@ public:
     VkFramebuffer FinalFramebuffers[kVkFrames] {};
     // null without AddDepthOut
     VkFramebuffer DepthOutFramebuffers[kVkFrames] {};
+    VkFramebuffer SunFramebuffer = VK_NULL_HANDLE;
     // VkSet_Final, allocated by the first Resize, written again by each, and kept by Destroy as sets can't be freed one by one
     VkDescriptorSet FinalSet = VK_NULL_HANDLE;
 

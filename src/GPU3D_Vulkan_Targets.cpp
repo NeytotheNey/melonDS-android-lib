@@ -77,6 +77,8 @@ bool VulkanTargets::Resize(VulkanDevice& device, VulkanPipelines& pipelines, int
         if (!CreateFramebuffer(device, pipelines.ScenePass, {colors[i], Attr.View, Depth.View}, width, height, SceneFramebuffers[i])
             || !CreateFramebuffer(device, pipelines.FinalPass, {colors[i]}, width, height, FinalFramebuffers[i]))
             return false;
+    if (!CreateFramebuffer(device, pipelines.SunPass, {Attr.View, Depth.View}, width, height, SunFramebuffer))
+        return false;
 
     WriteFinalSet(device, FinalSet, DepthOnlyView, Attr.View);
     Width = width;
@@ -118,6 +120,9 @@ void VulkanTargets::Destroy()
         }
         SceneFramebuffers[i] = FinalFramebuffers[i] = VK_NULL_HANDLE;
     }
+    if (Device->CanDestroy())
+        vk.vkDestroyFramebuffer(Device->Device, SunFramebuffer, nullptr);
+    SunFramebuffer = VK_NULL_HANDLE;
     if (Device->CanDestroy())
         vk.vkDestroyImageView(Device->Device, DepthOnlyView, nullptr);
     DepthOnlyView = VK_NULL_HANDLE;
