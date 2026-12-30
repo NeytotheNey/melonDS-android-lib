@@ -57,6 +57,11 @@ u32* VulkanRenderer::GetLine(int line)
     return S->Readback.GetLine(0);
 }
 
+bool VulkanRenderer::TakeEarlyCaptureFrame(bool use)
+{
+    return use && !S->Readback.IsMissing();
+}
+
 void VulkanRenderer::FlushCommands()
 {
     // RenderFrame has submitted Vulkan's
