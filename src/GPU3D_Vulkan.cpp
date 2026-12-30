@@ -673,7 +673,7 @@ void VulkanRenderer::RenderFrame(GPU& gpu)
         if (!S->ResizeTargets(S->RequestedScale, S->FrameTarget(gpu)))
             return;
     }
-    // a redraw at line 0 has no part in it, so a frame gets one step at most
+    // a redraw at line 0 has no part in it, so a frame checks for the first depth once
     if (!S->UpdateDepthOut(gpu.VCount == 215))
         return;
 

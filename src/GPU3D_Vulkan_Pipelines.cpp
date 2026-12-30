@@ -21,6 +21,7 @@
 #include "GPU3D_Vulkan_Pipelines.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <iterator>
 #include <unordered_map>
@@ -57,8 +58,6 @@ namespace
 constexpr u32 kMaxSets = 8;
 // How many of the draw list's keys are made ahead: all that a wide set of games needed; one made late can cost a frame.
 constexpr u32 kLikelyKeys = 146;
-// A step of CreateDepth starts no further pipeline after this long.
-constexpr float kDepthStepMs = 2;
 
 float MsSince(std::chrono::steady_clock::time_point start)
 {
@@ -461,6 +460,19 @@ VkResult MakePipeline(const VulkanDevice& device, VkPipelineKey key, const VkSha
     return device.Vk.vkCreateGraphicsPipelines(device.Device, cache, 1, &info, nullptr, &pipeline);
 }
 
+// CreateDepth's thread and what it hands back: Made, Result and Ms are the thread's until Done.
+struct DepthWorker
+{
+    Platform::Thread* Thread = nullptr;
+    std::vector<VkPipelineKey> Keys;
+    std::vector<VkPipeline> Made;  // of the first of Keys, up to the one that failed
+    VkResult Result = VK_SUCCESS;
+    float Ms = 0;
+    std::atomic<bool> Stop {false};
+    std::atomic<bool> Done {false};
+    int Frames = 1;  // that went by without depth
+};
+
 }
 
 struct VulkanPipelines::State
@@ -474,17 +486,14 @@ struct VulkanPipelines::State
     std::unordered_map<u32, VkPipeline> Pipelines;  // by VkPipelineKey::Packed
     std::vector<VkPipelineKey> Likely;
     size_t LikelyDone = 0;
-    // CreateDepth's, empty before its first step
-    std::vector<VkPipelineKey> DepthKeys;
-    size_t DepthDone = 0;
-    int DepthSteps = 0;
-    float DepthLongestMs = 0;
+    std::unique_ptr<DepthWorker> Worker;  // from CreateDepth's first call on
     bool HasDepth = false;  // CreateDepth was done
 
     bool OpenCache(const std::string& path);
     void SaveCache();
+    void FailFor(VkPipelineKey key, VkResult result);
     void ListLikely();
-    void ListDepth();
+    [[nodiscard]] std::vector<VkPipelineKey> ListDepth() const;
 };
 
 // A file that can't be used only costs time.
@@ -527,6 +536,12 @@ void VulkanPipelines::State::SaveCache()
         Log(LogLevel::Warn, "Vulkan: couldn't write the pipeline cache (%zu bytes)\n", file.size());
 }
 
+void VulkanPipelines::State::FailFor(VkPipelineKey key, VkResult result)
+{
+    Log(LogLevel::Error, "Vulkan: no pipeline for key %07x\n", key.Packed());
+    Device->Fail(VulkanError::Pipeline, "vkCreateGraphicsPipelines", result);
+}
+
 // The final pass's three and the first of the draw list's.
 void VulkanPipelines::State::ListLikely()
 {
@@ -537,12 +552,13 @@ void VulkanPipelines::State::ListLikely()
 }
 
 // The depth resolve's, the sun shadows' two and the likely ones that tag.
-void VulkanPipelines::State::ListDepth()
+std::vector<VkPipelineKey> VulkanPipelines::State::ListDepth() const
 {
-    DepthKeys = {VkDepthResolveKey(), VkSunKey(VkRenderMode_Opaque), VkSunKey(VkRenderMode_Translucent)};
+    std::vector<VkPipelineKey> keys {VkDepthResolveKey(), VkSunKey(VkRenderMode_Opaque), VkSunKey(VkRenderMode_Translucent)};
     for (const VkPipelineKey key : Likely)
         if (VkTagKey(key) != key)
-            DepthKeys.push_back(VkTagKey(key));
+            keys.push_back(VkTagKey(key));
+    return keys;
 }
 
 VulkanPipelines::VulkanPipelines() : S(std::make_unique<State>()) {}
@@ -568,6 +584,11 @@ bool VulkanPipelines::Create(VulkanDevice& device, const std::string& cachePath)
 
 void VulkanPipelines::Destroy()
 {
+    if (S->Worker)
+    {
+        S->Worker->Stop.store(true, std::memory_order_relaxed);
+        JoinDepth();
+    }
     if (S->Device && S->Device->CanDestroy())
     {
         S->SaveCache();
@@ -592,6 +613,23 @@ void VulkanPipelines::Destroy()
     ScenePass = SceneKeepPass = FinalPass = DepthResolvePass = SunPass = VK_NULL_HANDLE;
 }
 
+VkResult VulkanPipelines::Make(VkPipelineKey key, VkPipeline& pipeline) const
+{
+    const VulkanDevice& device = *S->Device;
+    Shader shaders[2];
+    if (!PickShaders(key, shaders[0], shaders[1]))
+        return VK_ERROR_UNKNOWN;
+    VkShaderModule modules[2] {};
+    VkResult result = MakeModule(device, shaders[0], modules[0]);
+    if (result == VK_SUCCESS)
+        result = MakeModule(device, shaders[1], modules[1]);
+    if (result == VK_SUCCESS)
+        result = MakePipeline(device, key, modules, Layout, InFinalPass(key) ? FinalPass : key.Sun ? SunPass : ScenePass, S->Cache, pipeline);
+    for (const VkShaderModule module : modules)
+        device.Vk.vkDestroyShaderModule(device.Device, module, nullptr);
+    return result;
+}
+
 VkPipeline VulkanPipelines::Get(VkPipelineKey key)
 {
     const auto found = S->Pipelines.find(key.Packed());
@@ -600,26 +638,10 @@ VkPipeline VulkanPipelines::Get(VkPipelineKey key)
     if (!S->Device || S->Device->HasFailed())
         return VK_NULL_HANDLE;
 
-    VulkanDevice& device = *S->Device;
-    Shader shaders[2];
-    if (!PickShaders(key, shaders[0], shaders[1]))
-    {
-        device.Fail(VulkanError::Pipeline, "a pipeline key", (int)key.Packed());
-        return VK_NULL_HANDLE;
-    }
-    VkShaderModule modules[2] {};
     VkPipeline pipeline = VK_NULL_HANDLE;
-    VkResult result = MakeModule(device, shaders[0], modules[0]);
-    if (result == VK_SUCCESS)
-        result = MakeModule(device, shaders[1], modules[1]);
-    if (result == VK_SUCCESS)
-        result = MakePipeline(device, key, modules, Layout, InFinalPass(key) ? FinalPass : key.Sun ? SunPass : ScenePass, S->Cache, pipeline);
-    for (const VkShaderModule module : modules)
-        device.Vk.vkDestroyShaderModule(device.Device, module, nullptr);
-    if (result != VK_SUCCESS)
+    if (const VkResult result = Make(key, pipeline); result != VK_SUCCESS)
     {
-        Log(LogLevel::Error, "Vulkan: no pipeline for key %07x\n", key.Packed());
-        device.Fail(VulkanError::Pipeline, "vkCreateGraphicsPipelines", result);
+        S->FailFor(key, result);
         return VK_NULL_HANDLE;
     }
     S->Pipelines.emplace(key.Packed(), pipeline);
@@ -651,32 +673,72 @@ VkDepthStep VulkanPipelines::CreateDepth()
 {
     if (S->HasDepth)
         return VkDepthStep::Ready;
-    const auto start = std::chrono::steady_clock::now();
-    if (S->DepthKeys.empty())
-    {
-        if (!MakeFinalPass(*S->Device, VK_ATTACHMENT_LOAD_OP_DONT_CARE, DepthResolvePass) || !MakeSunPass(*S->Device, SunPass))
-            return VkDepthStep::Failed;
-        S->ListDepth();
-    }
-    if (S->DepthDone == S->DepthKeys.size())
-    {
-        // in a step without pipelines, as it takes some ms too
-        S->SaveCache();
-        S->HasDepth = true;
-        Log(LogLevel::Info, "Vulkan: made %zu pipelines for depth in %d frames, the longest %.1f ms, saved the cache in %.1f ms\n",
-            S->DepthDone, S->DepthSteps, S->DepthLongestMs, MsSince(start));
+    if (!S->Worker)
+        return StartDepth() ? VkDepthStep::More : VkDepthStep::Failed;
+    DepthWorker& worker = *S->Worker;
+    worker.Frames++;
+    if (!worker.Done.load(std::memory_order_acquire))
         return VkDepthStep::More;
-    }
-    do
+
+    JoinDepth();
+    if (worker.Result != VK_SUCCESS)
     {
-        if (!Get(S->DepthKeys[S->DepthDone]))
-            return VkDepthStep::Failed;
-        S->DepthDone++;
+        S->FailFor(worker.Keys[worker.Made.size()], worker.Result);
+        return VkDepthStep::Failed;
     }
-    while (S->DepthDone < S->DepthKeys.size() && MsSince(start) < kDepthStepMs);
-    S->DepthSteps++;
-    S->DepthLongestMs = std::max(S->DepthLongestMs, MsSince(start));
+    const auto start = std::chrono::steady_clock::now();
+    S->SaveCache();
+    Log(LogLevel::Info, "Vulkan: made %zu pipelines for depth in %.1f ms on a thread, ready after %d frames, saved the cache in %.1f ms\n",
+        worker.Made.size(), worker.Ms, worker.Frames, MsSince(start));
+    S->Worker.reset();
+    S->HasDepth = true;
+    // the images come in the next frame, as the save took some ms
     return VkDepthStep::More;
+}
+
+// The thread only reads what Create and the lines before it made, and Vulkan locks the pipeline cache itself.
+bool VulkanPipelines::StartDepth()
+{
+    if (!MakeFinalPass(*S->Device, VK_ATTACHMENT_LOAD_OP_DONT_CARE, DepthResolvePass) || !MakeSunPass(*S->Device, SunPass))
+        return false;
+    S->Worker = std::make_unique<DepthWorker>();
+    DepthWorker& worker = *S->Worker;
+    worker.Keys = S->ListDepth();
+    worker.Made.reserve(worker.Keys.size());
+    worker.Thread = Platform::Thread_Create([this, &worker]() {
+        Platform::Thread_LowerPriority();
+        const auto start = std::chrono::steady_clock::now();
+        for (const VkPipelineKey key : worker.Keys)
+        {
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            if (worker.Stop.load(std::memory_order_relaxed) || (worker.Result = Make(key, pipeline)) != VK_SUCCESS)
+                break;
+            worker.Made.push_back(pipeline);
+        }
+        worker.Ms = MsSince(start);
+        worker.Done.store(true, std::memory_order_release);
+    }, "VkDepthPipes");
+    if (worker.Thread)
+        return true;
+    S->Worker.reset();
+    return S->Device->Fail(VulkanError::Other, "the depth pipelines' thread");
+}
+
+void VulkanPipelines::JoinDepth()
+{
+    if (!S->Worker || !S->Worker->Thread)
+        return;
+    DepthWorker& worker = *S->Worker;
+    Platform::Thread_Wait(worker.Thread);
+    Platform::Thread_Free(worker.Thread);
+    worker.Thread = nullptr;
+    for (size_t i = 0; i < worker.Made.size(); i++)
+    {
+        S->Unsaved = true;
+        // a frame needed the same one meanwhile
+        if (!S->Pipelines.emplace(worker.Keys[i].Packed(), worker.Made[i]).second)
+            S->Device->Vk.vkDestroyPipeline(S->Device->Device, worker.Made[i], nullptr);
+    }
 }
 
 void VulkanPipelines::Save()

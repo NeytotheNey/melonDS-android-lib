@@ -254,6 +254,8 @@ struct Thread;
 Thread* Thread_Create(std::function<void()> func, const char* name = nullptr);
 void Thread_Free(Thread* thread);
 void Thread_Wait(Thread* thread);
+/// Puts the calling thread, which inherits its creator's priority, below the frame and presenter threads; does nothing on the desktop.
+void Thread_LowerPriority();
 
 /// Called per built Compute program: current counts from 1 (34 for a SporkGL-only batch) and equals count at the batch's end.
 void ShaderCompileProgress(int current, int count);

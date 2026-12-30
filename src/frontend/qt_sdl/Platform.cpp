@@ -326,6 +326,8 @@ Thread* Thread_Create(std::function<void()> func, const char* name)
     return (Thread*) t;
 }
 
+void Thread_LowerPriority() {}
+
 void Thread_Free(Thread* thread)
 {
     QThread* t = (QThread*) thread;
