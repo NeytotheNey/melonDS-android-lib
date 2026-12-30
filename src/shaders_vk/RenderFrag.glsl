@@ -7,6 +7,8 @@
 layout(constant_id = 2) const int uNoDiscard = 0;
 // VkPipelineKey::TexPlane
 layout(constant_id = 3) const int uTexPlane = 0;
+// VkPipelineKey::AttrMask has VkAttrMask_Tag
+layout(constant_id = 4) const int uTag = 0;
 
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oAttr;
@@ -233,6 +235,15 @@ float EdgeFlag()
 }
 #endif
 
+// kVkVtxAttr's bits for the depth resolve: other camera, sun shadow, light texture, UI texture
+float DepthTag()
+{
+    if ((fPolygonAttr.x & 0x2000) != 0) return 0.5;
+    if ((fPolygonAttr.x & 0x400) != 0) return 0.125;
+    if (((fPolygonAttr.x >> 30) & 1) != 0) return 1.0;
+    return (fPolygonAttr.x & 0x1000) != 0 ? 0.25 : 0.0;
+}
+
 void main()
 {
     oColor = vec4(0.0, 0.0, 0.0, 1.0);
@@ -261,6 +272,8 @@ void main()
             if (col.a >= 30.5/31.0) discard;
         }
 
+        if (uTag != 0)
+            oAttr.a = DepthTag();
         oColor = col;
     }
 

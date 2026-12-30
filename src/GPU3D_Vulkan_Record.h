@@ -33,6 +33,7 @@ namespace melonDS
 // Neither function adds barriers around the render passes, whose own dependencies cover the color, attribute and depth images.
 
 // Records the scene, edge and fog passes into frame.Cmd, with scene uploaded to frame, for color view frame.Index; false after Fail.
+// With VkScene::DepthTags and AddDepthOut also the depth resolve, for depth view frame.Index.
 bool RecordVkScene(VulkanDevice& device, VulkanPipelines& pipelines, const VulkanTargets& targets, const VkFrame& frame,
                    const VkScene& scene, const VkDrawList& draws);
 

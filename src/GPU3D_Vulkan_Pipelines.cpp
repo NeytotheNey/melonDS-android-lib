@@ -29,6 +29,7 @@
 #include "Platform.h"
 #include "Utils.h"
 #include "shaders_vk/ClearBitmap.frag.h"
+#include "shaders_vk/DepthResolve.frag.h"
 #include "shaders_vk/Edge.frag.h"
 #include "shaders_vk/Fog.frag.h"
 #include "shaders_vk/Quad.vert.h"
@@ -216,10 +217,11 @@ bool MakeScenePass(VulkanDevice& device, bool keep, VkRenderPass& pass)
     return MakePass(device, attachments, std::size(attachments), subpass, dependencies, pass);
 }
 
-bool MakeFinalPass(VulkanDevice& device, VkRenderPass& pass)
+// Also the depth resolve's, which draws over all its image.
+bool MakeFinalPass(VulkanDevice& device, VkAttachmentLoadOp load, VkRenderPass& pass)
 {
     constexpr VkImageLayout layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    const VkAttachmentDescription attachment {0, kVkColorFormat, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
+    const VkAttachmentDescription attachment {0, kVkColorFormat, VK_SAMPLE_COUNT_1_BIT, load, VK_ATTACHMENT_STORE_OP_STORE,
         VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, layout, layout};
     constexpr VkAttachmentReference color {0, layout};
     VkSubpassDescription subpass {};
@@ -250,9 +252,10 @@ constexpr Shader Of(const u32 (&code)[N])
     return {code, sizeof(code)};
 }
 
+// Also for DepthResolvePass, which fits the same pipelines.
 bool InFinalPass(VkPipelineKey key)
 {
-    return key.Program == VkProgram_Edge || key.Program == VkProgram_Fog;
+    return key.Program == VkProgram_Edge || key.Program == VkProgram_Fog || key.Program == VkProgram_DepthResolve;
 }
 
 // False for a key that no draw can have.
@@ -286,6 +289,9 @@ bool PickShaders(VkPipelineKey key, Shader& vertex, Shader& fragment)
         return true;
     case VkProgram_Fog:
         fragment = Of(kFogFrag);
+        return true;
+    case VkProgram_DepthResolve:
+        fragment = Of(kDepthResolveFrag);
         return true;
     default:
         return false;
@@ -354,8 +360,9 @@ VkResult MakeModule(const VulkanDevice& device, const Shader& shader, VkShaderMo
 VkResult MakePipeline(const VulkanDevice& device, VkPipelineKey key, const VkShaderModule (&modules)[2], VkPipelineLayout layout,
                       VkRenderPass pass, VkPipelineCache cache, VkPipeline& pipeline)
 {
-    const s32 fragment[] = {(s32)key.Mode, (s32)key.NoDiscard, (s32)key.TexPlane};
-    constexpr VkSpecializationMapEntry entries[] = {{0, 0, sizeof(s32)}, {2, sizeof(s32), sizeof(s32)}, {3, 2 * sizeof(s32), sizeof(s32)}};
+    const s32 fragment[] = {(s32)key.Mode, (s32)key.NoDiscard, (s32)key.TexPlane, (key.AttrMask & VkAttrMask_Tag) != 0};
+    constexpr VkSpecializationMapEntry entries[] = {{0, 0, sizeof(s32)}, {2, sizeof(s32), sizeof(s32)}, {3, 2 * sizeof(s32), sizeof(s32)},
+        {4, 3 * sizeof(s32), sizeof(s32)}};
     const VkSpecializationInfo constants {std::size(entries), entries, sizeof(fragment), fragment};
     // W-buffered draws write their depth in the fragment shader, which no range changes
     const VulkanDepthRange range = key.Program == VkProgram_Scene && !key.WBuffer ? device.Caps.DepthRange : VulkanDepthRange::ZeroToOne;
@@ -420,6 +427,7 @@ struct VulkanPipelines::State
     std::unordered_map<u32, VkPipeline> Pipelines;  // by VkPipelineKey::Packed
     std::vector<VkPipelineKey> Likely;
     size_t LikelyDone = 0;
+    bool HasDepthTags = false;  // WantDepthTags was called
 
     bool OpenCache(const std::string& path);
     void SaveCache();
@@ -487,7 +495,8 @@ bool VulkanPipelines::Create(VulkanDevice& device, const std::string& cachePath)
     S->Device = &device;
     const bool ok = MakeSampler(device, NearestSampler) && MakeSetLayouts(device, NearestSampler, SetLayouts)
         && MakeLayout(device, SetLayouts, Layout) && MakePool(device, S->Pool) && MakeScenePass(device, false, ScenePass)
-        && MakeScenePass(device, true, SceneKeepPass) && MakeFinalPass(device, FinalPass) && S->OpenCache(cachePath);
+        && MakeScenePass(device, true, SceneKeepPass) && MakeFinalPass(device, VK_ATTACHMENT_LOAD_OP_LOAD, FinalPass)
+        && MakeFinalPass(device, VK_ATTACHMENT_LOAD_OP_DONT_CARE, DepthResolvePass) && S->OpenCache(cachePath);
     if (ok)
         S->ListLikely();
     else
@@ -505,7 +514,7 @@ void VulkanPipelines::Destroy()
         for (const auto& [key, pipeline] : S->Pipelines)
             vk.vkDestroyPipeline(device, pipeline, nullptr);
         vk.vkDestroyPipelineCache(device, S->Cache, nullptr);
-        for (const VkRenderPass pass : {ScenePass, SceneKeepPass, FinalPass})
+        for (const VkRenderPass pass : {ScenePass, SceneKeepPass, FinalPass, DepthResolvePass})
             vk.vkDestroyRenderPass(device, pass, nullptr);
         vk.vkDestroyDescriptorPool(device, S->Pool, nullptr);
         vk.vkDestroyPipelineLayout(device, Layout, nullptr);
@@ -518,7 +527,7 @@ void VulkanPipelines::Destroy()
         layout = VK_NULL_HANDLE;
     Layout = VK_NULL_HANDLE;
     NearestSampler = VK_NULL_HANDLE;
-    ScenePass = SceneKeepPass = FinalPass = VK_NULL_HANDLE;
+    ScenePass = SceneKeepPass = FinalPass = DepthResolvePass = VK_NULL_HANDLE;
 }
 
 VkPipeline VulkanPipelines::Get(VkPipelineKey key)
@@ -574,6 +583,19 @@ void VulkanPipelines::CompileStep(int& current, int& count)
     count = (int)S->Likely.size();
     // done after a failure too, as no later step would end the frontend's message
     Platform::ShaderCompileProgress(NeedsCompile() ? current : count, count);
+}
+
+void VulkanPipelines::WantDepthTags()
+{
+    if (S->HasDepthTags)
+        return;
+    S->HasDepthTags = true;
+    for (size_t i = 0, count = S->Likely.size(); i < count; i++)
+    {
+        const VkPipelineKey tagged = VkTagKey(S->Likely[i]);
+        if (tagged != S->Likely[i])
+            S->Likely.push_back(tagged);
+    }
 }
 
 void VulkanPipelines::Save()

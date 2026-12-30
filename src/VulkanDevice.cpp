@@ -617,6 +617,15 @@ bool VulkanDevice::Fail(VulkanError kind, const char* where, int code)
     return false;
 }
 
+bool VulkanDevice::Forgive() noexcept
+{
+    if (Error == VulkanError::DeviceLost || MayBeInUse)
+        return false;
+    Error = VulkanError::None;
+    ErrorPlace = "";
+    return true;
+}
+
 bool VulkanDevice::Check(VkResult result, const char* where)
 {
     return result == VK_SUCCESS || Fail(KindOf(result), where, result);

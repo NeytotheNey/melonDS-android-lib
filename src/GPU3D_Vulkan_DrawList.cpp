@@ -211,6 +211,8 @@ void DrawListBuilder::AddQuad(VkPipelineKey key, int top, int bottom)
 void DrawListBuilder::AddIndexed(VkPipelineKey key, u32 polyID, float bias, u32 firstIndex, u32 numIndices)
 {
     if (!numIndices) return;
+    if (Scene.DepthTags)
+        key = VkTagKey(key);
     const VkStencil stencil = (VkStencil)key.Stencil;
     Add({key, firstIndex, numIndices, bias, 0, Scene.Height,
         VkStencilRef(stencil, polyID), kVkStencilStates[stencil].ReadMask, VkStencilWriteMask(stencil, polyID)});
