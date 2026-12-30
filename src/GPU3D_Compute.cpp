@@ -705,12 +705,12 @@ void ComputeRenderer::ResizeTargets(int scale, bool highResolutionCoordinates, c
         WarmBuffers.clear();
     }
 
-    // SporkGL mode: the work buffers get storage at the first render its passes draw; Compute mode does not check.
+    // SporkGL mode: the work buffers get storage at the first render its passes draw.
     const bool deferWork = DefersComputeWork();
     if (deferWork)
         FreeComputeWork();
     else
-        ComputeWorkAlloc = AllocComputeBuffers(false);
+        ComputeWorkAlloc = AllocComputeBuffers();
 
     // Keep nothing here: a kept frame lives only until the Blit, and KeepFrameForBlit refuses a resizing render.
     glDeleteTextures(1, &KeptFramebuffer);

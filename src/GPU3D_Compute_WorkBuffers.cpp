@@ -127,19 +127,17 @@ ComputeRenderer::ComputeWorkSizes ComputeRenderer::ComputeWorkBytes() const noex
     return sizes;
 }
 
-// Allocate the final tile memory, bin results and work descriptions that are too small; checked in SporkGL, plain in Compute.
-bool ComputeRenderer::AllocComputeBuffers(bool checked)
+// Allocate the final tile memory, bin results and work descriptions that are too small.
+bool ComputeRenderer::AllocComputeBuffers()
 {
     const ComputeWorkSizes sizes = ComputeWorkBytes();
-    auto data = [this, checked](GLuint buffer, s64 size, s64& room, const char* what)
+    auto data = [this](GLuint buffer, s64 size, s64& room, const char* what)
     {
         if (room >= size)
             return true;
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
         room = 0;
-        if (!checked)
-            glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)size, nullptr, GL_DYNAMIC_DRAW);
-        else if (!WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)size, what))
+        if (!WorkBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)size, what))
             return false;
         room = size;
         WarmBuffers.push_back(buffer);
@@ -166,10 +164,10 @@ void ComputeRenderer::AllocStartTileMemory()
         WarmBuffers.insert(WarmBuffers.end(), TileMemory, TileMemory + TileLayers);
 }
 
-// First Compute render after SporkGL: allocate the work buffers as ResizeTargets would; retry later on failure.
+// First Compute render after SporkGL or a failed allocation: allocate the work buffers as ResizeTargets would; retry later on failure.
 void ComputeRenderer::AllocComputeWork()
 {
-    ComputeWorkAlloc = AllocComputeBuffers(true);
+    ComputeWorkAlloc = AllocComputeBuffers();
     if (WorkTileRoom == 0 && !FuseSkipsTileMemory())
         AllocStartTileMemory();
     else if (WorkTileRoom == 0)
@@ -275,6 +273,8 @@ void ComputeRenderer::GrowWorkBuffers(u32 workTiles, u32 spans)
     }
 
     bool failed = false;
+    // The rooms made here, 0 for none, as the storage kept from bigger targets has room these didn't need.
+    int grownTiles = 0, grownSpans = 0;
     if (workNeed > (u32)WorkTileRoom)
     {
         // a step is a layer: one work tile for every tile
@@ -283,6 +283,8 @@ void ComputeRenderer::GrowWorkBuffers(u32 workTiles, u32 spans)
         int oldRoom = WorkTileRoom;
         [[maybe_unused]] s64 start = SteadyNowNs();
         failed |= !grow(&ComputeRenderer::AllocTileMemory, oldRoom, room, roomFor(workNeed, step, MaxWorkTiles, false));
+        if (WorkTileRoom > oldRoom)
+            grownTiles = WorkTileRoom;
         // Wall-clock time of the allocation calls, then the new storage is written once (ComputeWarm).
         [[maybe_unused]] double allocMs = (SteadyNowNs() - start) / 1e6;
         [[maybe_unused]] double touchMs = -1;
@@ -306,6 +308,8 @@ void ComputeRenderer::GrowWorkBuffers(u32 workTiles, u32 spans)
         int oldRoom = XSpanRoom;
         [[maybe_unused]] s64 start = SteadyNowNs();
         failed |= !grow(&ComputeRenderer::AllocXSpans, oldRoom, room, roomFor(spans, step, maxSpans, false));
+        if (XSpanRoom > oldRoom)
+            grownSpans = XSpanRoom;
         [[maybe_unused]] double allocMs = (SteadyNowNs() - start) / 1e6;
         [[maybe_unused]] double touchMs = -1;
         u64 touchBytes = 0;
@@ -324,13 +328,12 @@ void ComputeRenderer::GrowWorkBuffers(u32 workTiles, u32 spans)
     GrowRetryWait = failed ? std::clamp(GrowRetryWait * 2, 16, 512) : 0;
     GrowRetryIn = GrowRetryWait;
 
-    // Remember the rooms that were all allocated so the next start of this game begins there.
+    // Remember the rooms that were allocated so the next start of this game begins there.
     if (UseRooms && !RoomsKeyChanged)
     {
-        // tile memory kept from bigger targets can have more room than these can use
-        ComputeWorkRooms::Remember(RoomKey(), std::min(WorkTileRoom, MaxWorkTiles), XSpanRoom);
+        ComputeWorkRooms::Remember(RoomKey(), grownTiles, grownSpans);
         // and AllocComputeWork starts at it too, as Remember keeps the bigger room
-        RememberedWorkTiles = std::max(RememberedWorkTiles, WorkTileRoom);
+        RememberedWorkTiles = std::max(RememberedWorkTiles, grownTiles);
     }
 }
 
