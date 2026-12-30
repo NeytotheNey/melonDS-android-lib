@@ -124,6 +124,8 @@ struct VulkanRenderer::State
     // the compositor bound the picture's color, and its depth, in this Blit
     bool Bound = false;
     bool DepthBound = false;
+    // OutputLayout::DepthPending of the last Blit
+    bool DepthPending = false;
 
     // the frontend has a depth texture for the next frames (SetOutputDepthTexture)
     bool DepthWanted = false;

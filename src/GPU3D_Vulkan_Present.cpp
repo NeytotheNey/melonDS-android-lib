@@ -155,6 +155,7 @@ void VulkanRenderer::Blit(const GPU& gpu)
         if (S->DepthBound)
             (void)S->BlitPicture()->Depth->EndGLUse();
     }
+    S->DepthPending = S->BlitPicture() && !S->BlitPicture()->HasDepth && !S->DepthFailed;
     S->Kept = nullptr;
 
     // Not flushed here, the frontend's frame-end flush sends it.
@@ -205,6 +206,7 @@ void VulkanRenderer::SetOutputDepthTexture(int buffer, u32 texture)
 
 bool VulkanRenderer::TakeOutputLayout(int buffer, OutputLayout& layout)
 {
+    layout.DepthPending = S->DepthPending;
     return S->Compositor->TakeOutputLayout(buffer, layout);
 }
 

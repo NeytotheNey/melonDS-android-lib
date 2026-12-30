@@ -695,6 +695,8 @@ struct OutputLayout
     // Whether the depth texture holds this draw's top-half depth, and the camera it was drawn with.
     bool HasDepth = false;
     DepthCamera Camera {};
+    // There is none in this draw, but later ones get it while the frontend wants depth.
+    bool DepthPending = false;
 };
 
 class Renderer3D
