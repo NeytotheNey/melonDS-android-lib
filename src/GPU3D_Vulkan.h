@@ -68,6 +68,8 @@ public:
     [[nodiscard]] int GetViewShiftY() const noexcept override;
     [[nodiscard]] int GetOutputShiftX() const noexcept override;
     [[nodiscard]] int GetOutputShiftY() const noexcept override;
+    // Whether targets of WideMelon's widest and tallest view fit the GPU at this scale, so a wider view keeps its width.
+    [[nodiscard]] bool FitsWidestView() const noexcept;
 
     void SetHiddenTextures(const u32* hashes, u32 count) override;
     void SetLightTextures(const u32* hashes, u32 count) override;

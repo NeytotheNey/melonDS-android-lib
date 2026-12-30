@@ -73,18 +73,6 @@ private:
     const s64 StartNs;
 };
 
-// The view the targets are sized for, in DS pixels, as WideMelon::ViewPlace.
-struct VkTargetView
-{
-    int Width = 256, Margin = 0;
-    int ShiftX = 0, ShiftY = 0;
-
-    bool operator==(const VkTargetView& other) const noexcept
-    {
-        return Width == other.Width && Margin == other.Margin && ShiftX == other.ShiftX && ShiftY == other.ShiftY;
-    }
-};
-
 // What a Blit shows: a render's color image, with its depth while the frontend wants depth.
 struct VkPicture
 {
@@ -148,7 +136,9 @@ struct VulkanRenderer::State
     int ViewWidth = 256;
     int ViewMargin = 0;
     int ViewShiftX = 0, ViewShiftY = 0;
-    VkTargetView Target;
+    WideMelon::ViewPlace Target;
+    // the view of the polygons RenderFrame saw last
+    WideMelon::ViewPlace DrawnView;
     // GPU::OutputCap: what SetOutputNeed last worked out
     int OutputNeed = 0;
     bool OutputAnyRatio = false;
@@ -156,7 +146,7 @@ struct VulkanRenderer::State
     // the renders that still get a readback, as a capture read one lately
     int CaptureRenders = 0;
 
-    // new targets or a reset, so an unchanged scene is drawn too
+    // new targets, polygons of another view or a reset, so an unchanged scene is drawn too
     bool TargetsChanged = true;
     bool TexMemDirtyAll = true;
     int SeamsDrawn = 0;
@@ -199,11 +189,11 @@ struct VulkanRenderer::State
     int ResolveViewWidth(int width, int scale) noexcept;
     [[nodiscard]] int ResolveViewMargin(int margin, int width, int scale) const noexcept;
     void ResolveViewShift() noexcept;
-    VkTargetView FrameTarget(const GPU& gpu) noexcept;
+    WideMelon::ViewPlace FrameTarget(const GPU& gpu) noexcept;
     [[nodiscard]] VkPicture* BlitPicture() const noexcept { return Kept ? Kept : Shown; }
 
     // These return false after a failure.
-    bool ResizeTargets(int scale, const VkTargetView& target);
+    bool ResizeTargets(int scale, const WideMelon::ViewPlace& target);
     bool MakeTargets(int width, int height);
     bool ClearPicture();
     bool UpdateDepthOut();
