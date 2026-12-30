@@ -273,24 +273,26 @@ void VulkanRenderer::SetOutputNeed(const GPU& gpu, int frontendNeed) noexcept
     S->Compositor->LogOutputCap(gpu, frontendNeed);
 }
 
-// As GLRenderer's: the native 256 x 192 plus whatever the view or polygons extend; shrinks only after new geometry.
+// As GLRenderer's: the native 256 x 192 plus whatever the view or polygons extend; shrinks only after new geometry. But where only the
+// shift differs, the polygons' view alone: the other's new columns are empty until polygons built for them, and the images' size stays.
 VkTargetView VulkanRenderer::State::FrameTarget(const GPU& gpu) noexcept
 {
     const GPU3D& gpu3d = gpu.GPU3D;
     const int viewWing = (ViewWidth - WideMelon::NativeWidth) / 2;
     const int renderWing = (gpu3d.RenderViewWidth - WideMelon::NativeWidth) / 2;
-    const int left = std::max(viewWing + ViewShiftX, renderWing + gpu3d.RenderViewShiftX);
-    int right = std::max(viewWing - ViewShiftX, renderWing - gpu3d.RenderViewShiftX);
+    const int viewShiftX = viewWing == renderWing ? gpu3d.RenderViewShiftX : ViewShiftX;
+    const int left = std::max(viewWing + viewShiftX, renderWing + gpu3d.RenderViewShiftX);
+    int right = std::max(viewWing - viewShiftX, renderWing - gpu3d.RenderViewShiftX);
     right += (left + right) & 1;
     VkTargetView target {WideMelon::NativeWidth + left + right, 0, (left - right) / 2, 0};
     if (target.Width > WideMelon::MaxWidth || !TargetFits(target.Width, RequestedScale)
         || (target.Width != WideMelon::NativeWidth && !Compositor->PrepareWide()))
-        target = {ViewWidth, 0, ViewShiftX, 0};
+        target = {ViewWidth, 0, viewShiftX, 0};
     if (target.Width == WideMelon::NativeWidth)
         return target;
 
     const int viewMargin = gpu.WideY ? ViewMargin : 0;
-    const int viewShiftY = gpu.WideY ? ViewShiftY : 0;
+    const int viewShiftY = viewMargin == gpu3d.RenderViewMargin ? gpu3d.RenderViewShiftY : gpu.WideY ? ViewShiftY : 0;
     const int top = std::max(viewMargin + viewShiftY, gpu3d.RenderViewMargin + gpu3d.RenderViewShiftY);
     int bottom = std::max(viewMargin - viewShiftY, gpu3d.RenderViewMargin - gpu3d.RenderViewShiftY);
     bottom += (top + bottom) & 1;
@@ -311,7 +313,9 @@ bool VulkanRenderer::State::ResizeTargets(int scale, const VkTargetView& target)
     if (scale == ScaleFactor && target == Target)
         return true;
 
-    const bool made = MakeTargets(target.Width * scale, (192 + 2 * target.Margin) * scale);
+    // a moved shift alone keeps the images, as the next render draws all of them
+    const int width = target.Width * scale, height = (192 + 2 * target.Margin) * scale;
+    const bool made = (Shown && Targets.Width == width && Targets.Height == height) || MakeTargets(width, height);
     // The picture that stays after a failure keeps its size; without one the frontend still needs a size for its frame.
     if (!made && Shown)
         return false;
