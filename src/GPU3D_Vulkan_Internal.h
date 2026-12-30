@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <optional>
 
+#include "GPU3D_Adaptive.h"
 #include "GPU3D_Vulkan.h"
 #include "GPU3D_Vulkan_DrawList.h"
 #include "GPU3D_Vulkan_Frames.h"
@@ -132,6 +133,18 @@ struct VulkanRenderer::State
     SunShadows Sun;
     SunShadows SunDrawn;
 
+    // GPU::Adaptive3D: which changed scenes are drawn
+    AdaptiveCadence Cadence;
+    // the last render was left out, so the picture is older than the scene and the next render is drawn even if identical
+    bool AdaptiveStale = false;
+    // set around RedrawSkippedFrame's render
+    bool AdaptiveRedraw = false;
+    // line 0 found a capture of the 3D since the last render at line 215
+    bool CapturedSinceRender = false;
+    s64 AdaptiveRenderNs = 0;
+    // the texture memory changes of the renders left out since the last drawn one
+    VkTextureDirty SkippedDirty;
+
     // GPU::GLPace: as GLRenderer's, a fence per unfinished Blit
     PaceFenceQueue PaceFences {500000000, GL_SYNC_FLUSH_COMMANDS_BIT};
     struct
@@ -167,9 +180,11 @@ struct VulkanRenderer::State
 
     void SyncTextureMemory(GPU& gpu, VkTextureDirty& dirty);
     bool NeedsDraw(const GPU& gpu, const VkTextureDirty& dirty) noexcept;
+    bool KeepsCadence(const GPU& gpu, bool changed, u32 drawWhy) noexcept;
     [[nodiscard]] VkSceneInput SceneInput(const GPU& gpu) const noexcept;
 
     void ResetCompositor() noexcept;
+    void ResetAdaptive() noexcept;
     void UpdatePace(const GPU& gpu) noexcept;
     void WaitForPace() noexcept;
     void LogPace(const GPU& gpu) noexcept;

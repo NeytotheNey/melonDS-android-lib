@@ -85,6 +85,8 @@ public:
     void FlushCommands() override;
     [[nodiscard]] bool SupportsBlitAfterRender() const noexcept override { return true; }
     bool KeepFrameForBlit(const GPU& gpu) override;
+    [[nodiscard]] bool NeedsCaptureRedraw() const noexcept override;
+    void RedrawSkippedFrame(GPU& gpu) override;
     // The render at line 215 has the readback already, so there is no PrepareEarlyCaptureFrame, and line 0 has nothing to submit.
     bool TakeEarlyCaptureFrame(bool use) override;
 

@@ -389,6 +389,7 @@ void VulkanRenderer::Reset(GPU& gpu)
     S->TargetsChanged = true;
     // pacing starts over with the new console
     S->PaceFences.Drop();
+    S->ResetAdaptive();
 }
 
 // As GLRenderer's: the dirty 512-byte chunks since the last render, with the flat copies brought up to date.
@@ -412,15 +413,39 @@ void VulkanRenderer::State::SyncTextureMemory(GPU& gpu, VkTextureDirty& dirty)
     TextureSets->BeginFrame(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
 }
 
-// False when the picture would be the same, so the next Blits show the last one again.
+// False when the picture would be the same or adaptive 3D leaves the render out, so the next Blits show the last one again.
 bool VulkanRenderer::State::NeedsDraw(const GPU& gpu, const VkTextureDirty& dirty) noexcept
 {
     // A GLSeams change forces a redraw even for a still scene, so the toggle shows.
     const bool seamsChanged = gpu.GLSeams != SeamsDrawn;
     SeamsDrawn = gpu.GLSeams;
-    if (TextureSets->HasChanged() || Sun != SunDrawn)
-        return true;
-    return TargetsChanged || seamsChanged || dirty.TextureChanged || dirty.PaletteChanged || !gpu.GPU3D.RenderFrameIdentical;
+    // what adaptive 3D can't leave out
+    const u32 drawWhy = (TargetsChanged ? 1u << AdaptiveWhy_Targets : 0) | (seamsChanged ? 1u << AdaptiveWhy_Seams : 0)
+        | (Sun != SunDrawn ? 1u << AdaptiveWhy_Sun : 0) | (TextureSets->HasChanged() ? 1u << AdaptiveWhy_Textures : 0);
+    const bool changed = drawWhy != 0 || dirty.TextureChanged || dirty.PaletteChanged || !gpu.GPU3D.RenderFrameIdentical;
+    const bool at215 = gpu.VCount == 215;
+    if (!changed && !AdaptiveStale)
+    {
+        if (at215)
+            Cadence.NoteIdentical();
+        return false;
+    }
+    return !at215 || AdaptiveRedraw || KeepsCadence(gpu, changed, drawWhy);
+}
+
+// GPU::Adaptive3D, as in GLRenderer::DecideDraw: whether a render at line 215 is drawn, always with a divisor of 1.
+bool VulkanRenderer::State::KeepsCadence(const GPU& gpu, bool changed, u32 drawWhy) noexcept
+{
+    const int divisor = std::clamp(gpu.Adaptive3D, 1, AdaptiveCadence::MaxDivisor);
+    const u32 why = divisor == 1 ? 0 : drawWhy | AdaptiveSharedWhy(gpu.VCount, AdaptiveRedraw, Kept != nullptr, CapturedSinceRender,
+        gpu.GPU2D_A.CaptureCnt, gpu.GPU3D.CanHalfCameraSkipRender(), PaceFenceQueue::NowNs() - AdaptiveRenderNs);
+    const u32 refusedBefore = gpu.Adaptive3DCount.Refused;
+    const bool draw = Cadence.Decide(divisor, changed, AdaptiveStale, divisor > 1 && why == 0, gpu.Adaptive3DCount);
+    if (gpu.Adaptive3DCount.Refused != refusedBefore)
+        gpu.Adaptive3DCount.CountWhy(why);
+    if (!draw)
+        AdaptiveStale = true;
+    return draw;
 }
 
 VkSceneInput VulkanRenderer::State::SceneInput(const GPU& gpu) const noexcept
@@ -512,11 +537,19 @@ void VulkanRenderer::RenderFrame(GPU& gpu)
             return;
     }
 
-    if (!S->NeedsDraw(gpu, dirty))
+    const bool draw = S->NeedsDraw(gpu, dirty);
+    if (gpu.VCount == 215)
+        S->CapturedSinceRender = false;
+    if (!draw)
     {
+        S->SkippedDirty.Add(dirty);
         S->Log.Same++;
         return;
     }
+    S->AdaptiveStale = false;
+    S->AdaptiveRenderNs = PaceFenceQueue::NowNs();
+    dirty.Add(S->SkippedDirty);
+    S->SkippedDirty = {};
     if (!S->DrawFrame(gpu, dirty))
         return;
     S->TargetsChanged = false;

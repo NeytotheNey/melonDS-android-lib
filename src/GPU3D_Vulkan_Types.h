@@ -334,6 +334,15 @@ struct VkTextureDirty
     NonStupidBitField<128*1024 / 512> Palette;  // only the first 96 KB is ever mapped
     bool TextureChanged = false;
     bool PaletteChanged = false;
+
+    // Adds the chunks of a render that was left out.
+    void Add(const VkTextureDirty& other) noexcept
+    {
+        Texture |= other.Texture;
+        Palette |= other.Palette;
+        TextureChanged |= other.TextureChanged;
+        PaletteChanged |= other.PaletteChanged;
+    }
 };
 
 class VkTextureScan;

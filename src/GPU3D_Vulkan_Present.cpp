@@ -34,6 +34,14 @@ void VulkanRenderer::State::ResetCompositor() noexcept
     Compositor->ResetShadow2D();
 }
 
+// Reset or savestate load: nothing to redraw; the left-out changes stay for the next render's upload.
+void VulkanRenderer::State::ResetAdaptive() noexcept
+{
+    AdaptiveStale = false;
+    CapturedSinceRender = false;
+    Cadence.Reset();
+}
+
 void VulkanRenderer::Stop(const GPU& gpu)
 {
     S->Compositor->Stop(gpu);
@@ -43,6 +51,7 @@ void VulkanRenderer::SavestateLoaded()
 {
     // The load ends in ResetVRAMCache, so every texture and palette chunk counts as changed.
     S->ResetCompositor();
+    S->ResetAdaptive();
 }
 
 u32* VulkanRenderer::GetLine(int line)
@@ -59,7 +68,24 @@ u32* VulkanRenderer::GetLine(int line)
 
 bool VulkanRenderer::TakeEarlyCaptureFrame(bool use)
 {
+    S->CapturedSinceRender |= use;
     return use && !S->Readback.IsMissing();
+}
+
+bool VulkanRenderer::NeedsCaptureRedraw() const noexcept
+{
+    return S->AdaptiveStale;
+}
+
+// A render adaptive 3D left out, drawn after all from the state latched at VBlank.
+void VulkanRenderer::RedrawSkippedFrame(GPU& gpu)
+{
+    if (!S->AdaptiveStale)
+        return;
+
+    S->AdaptiveRedraw = true;
+    RenderFrame(gpu);
+    S->AdaptiveRedraw = false;
 }
 
 void VulkanRenderer::FlushCommands()
@@ -114,6 +140,8 @@ void VulkanRenderer::Blit(const GPU& gpu)
 {
     // GLPace: the frame before the last must be done before this compositor is queued.
     S->UpdatePace(gpu);
+    // GPU::Adaptive3D: an earlier frame still unfinished means the GPU is behind
+    gpu.Adaptive3DCount.Late += S->PaceFences.Count >= 1;
     if (gpu.GLPace != 0 && S->PaceFences.Count >= 2)
         S->WaitForPace();
 
