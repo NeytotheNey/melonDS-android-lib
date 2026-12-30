@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "Savestate.h"
+#include "WideMelon.h"
 #include "FIFO.h"
 #include "GPU3D_DepthRows.h"
 #include "GPU3D_VertexId.h"
@@ -547,6 +548,7 @@ public:
     int RenderViewMargin = 0;  // and its margin
     int RenderViewShiftX = 0;  // and its shift
     int RenderViewShiftY = 0;
+    [[nodiscard]] WideMelon::ViewPlace RenderView() const noexcept { return {RenderViewWidth, RenderViewMargin, RenderViewShiftX, RenderViewShiftY}; }
     // Whether the scene was built into the wide list, for the renderers' list sizes; derived on a state load.
     bool RenderWideList = false;
 

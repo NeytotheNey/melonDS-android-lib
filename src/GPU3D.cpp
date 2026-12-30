@@ -2668,7 +2668,7 @@ bool GPU3D::MatchRenderScene(bool save) noexcept
         pos += count;
     };
 
-    // no view shift in the key: the compute renderer never shifts, and a shift moves the vertices compared below
+    // no view shift in the key, as it moves the vertices compared below
     item[0] = (u32)RenderViewWidth | ((u32)RenderViewMargin << 16);
     item[1] = RenderNumPolygons;
     put(2);

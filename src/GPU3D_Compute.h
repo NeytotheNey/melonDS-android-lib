@@ -556,6 +556,8 @@ private:
     int RequestedViewShiftX = 0, RequestedViewShiftY = 0;
     int ViewShiftX = 0, ViewShiftY = 0;
     int TargetShiftX = 0, TargetShiftY = 0;
+    // the view of the polygons the last render was asked for
+    WideMelon::ViewPlace DrawnView {};
     // the target's columns left of DS column 0 and rows above line 0
     [[nodiscard]] int TargetLeft() const noexcept { return (TargetWidth - WideMelon::NativeWidth) / 2 + TargetShiftX; }
     [[nodiscard]] int TargetTop() const noexcept { return TargetMargin + TargetShiftY; }
@@ -594,18 +596,17 @@ private:
     bool BuffersFit(int width, int margin, int scale) const noexcept;
     bool MarginFits(int width, int margin, int scale) const noexcept;
     int ResolveViewMargin(int margin, int width, int scale) noexcept;
-    int FrameTargetMargin(const GPU& gpu, int targetWidth) const noexcept;
     bool ScaleFits(int scale) const noexcept;
     int FitScale(int scale) const noexcept;
     int ResolveViewWidth(int width, int scale) noexcept;
     void ResolveViewShift() noexcept;
-    void ResizeTargets(int scale, bool highResolutionCoordinates, int targetWidth, int targetMargin, int targetShiftX, int targetShiftY);
+    void ResizeTargets(int scale, bool highResolutionCoordinates, const WideMelon::ViewPlace& target);
     bool AllocTileMemory(int workTiles);
     bool AllocXSpans(int spans);
     void GrowWorkBuffers(u32 workTiles, u32 spans);
-    int FrameTargetWidth(const GPU& gpu) noexcept;
-    [[nodiscard]] int FrameTargetShiftX(const GPU& gpu, int targetWidth) const noexcept;
-    [[nodiscard]] int FrameTargetShiftY(const GPU& gpu, int targetMargin) const noexcept;
+    // TargetWidth and the rest
+    [[nodiscard]] WideMelon::ViewPlace CurrentTarget() const noexcept { return {TargetWidth, TargetMargin, TargetShiftX, TargetShiftY}; }
+    WideMelon::ViewPlace FrameTarget(const GPU& gpu) noexcept;
     void SetTargetShift(int x, int y) noexcept;
     void KeepFramebuffer() noexcept;
     void ReadBackCaptureFrame(CaptureReadback::Buffer& buffer) noexcept;
