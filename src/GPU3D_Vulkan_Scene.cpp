@@ -117,6 +117,7 @@ void FillClear(const VkSceneInput& input, VkScene& scene)
     scene.ClearDepth = (float)((input.ClearAttr2 & 0x7FFF) * 0x200 + 0x1FF) / 16777216.0f;
     scene.ClearBitmap = (input.DispCnt & (1<<14)) != 0;
     scene.Clear0 = (input.ClearAttr1 & 0x001F0000) == 0;
+    scene.SkipRedrawn = (input.TransSkip & 1) != 0;
 
     scene.Push = {};
     scene.Push.Scale = input.Scale;
@@ -164,7 +165,19 @@ bool CantDiscard(const VkSceneInput& input, const Polygon& polygon)
         return false;
     if (format <= 4 && !(polygon.TexParam & (1<<29)))
         return true;
-    return input.Scan && input.Scan->IsOpaque(polygon.TexParam);
+    return (input.NoDiscard & 2) && input.Scan && input.Scan->IsOpaque(polygon.TexParam);
+}
+
+// VkScenePolygon::AlphaClass, as GLRenderer::ClassifyTransAlpha.
+u8 AlphaClass(const VkSceneInput& input, const Polygon& polygon)
+{
+    constexpr u8 both = VkAlphaClass_Full | VkAlphaClass_Partial;
+    if (!(input.TransSkip & 2) || !polygon.Translucent || !DrawsOpaque(polygon))
+        return both;
+    // untextured, or a decal or shadow, which keep the polygon's alpha
+    if (!(input.DispCnt & (1<<0)) || TextureFormat(polygon.TexParam) == 0 || (polygon.Attr & (1<<4)))
+        return VkAlphaClass_Full;
+    return input.Scan ? input.Scan->AlphaClass(polygon.TexParam) : both;
 }
 
 // Points a polygon at its texture in the heap, where it decodes it if it isn't there yet.
@@ -213,7 +226,7 @@ bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
         out.Lines = polygon->Type == 1;
         out.Light = marks.Light;
         out.Ui = marks.Ui;
-        out.AlphaClass = VkAlphaClass_Full | VkAlphaClass_Partial;
+        out.AlphaClass = AlphaClass(input, *polygon);
     }
     return anyOpaqueDraw;
 }

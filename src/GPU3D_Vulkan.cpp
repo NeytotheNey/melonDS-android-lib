@@ -435,9 +435,10 @@ VkSceneInput VulkanRenderer::State::SceneInput(const GPU& gpu) const noexcept
     input.Seams = gpu.GLSeams;
     input.EdgeMark = gpu.GLEdgeMark != 0;
     input.EdgeSkip = gpu.GLEdgeSkip != 0;
-    input.NoDiscard = gpu.GLNoDiscard != 0;
-    input.Scan = (gpu.GLNoDiscard & 2) ? TextureScan.get() : nullptr;
+    input.NoDiscard = gpu.GLNoDiscard;
+    input.Scan = TextureScan.get();
     input.Heap = gpu.GLTexCache != 0 ? TexelHeap.get() : nullptr;
+    input.TransSkip = gpu.GLTransSkip & 3;
     input.Sets = TextureSets->IsActive() ? TextureSets.get() : nullptr;
     input.Sun = &Sun;
     input.Camera = &gpu3d.RenderCamera;

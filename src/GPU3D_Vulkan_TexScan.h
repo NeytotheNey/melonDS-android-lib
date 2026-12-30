@@ -16,7 +16,7 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-// Finds textures without see-through texels, whose polygons the Vulkan renderer draws without a discard; no Vulkan calls
+// Finds which alphas a texture's texels have, so the Vulkan renderer can leave out discards and whole draws; no Vulkan calls
 
 #ifndef GPU3D_VULKAN_TEXSCAN_H
 #define GPU3D_VULKAN_TEXSCAN_H
@@ -27,14 +27,16 @@
 namespace melonDS
 {
 
-// GLRenderer's scan (GLNoDiscard bit 1), kept across frames.
+// GLRenderer's scans (GLNoDiscard bit 1 and GLTransSkip bit 1), kept across frames.
 class VkTextureScan
 {
 public:
-    // Before each frame's IsOpaque calls, which read texture (GPU::VRAMFlat_Texture); dirty is what changed in it since the last call.
+    // Before each frame's calls of the other two, which read texture (GPU::VRAMFlat_Texture); dirty is what changed in it since the last call.
     void BeginFrame(const u8* texture, const VkTextureDirty& dirty);
     // Whether every texel the shader can return has alpha 31, for formats 2 to 5 and 7 and color 0 see-through; false when unsure.
     bool IsOpaque(u32 texParam);
+    // The VkAlphaClass bits of its texels, for formats 1 and 6; both when unsure.
+    u8 AlphaClass(u32 texParam);
 
 private:
     struct Entry
@@ -43,10 +45,12 @@ private:
         // the 512-byte chunks it read: its texels, and slot 1's palette words of a 4x4 one (First1 > Last1 for none)
         u16 First0, Last0, First1, Last1;
         bool Opaque;
+        u8 AlphaClass;
     };
     static constexpr u32 kMaxEntries = 1024;
     static constexpr u32 kSlots = 4096;
 
+    const Entry& Find(u32 texParam);
     void Scan(Entry& entry, u32 texParam) const;
     void Clear();
 

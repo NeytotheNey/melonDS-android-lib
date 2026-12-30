@@ -376,8 +376,9 @@ struct VkSceneInput
     bool EdgeMark = true;
     bool EdgeSkip = true;
 
-    // GPU::GLNoDiscard: opaque polygons that can't be see-through draw without a discard; Scan finds more of them, null for none
-    bool NoDiscard = false;
+    // GPU::GLNoDiscard: opaque polygons that can't be see-through draw without a discard; bit 1 finds more of them with Scan
+    int NoDiscard = 0;
+    // for bit 1 of NoDiscard and of TransSkip, which find less without it
     VkTextureScan* Scan = nullptr;
 
     // GPU::GLTexCache: decodes the textures ahead, null for none
@@ -477,6 +478,7 @@ struct VkScene
     bool WBuffer;          // of the input's first polygon, degenerate or not
     bool ClearBitmap;      // DISP3DCNT bit 14: VkProgram_ClearBitmap is the first draw
     bool Clear0;           // the clear attribute's alpha is 0, also when a clear bitmap covers it
+    bool SkipRedrawn;      // VkSceneInput::TransSkip bit 0: no opaque draw again of what the clear alpha 0 pass drew
     bool EdgeMark;         // opaque draws write the edge flag: marking is on and a polygon is drawn opaque
     bool EdgePass;         // the final pass marks edges
     bool FogPass;          // and draws fog
