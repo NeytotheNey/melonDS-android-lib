@@ -627,6 +627,8 @@ struct DepthCamera
     // the scene's focus, which goes with its camera whether or not that's Valid (only the OpenGL renderer finds one)
     DepthFocus Focus {};
 };
+// A scene camera as the frontend gets it: 20.12 as exact floats, viewport as left, top, width, height.
+DepthCamera ToDepthCamera(const GPU3D::SceneCamera& camera) noexcept;
 
 // Sun shadows: while On, the OpenGL renderer draws each polygon a second time flattened away from the sun.
 struct SunShadows
@@ -731,7 +733,7 @@ public:
     virtual bool TakeEarlyCaptureFrame(bool use) { return false; }
     virtual void SetOutputTexture(int buffer, u32 texture) {}
     virtual void BindOutputTexture(int buffer) {}
-    // A frontend post-effect depth texture for output buffer [buffer], or 0 for none; only OpenGL has one.
+    // A frontend post-effect depth texture for output buffer [buffer], or 0 for none; only OpenGL and Vulkan have one.
     virtual void SetOutputDepthTexture(int buffer, u32 texture) {}
     // Binds the 3D depth for the compositor's depth pass with its camera in [camera]; false if none.
     virtual bool SetupAccelDepth(DepthCamera& camera) { return false; }
@@ -759,7 +761,7 @@ public:
     // The vertical margin new geometry is built for and the output's current margin; 0 unless wide.
     [[nodiscard]] virtual int GetViewMargin() const noexcept { return 0; }
     [[nodiscard]] virtual int GetOutputMargin() const noexcept { return 0; }
-    // The view shift for new geometry and the output; only the GL renderer shifts.
+    // The view shift for new geometry and the output; only OpenGL and Vulkan shift.
     [[nodiscard]] virtual int GetViewShiftX() const noexcept { return 0; }
     [[nodiscard]] virtual int GetViewShiftY() const noexcept { return 0; }
     [[nodiscard]] virtual int GetOutputShiftX() const noexcept { return 0; }

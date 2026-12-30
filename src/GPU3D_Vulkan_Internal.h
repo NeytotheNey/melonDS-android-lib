@@ -71,6 +71,28 @@ private:
     const s64 StartNs;
 };
 
+// The view the targets are sized for, in DS pixels, as GLRenderer::TargetView.
+struct VkTargetView
+{
+    int Width = 256, Margin = 0;
+    int ShiftX = 0, ShiftY = 0;
+
+    bool operator==(const VkTargetView& other) const noexcept
+    {
+        return Width == other.Width && Margin == other.Margin && ShiftX == other.ShiftX && ShiftY == other.ShiftY;
+    }
+};
+
+// What a Blit shows: a render's color image, with its depth while the frontend wants depth.
+struct VkPicture
+{
+    std::unique_ptr<VulkanSharedImage> Color;
+    std::unique_ptr<VulkanSharedImage> Depth;
+    // the last render into Color also resolved its depth, and the camera it was drawn with
+    bool HasDepth = false;
+    DepthCamera Camera {};
+};
+
 // Destroyed from the bottom up, so each part goes before what it was made from.
 struct VulkanRenderer::State
 {
@@ -79,9 +101,9 @@ struct VulkanRenderer::State
     std::optional<GLCompositor> Compositor {GLCompositor::New()};
     std::unique_ptr<VulkanDevice> Device;
     std::unique_ptr<VulkanSharing> Sharing;
-    std::unique_ptr<VulkanSharedImage> Images[kVkFrames];
-    // the picture from before a resize that failed, else null
-    std::unique_ptr<VulkanSharedImage> LastImage;
+    VkPicture Pictures[kVkFrames];
+    // the picture from before a resize that failed, else empty
+    VkPicture LastPicture;
     VulkanPipelines Pipelines;
     VulkanTextures Textures;
     VulkanFrames Frames;
@@ -92,10 +114,18 @@ struct VulkanRenderer::State
     std::unique_ptr<VkScene> Scene = std::make_unique<VkScene>();
     std::unique_ptr<VkDrawList> Draws = std::make_unique<VkDrawList>();
 
-    // what a Blit shows: the image submitted last, null before the first targets
-    VulkanSharedImage* Shown = nullptr;
-    // the compositor bound Shown in this Blit
+    // what a Blit shows: the picture submitted last, null before the first targets
+    VkPicture* Shown = nullptr;
+    // the compositor bound Shown's color, and its depth, in this Blit
     bool Bound = false;
+    bool DepthBound = false;
+
+    // the frontend has a depth texture for the next frames (SetOutputDepthTexture)
+    bool DepthWanted = false;
+    // a part of the depth couldn't be made, so the frontend gets none, as with GLRenderer::DepthResolveFailed
+    bool DepthFailed = false;
+    // the renders with depth, for DepthFocus::Scene
+    u32 DepthScenes = 0;
 
     // the smaller of Vulkan's and OpenGL's limits, as the compositor's output has to fit too
     int MaxTargetWidth = 0;
@@ -109,10 +139,11 @@ struct VulkanRenderer::State
     int RequestedScale = 0;
     int RequestedViewWidth = 256;
     int RequestedViewMargin = 0;
+    int RequestedViewShiftX = 0, RequestedViewShiftY = 0;
     int ViewWidth = 256;
     int ViewMargin = 0;
-    int TargetWidth = 256;
-    int TargetMargin = 0;
+    int ViewShiftX = 0, ViewShiftY = 0;
+    VkTargetView Target;
     // GPU::OutputCap: what SetOutputNeed last worked out
     int OutputNeed = 0;
     bool OutputAnyRatio = false;
@@ -144,19 +175,24 @@ struct VulkanRenderer::State
     [[nodiscard]] int FitScale(int scale) const noexcept;
     int ResolveViewWidth(int width, int scale) noexcept;
     [[nodiscard]] int ResolveViewMargin(int margin, int width, int scale) const noexcept;
-    int FrameTargetWidth(const GPU& gpu) noexcept;
-    [[nodiscard]] int FrameTargetMargin(const GPU& gpu, int targetWidth) const noexcept;
+    void ResolveViewShift() noexcept;
+    VkTargetView FrameTarget(const GPU& gpu) noexcept;
 
     // These return false after a failure.
-    bool ResizeTargets(int scale, int width, int margin);
+    bool ResizeTargets(int scale, const VkTargetView& target);
     bool MakeTargets(int width, int height);
     bool ClearPicture();
-    bool SubmitFrame(VkFrame& frame, VulkanSharedImage& image);
+    bool UpdateDepthOut();
+    bool FreeDepthOut();
+    bool SubmitFrame(VkFrame& frame, VkPicture& picture);
     bool DrawFrame(const GPU& gpu, const VkTextureDirty& dirty);
 
     void SyncTextureMemory(GPU& gpu, VkTextureDirty& dirty);
     bool NeedsDraw(const GPU& gpu, const VkTextureDirty& dirty) noexcept;
     [[nodiscard]] VkSceneInput SceneInput(const GPU& gpu) const noexcept;
+    [[nodiscard]] bool NeedsDepthOut() const noexcept { return DepthWanted && !DepthFailed; }
+    bool MakeDepthOut();
+    DepthCamera SceneDepthCamera(const GPU3D& gpu3d) noexcept;
 
     void ResetCompositor() noexcept;
     void UpdatePace(const GPU& gpu) noexcept;

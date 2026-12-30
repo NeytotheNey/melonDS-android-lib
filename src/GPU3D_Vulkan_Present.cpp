@@ -108,13 +108,15 @@ void VulkanRenderer::Blit(const GPU& gpu)
     if (gpu.GLPace != 0 && S->PaceFences.Count >= 2)
         S->WaitForPace();
 
-    S->Bound = false;
+    S->Bound = S->DepthBound = false;
     S->Compositor->RenderFrame(gpu, *this);
     if (S->Bound)
     {
         VkCallTimer timer(S->Log.Handoff);
         // A failure is seen through HasFailed; this frame is drawn already.
-        (void)S->Shown->EndGLUse();
+        (void)S->Shown->Color->EndGLUse();
+        if (S->DepthBound)
+            (void)S->Shown->Depth->EndGLUse();
     }
 
     // Not flushed here, the frontend's frame-end flush sends it.
@@ -134,13 +136,31 @@ void VulkanRenderer::SetupAccelFrame()
     }
     VkCallTimer timer(S->Log.Handoff);
     // It binds the texture after a failure too, which is seen through HasFailed.
-    (void)S->Shown->BindForGL();
+    (void)S->Shown->Color->BindForGL();
     S->Bound = true;
+}
+
+bool VulkanRenderer::SetupAccelDepth(DepthCamera& camera)
+{
+    if (!S->Shown || !S->Shown->HasDepth)
+        return false;
+    VkCallTimer timer(S->Log.Handoff);
+    if (!S->Shown->Depth->BindForGL())
+        return false;
+    S->DepthBound = true;
+    camera = S->Shown->Camera;
+    return true;
 }
 
 void VulkanRenderer::SetOutputTexture(int buffer, u32 texture)
 {
     S->Compositor->SetOutputTexture(buffer, (GLuint)texture);
+}
+
+void VulkanRenderer::SetOutputDepthTexture(int buffer, u32 texture)
+{
+    S->DepthWanted = texture != 0;
+    S->Compositor->SetOutputDepthTexture(buffer, (GLuint)texture);
 }
 
 bool VulkanRenderer::TakeOutputLayout(int buffer, OutputLayout& layout)
