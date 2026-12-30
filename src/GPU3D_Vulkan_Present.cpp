@@ -50,6 +50,10 @@ u32* VulkanRenderer::GetLine(int line)
     if (line != 0)
         return S->Readback.GetLine(line);
     VkCallTimer timer(S->Log.Readback);
+    // the next renders get a readback until none was read for so many, a second or two
+    S->CaptureRenders = 60;
+    if (S->Readback.IsMissing() && S->Shown)
+        S->Readback.ReadShown(*S->Shown);
     return S->Readback.GetLine(0);
 }
 

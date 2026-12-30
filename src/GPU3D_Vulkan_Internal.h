@@ -119,6 +119,9 @@ struct VulkanRenderer::State
     int OutputNeed = 0;
     bool OutputAnyRatio = false;
 
+    // the renders that still get a readback, as a capture read one lately
+    int CaptureRenders = 0;
+
     // new targets or a reset, so an unchanged scene is drawn too
     bool TargetsChanged = true;
     bool TexMemDirtyAll = true;

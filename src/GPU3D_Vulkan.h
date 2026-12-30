@@ -72,7 +72,7 @@ public:
     void RenderFrame(GPU& gpu) override;
     [[nodiscard]] bool CanDrawReplayedScene() const noexcept override { return true; }
 
-    // The readback goes with every render, so there is nothing to prepare; GetLine waits for it.
+    // GetLine asks for the readback, which goes with the renders from then on.
     void PrepareCaptureFrame() override {}
     u32* GetLine(int line) override;
     void FlushCommands() override;
