@@ -806,7 +806,7 @@ public:
     bool ShadowMaskDepthTest = true;
     // OpenGL: other depth-equal polygons get the far side of the DS margin too; a debug switch turns it off.
     bool EqualDepthMargin = true;
-    // OpenGL: skip translucent-pass draws that can't change a pixel, a bit each; 0 draws as before.
+    // OpenGL, and Vulkan for bits 0 and 1: skip translucent-pass draws that can't change a pixel, a bit each; 0 draws as before.
     int GLTransSkip = 3;
     // OpenGL: skip the edge pass in frames where nothing set the edge flag (exact); 0 draws as before.
     int GLEdgeSkip = 1;

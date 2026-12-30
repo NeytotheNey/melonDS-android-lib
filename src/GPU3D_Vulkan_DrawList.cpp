@@ -295,11 +295,15 @@ void DrawListBuilder::Clear0Pass()
         if (needsOpaque)
         {
             blend = false;
-            AddPolygons(OpaqueKey(Frame, polygon.Lines, attr, VkStencil_Opaque), PolygonBias(attr), i, end);
+            if (polygon.AlphaClass & VkAlphaClass_Full)
+                AddPolygons(OpaqueKey(Frame, polygon.Lines, attr, VkStencil_Opaque), PolygonBias(attr), i, end);
         }
 
         if (!polygon.PolyData->IsShadow)
-            AddPolygons(TransKey(Frame, polygon.Lines, attr, VkStencil_Clear0Trans, blend), PolygonBias(attr), i, end);
+        {
+            if (!needsOpaque || (polygon.AlphaClass & VkAlphaClass_Partial))
+                AddPolygons(TransKey(Frame, polygon.Lines, attr, VkStencil_Clear0Trans, blend), PolygonBias(attr), i, end);
+        }
         else if ((s32)PolygonID(attr) == Scene.Push.PolyID)
         {
             // a shadow only falls on the clear plane if they have the same polygon ID
@@ -326,7 +330,9 @@ void DrawListBuilder::TranslucentPass()
         if (!polygon.PolyData->Translucent) { i++; continue; }
 
         const bool needsOpaque = NeedsOpaque(attr);
-        if (needsOpaque)
+        // Clear0Pass drew the opaque part, so a test for less fails everywhere
+        const bool redrawn = Scene.Clear0 && Scene.SkipRedrawn && !(attr & kAttrDepthEqual);
+        if (needsOpaque && !redrawn && (polygon.AlphaClass & VkAlphaClass_Full))
             AddPolygons(OpaqueKey(Frame, polygon.Lines, attr, VkStencil_Opaque), PolygonBias(attr), i, i + 1);
 
         if (polygon.PolyData->IsShadow)
@@ -335,7 +341,8 @@ void DrawListBuilder::TranslucentPass()
             continue;
         }
         const u32 end = needsOpaque ? i + 1 : BatchEnd(i);
-        AddPolygons(TransKey(Frame, polygon.Lines, attr, VkStencil_Trans, true), PolygonBias(attr), i, end);
+        if (!needsOpaque || (polygon.AlphaClass & VkAlphaClass_Partial))
+            AddPolygons(TransKey(Frame, polygon.Lines, attr, VkStencil_Trans, true), PolygonBias(attr), i, end);
         i = end;
     }
 }
