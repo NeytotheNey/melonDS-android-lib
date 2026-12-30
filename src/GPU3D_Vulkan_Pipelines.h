@@ -84,6 +84,9 @@ public:
     VkRenderPass SceneKeepPass = VK_NULL_HANDLE;
     // Attachment 0 color, loaded and stored in COLOR_ATTACHMENT_OPTIMAL.
     VkRenderPass FinalPass = VK_NULL_HANDLE;
+    // For VkPipelineKey::Sun: attachment 0 attributes, at color location 1, and 1 depth, which it only tests; both in SceneKeepPass's last
+    // layouts before and after.
+    VkRenderPass SunPass = VK_NULL_HANDLE;
 
 private:
     struct State;

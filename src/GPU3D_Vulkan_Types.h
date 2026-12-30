@@ -277,7 +277,8 @@ struct VkPipelineKey
     u32 AttrMask : 4;      // VkAttrMask
     u32 Stencil : 4;       // VkStencil
     u32 TexPlane : 1;      // scene, in the likeliest keys: every texel is in the heap's color plane, so the shader has no other way to get one
-    u32 Unused : 6;        // 0
+    u32 Sun : 1;           // scene: the sun shadows' draws, in their own pass and with the larger value in the attribute target
+    u32 Unused : 5;        // 0
 
     [[nodiscard]] u32 Packed() const noexcept
     {
@@ -309,6 +310,18 @@ inline VkPipelineKey VkFogKey(bool alphaOnly) noexcept
     key.DepthCompare = VkCompare_Always;
     key.Blend = alphaOnly ? VkBlend_FogAlpha : VkBlend_Fog;
     key.ColorWrite = 1;
+    return key;
+}
+
+// The sun shadows' pipeline, for VkRenderMode_Opaque or VkRenderMode_Translucent.
+inline VkPipelineKey VkSunKey(VkRenderMode mode) noexcept
+{
+    VkPipelineKey key {};
+    key.Program = VkProgram_Scene;
+    key.Mode = mode;
+    key.DepthCompare = VkCompare_LessEqual;
+    key.AttrMask = VkAttrMask_Tag;
+    key.Sun = 1;
     return key;
 }
 
@@ -363,8 +376,9 @@ struct VkSceneInput
     bool EdgeMark = true;
     bool EdgeSkip = true;
 
-    // GPU::GLNoDiscard: opaque polygons that can't be see-through draw without a discard; Scan finds more of them, null for none
-    bool NoDiscard = false;
+    // GPU::GLNoDiscard: opaque polygons that can't be see-through draw without a discard; bit 1 finds more of them with Scan
+    int NoDiscard = 0;
+    // for bit 1 of NoDiscard and of TransSkip, which find less without it
     VkTextureScan* Scan = nullptr;
 
     // GPU::GLTexCache: decodes the textures ahead, null for none
@@ -373,12 +387,18 @@ struct VkSceneInput
     // GPU::GLTransSkip bits 0 and 1: leaves out translucent polygons' draws that can't change a pixel
     int TransSkip = 0;
 
-    // the frontend's hidden, light, UI and focus textures, null while it has none
+    // the frontend's hidden, light, UI and focus textures and the texture listing, null while it has none of them
     VkTextureSets* Sets = nullptr;
 
     // the frontend wants depth: draws write attribute A, and polygons of a camera other than TagCamera are marked
     bool DepthWanted = false;
     u8 TagCamera = GPU3D::NoSceneCamera;
+
+    // the frontend's sun shadows, null for none, and what else they need: GPU3D's RenderCamera and RenderCameras, GPU::VRAMFlat_Texture
+    const SunShadows* Sun = nullptr;
+    const GPU3D::SceneCamera* Camera = nullptr;
+    const GPU3D::CameraTable* Cameras = nullptr;
+    const u8* TextureMemory = nullptr;
 
     [[nodiscard]] int TargetLeft() const noexcept { return (TargetWidth - 256) / 2 + TargetShiftX; }
     [[nodiscard]] int TargetTop() const noexcept { return TargetMargin + TargetShiftY; }
@@ -430,6 +450,16 @@ struct VkSceneEdge
 };
 static_assert(sizeof(VkSceneEdge) == 16);
 
+// Sun shadows that draw together, as VkRenderMode_Opaque or VkRenderMode_Translucent.
+struct VkSunDraw
+{
+    u32 FirstIndex;
+    u32 NumIndices;
+    VkRenderMode Mode;
+};
+// What moves their depth forward, GLRenderer's SunShadowDepthBias.
+constexpr float kVkSunDepthBias = 3.0f * 512.0f;
+
 // About 3 MB, allocated once by its owner and filled again for each frame; only the Num parts are valid.
 struct VkScene
 {
@@ -448,6 +478,7 @@ struct VkScene
     bool WBuffer;          // of the input's first polygon, degenerate or not
     bool ClearBitmap;      // DISP3DCNT bit 14: VkProgram_ClearBitmap is the first draw
     bool Clear0;           // the clear attribute's alpha is 0, also when a clear bitmap covers it
+    bool SkipRedrawn;      // VkSceneInput::TransSkip bit 0: no opaque draw again of what the clear alpha 0 pass drew
     bool EdgeMark;         // opaque draws write the edge flag: marking is on and a polygon is drawn opaque
     bool EdgePass;         // the final pass marks edges
     bool FogPass;          // and draws fog
@@ -459,7 +490,7 @@ struct VkScene
     bool WideFrameY;
     int FrameMargin, FrameTop, TargetTop;
 
-    // the polygons to draw, in render order without the degenerate ones; FirstTranslucent is -1 when there is none
+    // the polygons to draw, in render order without the degenerate and hidden ones; FirstTranslucent is -1 when there is none
     u32 NumPolygons;
     int FirstTranslucent;
     VkScenePolygon Polygons[PolygonRAMSize];
@@ -470,12 +501,15 @@ struct VkScene
     u32 EdgeInfo[kVkMaxVertices];
     u32 NumEdges;
     VkSceneEdge Edges[kVkMaxEdges];
-    // the polygons' and then the skirts'
+    // the polygons', then the skirts' and the sun shadows'
     u32 NumIndices;
     u16 Indices[kVkMaxIndices];
     // the skirts' until BuildVkScene appends them to Indices
     u32 NumSkirtIndices;
     u16 SkirtIndices[kVkMaxSkirtIndices];
+    // the opaque ones, then the translucent ones; at most one a shadow and mode
+    u32 NumSunDraws;
+    VkSunDraw SunDraws[2 * PolygonRAMSize];
 };
 
 // ---- a frame's draws, made by BuildVkDrawList

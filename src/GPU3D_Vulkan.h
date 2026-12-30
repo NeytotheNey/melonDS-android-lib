@@ -64,6 +64,13 @@ public:
     [[nodiscard]] int GetViewMargin() const noexcept override;
     [[nodiscard]] int GetOutputMargin() const noexcept override;
 
+    void SetHiddenTextures(const u32* hashes, u32 count) override;
+    void SetLightTextures(const u32* hashes, u32 count) override;
+    void SetUiTextures(const u32* hashes, u32 count) override;
+    void SetFocusTextures(const u32* hashes, u32 count) override;
+    void SetTextureListing(bool on) override;
+    [[nodiscard]] const TextureList* GetTextureList() const override;
+
     void Reset(GPU& gpu) override;
     void Stop(const GPU& gpu) override;
     void SavestateLoaded() override;
@@ -85,6 +92,7 @@ public:
     // From the compositor during Blit, once or more: binds the 3D picture to the active unit.
     void SetupAccelFrame() override;
     void SetOutputTexture(int buffer, u32 texture) override;
+    void SetSunShadows(const SunShadows& sun) override;
     bool TakeOutputLayout(int buffer, OutputLayout& layout) override;
     [[nodiscard]] bool RunsHiresCapture(int debug) const noexcept override;
 

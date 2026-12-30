@@ -346,6 +346,41 @@ bool VulkanRenderer::KeepFrameForBlit(const GPU& gpu)
     return true;
 }
 
+void VulkanRenderer::SetHiddenTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetHidden(hashes, count);
+}
+
+void VulkanRenderer::SetLightTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetLight(hashes, count);
+}
+
+void VulkanRenderer::SetUiTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetUi(hashes, count);
+}
+
+void VulkanRenderer::SetFocusTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetFocus(hashes, count);
+}
+
+void VulkanRenderer::SetTextureListing(bool on)
+{
+    S->TextureSets->SetListing(on);
+}
+
+const TextureList* VulkanRenderer::GetTextureList() const
+{
+    return S->TextureSets->GetList();
+}
+
+void VulkanRenderer::SetSunShadows(const SunShadows& sun)
+{
+    S->Sun = sun;
+}
+
 void VulkanRenderer::Reset(GPU& gpu)
 {
     // Held wings, hi-res capture copies and the filtered 2D map belong to the old scene.
@@ -372,6 +407,9 @@ void VulkanRenderer::State::SyncTextureMemory(GPU& gpu, VkTextureDirty& dirty)
         dirty.TextureChanged = dirty.PaletteChanged = true;
         TexMemDirtyAll = false;
     }
+
+    // Here and not in DrawFrame, so the hashes also see the changes of a frame that isn't drawn.
+    TextureSets->BeginFrame(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
 }
 
 // False when the picture would be the same, so the next Blits show the last one again.
@@ -380,6 +418,8 @@ bool VulkanRenderer::State::NeedsDraw(const GPU& gpu, const VkTextureDirty& dirt
     // A GLSeams change forces a redraw even for a still scene, so the toggle shows.
     const bool seamsChanged = gpu.GLSeams != SeamsDrawn;
     SeamsDrawn = gpu.GLSeams;
+    if (TextureSets->HasChanged() || Sun != SunDrawn)
+        return true;
     return TargetsChanged || seamsChanged || dirty.TextureChanged || dirty.PaletteChanged || !gpu.GPU3D.RenderFrameIdentical;
 }
 
@@ -408,9 +448,15 @@ VkSceneInput VulkanRenderer::State::SceneInput(const GPU& gpu) const noexcept
     input.Seams = gpu.GLSeams;
     input.EdgeMark = gpu.GLEdgeMark != 0;
     input.EdgeSkip = gpu.GLEdgeSkip != 0;
-    input.NoDiscard = gpu.GLNoDiscard != 0;
-    input.Scan = (gpu.GLNoDiscard & 2) ? TextureScan.get() : nullptr;
+    input.NoDiscard = gpu.GLNoDiscard;
+    input.Scan = TextureScan.get();
     input.Heap = gpu.GLTexCache != 0 ? TexelHeap.get() : nullptr;
+    input.TransSkip = gpu.GLTransSkip & 3;
+    input.Sets = TextureSets->IsActive() ? TextureSets.get() : nullptr;
+    input.Sun = &Sun;
+    input.Camera = &gpu3d.RenderCamera;
+    input.Cameras = &gpu3d.RenderCameras;
+    input.TextureMemory = gpu.VRAMFlat_Texture;
     return input;
 }
 
@@ -418,8 +464,10 @@ bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirt
 {
     TextureScan->BeginFrame(gpu.VRAMFlat_Texture, dirty);
     TexelHeap->BeginFrame(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
+    TextureSets->BeginScene();
     const VkSceneInput input = SceneInput(gpu);
     BuildVkScene(input, *Scene);
+    SunDrawn = Sun;
     BuildVkDrawList(*Scene, *Draws);
 
     VkFrame* frame;
