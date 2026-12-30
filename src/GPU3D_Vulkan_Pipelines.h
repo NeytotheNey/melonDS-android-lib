@@ -38,7 +38,7 @@ enum VkSet : u32
 {
     // 0 config (uniform buffer), 1 TexMem and 2 TexPalMem (combined image samplers), 3 edges (storage buffer), 4 and 5 the texel heap (as 1), 6 reserved
     VkSet_Scene,
-    // 0 depth and 1 attributes (combined image samplers), for the final pass
+    // 0 depth and 1 attributes (combined image samplers), for the final pass and the depth resolve
     VkSet_Final,
     VkSet_Count,
 };
@@ -63,6 +63,8 @@ public:
     // Always false after a failure, as the frontend loops on it.
     [[nodiscard]] bool NeedsCompile() const noexcept;
     void CompileStep(int& current, int& count);
+    // Adds the likely pipelines' twins for frames with depth to those still to be made, the first time.
+    void WantDepthTags();
     // Writes the cache file if pipelines were made since the last time and it grew; a few ms.
     void Save();
 
@@ -84,6 +86,8 @@ public:
     VkRenderPass SceneKeepPass = VK_NULL_HANDLE;
     // Attachment 0 color, loaded and stored in COLOR_ATTACHMENT_OPTIMAL.
     VkRenderPass FinalPass = VK_NULL_HANDLE;
+    // The same for the depth resolve's image, whose content from before isn't loaded.
+    VkRenderPass DepthResolvePass = VK_NULL_HANDLE;
     // For VkPipelineKey::Sun: attachment 0 attributes, at color location 1, and 1 depth, which it only tests; both in SceneKeepPass's last
     // layouts before and after.
     VkRenderPass SunPass = VK_NULL_HANDLE;

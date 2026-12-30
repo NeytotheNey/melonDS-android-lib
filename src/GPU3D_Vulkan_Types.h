@@ -105,7 +105,7 @@ enum VkProgram : u32
     VkProgram_StencilClear,  // zeroes the shadow bit, as vkCmdClearAttachments ignores the write mask
     VkProgram_Edge,          // in the final pass
     VkProgram_Fog,           // in the final pass
-    VkProgram_DepthResolve,  // reserved
+    VkProgram_DepthResolve,  // in a pass of its own, while the frontend wants depth
 };
 
 // Specialization constant 0 of the scene's fragment shaders.
@@ -258,7 +258,7 @@ enum VkAttrMask : u32
     VkAttrMask_PolyID = 1 << 0,  // R, opaque polygon ID / 63
     VkAttrMask_Edge = 1 << 1,    // G, (2 * edge flag + depth biased) / 3
     VkAttrMask_Fog = 1 << 2,     // B, fog flag
-    VkAttrMask_Tag = 1 << 3,     // A, reserved: the depth resolve's tags
+    VkAttrMask_Tag = 1 << 3,     // A, the depth resolve's tags, only while the frontend wants depth
 };
 
 // All that picks a pipeline, 0 in fields its program doesn't use; stencil masks and reference, blend constants, viewport and scissor are dynamic.
@@ -310,6 +310,24 @@ inline VkPipelineKey VkFogKey(bool alphaOnly) noexcept
     key.DepthCompare = VkCompare_Always;
     key.Blend = alphaOnly ? VkBlend_FogAlpha : VkBlend_Fog;
     key.ColorWrite = 1;
+    return key;
+}
+
+// The depth resolve's pipeline.
+inline VkPipelineKey VkDepthResolveKey() noexcept
+{
+    VkPipelineKey key {};
+    key.Program = VkProgram_DepthResolve;
+    key.DepthCompare = VkCompare_Always;
+    key.ColorWrite = 1;
+    return key;
+}
+
+// A scene draw's key in a frame with depth: as GLRenderer's tagmask and TransTagMask, the tag goes with the depth, where a draw writes it.
+inline VkPipelineKey VkTagKey(VkPipelineKey key) noexcept
+{
+    if (key.Program == VkProgram_Scene && key.DepthWrite)
+        key.AttrMask |= VkAttrMask_Tag;
     return key;
 }
 
@@ -491,6 +509,7 @@ struct VkScene
     bool EdgeMark;         // opaque draws write the edge flag: marking is on and a polygon is drawn opaque
     bool EdgePass;         // the final pass marks edges
     bool FogPass;          // and draws fog
+    bool DepthTags;        // VkSceneInput::DepthWanted: draws tag attribute A, and the depth is resolved
 
     // vertex positions are in 1 / (1 << PosFrac) target pixels, PosGrow asks for skirts
     int PosFrac;

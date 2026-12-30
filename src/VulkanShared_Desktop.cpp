@@ -198,7 +198,7 @@ struct VulkanSharedImage::Native
     bool CreateImage(VulkanSharedImage& image, VkDeviceSize& size);
     bool ImportImage(VulkanSharedImage& image, VkDeviceSize size);
     bool CreateReady(VulkanSharing& sharing);
-    // Has GL's next commands wait for the last submit, once per submit.
+    // Uses up Ready's signal on GL's side.
     void WaitInGL(VulkanSharedImage& image);
     // Puts LastUse behind everything GL got so far; a failure counts as a timeout, as GL may still use the image.
     bool FenceGL(VulkanDevice& device);
@@ -301,8 +301,6 @@ bool VulkanSharedImage::Native::CreateReady(VulkanSharing& sharing)
 
 void VulkanSharedImage::Native::WaitInGL(VulkanSharedImage& image)
 {
-    if (!Signaled)
-        return;
     const GLenum layout = GL_LAYOUT_SHADER_READ_ONLY_EXT;
     image.Sharing.N->glWaitSemaphoreEXT(GLReady, 0, nullptr, 1, &image.Texture, &layout);
     Signaled = false;
@@ -383,9 +381,9 @@ bool VulkanSharedImage::BeforeSubmit(VkSemaphore& wait, VkSemaphore& signal)
     VulkanDevice& device = Sharing.Device;
     if (device.HasFailed())
         return false;
-    // No Blit bound the last render, and a semaphore can't be signaled twice without a wait between; not Vulkan's, as NVIDIA's GL on Linux then
-    // stays a signal behind for good. That render is done, so this holds nothing up.
-    N->WaitInGL(*this);
+    // No Blit used up the last render's signal; GL does, as after a wait of Vulkan's NVIDIA's GL on Linux takes the used signal for the next one.
+    if (N->Signaled)
+        N->WaitInGL(*this);
     if ((N->InGLUse && !N->FenceGL(device)) || !N->WaitForGL(device))
         return false;
     signal = N->Ready;
@@ -402,7 +400,7 @@ bool VulkanSharedImage::BindForGL()
 {
     // after a failure the signal may never come
     const bool ok = !Sharing.Device.HasFailed();
-    if (ok)
+    if (ok && N->Signaled)
         N->WaitInGL(*this);
     glBindTexture(GL_TEXTURE_2D, Texture);
     N->InGLUse = true;

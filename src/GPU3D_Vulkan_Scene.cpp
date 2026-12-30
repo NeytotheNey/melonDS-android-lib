@@ -295,7 +295,7 @@ void AddTriangles(VkScene& scene, const VkPositionMap& map, VkScenePolygon& out,
     }
 }
 
-void BuildPolygons(VkScene& scene, const VkPositionMap& map)
+void BuildPolygons(const VkSceneInput& input, VkScene& scene, const VkPositionMap& map)
 {
     for (u32 i = 0; i < scene.NumPolygons; i++)
     {
@@ -311,6 +311,9 @@ void BuildPolygons(VkScene& scene, const VkPositionMap& map)
         u32 attr = polygon.Attr & 0x1F00C8F0;
         if (polygon.FacingView) attr |= 1<<8;
         if (polygon.WBuffer)    attr |= 1<<9;
+        if (input.TagCamera != GPU3D::NoSceneCamera && polygon.Camera != input.TagCamera) attr |= kVkVtxAttrOtherCamera;
+        if (out.Light)          attr |= kVkVtxAttrLight;
+        if (out.Ui)             attr |= kVkVtxAttrUi;
 
         const u32 firstVertex = scene.NumVertices;
         if (out.Lines)
@@ -354,7 +357,9 @@ void BuildVkScene(const VkSceneInput& input, VkScene& scene)
     scene.EdgePass = scene.HasPolygons && edges && (scene.EdgeMark || !input.EdgeSkip);
     scene.FogPass = scene.HasPolygons && (input.DispCnt & (1<<7)) != 0;
 
-    BuildPolygons(scene, map);
+    scene.DepthTags = input.DepthWanted;
+
+    BuildPolygons(input, scene, map);
     BuildVkSunShadows(input, map, scene);
 }
 

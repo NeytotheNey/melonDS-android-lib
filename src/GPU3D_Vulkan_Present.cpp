@@ -62,7 +62,7 @@ u32* VulkanRenderer::GetLine(int line)
     // the next renders get a readback until none was read for so many, a second or two
     S->CaptureRenders = 60;
     if (S->Readback.IsMissing() && S->Shown)
-        S->Readback.ReadShown(*S->Shown);
+        S->Readback.ReadShown(*S->Shown->Color);
     return S->Readback.GetLine(0);
 }
 
@@ -145,13 +145,15 @@ void VulkanRenderer::Blit(const GPU& gpu)
     if (gpu.GLPace != 0 && S->PaceFences.Count >= 2)
         S->WaitForPace();
 
-    S->Bound = false;
+    S->Bound = S->DepthBound = false;
     S->Compositor->RenderFrame(gpu, *this);
     if (S->Bound)
     {
         VkCallTimer timer(S->Log.Handoff);
         // A failure is seen through HasFailed; this frame is drawn already.
-        (void)S->BlitPicture()->EndGLUse();
+        (void)S->BlitPicture()->Color->EndGLUse();
+        if (S->DepthBound)
+            (void)S->BlitPicture()->Depth->EndGLUse();
     }
     S->Kept = nullptr;
 
@@ -165,7 +167,7 @@ void VulkanRenderer::Blit(const GPU& gpu)
 void VulkanRenderer::SetupAccelFrame()
 {
     // no image only when making the first ones failed
-    VulkanSharedImage* picture = S->BlitPicture();
+    VkPicture* const picture = S->BlitPicture();
     if (!picture)
     {
         glBindTexture(GL_TEXTURE_2D, 0);
@@ -173,13 +175,32 @@ void VulkanRenderer::SetupAccelFrame()
     }
     VkCallTimer timer(S->Log.Handoff);
     // It binds the texture after a failure too, which is seen through HasFailed.
-    (void)picture->BindForGL();
+    (void)picture->Color->BindForGL();
     S->Bound = true;
+}
+
+bool VulkanRenderer::SetupAccelDepth(DepthCamera& camera)
+{
+    VkPicture* const picture = S->BlitPicture();
+    if (!picture || !picture->HasDepth)
+        return false;
+    VkCallTimer timer(S->Log.Handoff);
+    if (!picture->Depth->BindForGL())
+        return false;
+    S->DepthBound = true;
+    camera = picture->Camera;
+    return true;
 }
 
 void VulkanRenderer::SetOutputTexture(int buffer, u32 texture)
 {
     S->Compositor->SetOutputTexture(buffer, (GLuint)texture);
+}
+
+void VulkanRenderer::SetOutputDepthTexture(int buffer, u32 texture)
+{
+    S->DepthWanted = texture != 0;
+    S->Compositor->SetOutputDepthTexture(buffer, (GLuint)texture);
 }
 
 bool VulkanRenderer::TakeOutputLayout(int buffer, OutputLayout& layout)

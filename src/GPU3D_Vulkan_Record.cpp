@@ -16,7 +16,7 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-// The scene pass from the draw list, then edge marking and fog, then the sun shadows
+// The scene pass from the draw list, then edge marking and fog, then the sun shadows, then the depth resolve
 
 #include "GPU3D_Vulkan_Record.h"
 
@@ -180,6 +180,8 @@ bool RecordVkScene(VulkanDevice& device, VulkanPipelines& pipelines, const Vulka
 {
     const bool edge = scene.HasPolygons && scene.EdgePass, fog = scene.HasPolygons && scene.FogPass;
     const bool sun = scene.NumSunDraws != 0;
+    // also without polygons, for the clear plane's depth
+    const bool depthOut = scene.DepthTags && targets.DepthOutFramebuffers[frame.Index];
     VkClearValue clears[3] {};
     std::copy_n(scene.ClearColor, 4, clears[0].color.float32);
     std::copy_n(scene.ClearAttr, 4, clears[1].color.float32);
@@ -188,9 +190,9 @@ bool RecordVkScene(VulkanDevice& device, VulkanPipelines& pipelines, const Vulka
     Recorder recorder(device, pipelines, targets, frame);
     const u32 numDraws = std::min(draws.NumDraws, VkDrawList::MaxDraws);
     // Adreno 640's driver 512.502 crashes in the readback's vkCmdDispatch after a viewport or scissor with no graphics pipeline bound
-    if (numDraws > 0 || edge || fog || sun)
+    if (numDraws > 0 || edge || fog || sun || depthOut)
         recorder.SetFrameState(frame, scene);
-    BeginPass(device, frame.Cmd, targets, edge || fog || sun || targets.Keep ? pipelines.SceneKeepPass : pipelines.ScenePass,
+    BeginPass(device, frame.Cmd, targets, edge || fog || sun || depthOut || targets.Keep ? pipelines.SceneKeepPass : pipelines.ScenePass,
               targets.SceneFramebuffers[frame.Index], &clears);
     bool ok = true;
     for (u32 i = 0; i < numDraws && ok; i++)
@@ -209,6 +211,13 @@ bool RecordVkScene(VulkanDevice& device, VulkanPipelines& pipelines, const Vulka
     }
     if (ok && sun)
         ok = RecordSunShadows(device, pipelines, targets, frame, scene, recorder);
+    if (ok && depthOut)
+    {
+        BeginPass(device, frame.Cmd, targets, pipelines.DepthResolvePass, targets.DepthOutFramebuffers[frame.Index], nullptr);
+        recorder.BindSet(VkSet_Final, targets.FinalSet);
+        ok = recorder.DrawFinal(VkDepthResolveKey());
+        device.Vk.vkCmdEndRenderPass(frame.Cmd);
+    }
     return ok;
 }
 

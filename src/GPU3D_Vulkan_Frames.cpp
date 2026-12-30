@@ -149,12 +149,20 @@ void VulkanFrames::Upload(VkFrame& frame, const VkScene& scene)
     memcpy(frame.Config.Mapped, &scene.Config, sizeof(VkSceneConfig));
 }
 
-bool VulkanFrames::Submit(VkFrame& frame, VkSemaphore wait, VkSemaphore signal)
+bool VulkanFrames::Submit(VkFrame& frame, VkSemaphore wait, VkSemaphore signal, VkSemaphore depthWait, VkSemaphore depthSignal)
 {
     if (!Device->Check(Device->Vk.vkEndCommandBuffer(frame.Cmd), "vkEndCommandBuffer"))
         return false;
-    constexpr VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    const VkSubmitInfo submit {VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, wait ? 1u : 0u, &wait, &waitStage, 1, &frame.Cmd, signal ? 1u : 0u, &signal};
+    VkSemaphore waits[2], signals[2];
+    u32 numWaits = 0, numSignals = 0;
+    for (const VkSemaphore semaphore : {wait, depthWait})
+        if (semaphore)
+            waits[numWaits++] = semaphore;
+    for (const VkSemaphore semaphore : {signal, depthSignal})
+        if (semaphore)
+            signals[numSignals++] = semaphore;
+    constexpr VkPipelineStageFlags waitStages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
+    const VkSubmitInfo submit {VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, numWaits, waits, waitStages, 1, &frame.Cmd, numSignals, signals};
     if (!Device->Check(Device->Vk.vkQueueSubmit(Device->Queue, 1, &submit, frame.Done), "vkQueueSubmit"))
         return false;
     frame.Pending = true;
