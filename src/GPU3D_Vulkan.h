@@ -59,10 +59,22 @@ public:
     [[nodiscard]] int GetOutputScale() const noexcept;
     void SetViewWidth(int width) noexcept;
     void SetViewMargin(int margin) noexcept;
+    void SetViewShift(int x, int y) noexcept;
     [[nodiscard]] int GetViewWidth() const noexcept override;
     [[nodiscard]] int GetOutputWidth() const noexcept override;
     [[nodiscard]] int GetViewMargin() const noexcept override;
     [[nodiscard]] int GetOutputMargin() const noexcept override;
+    [[nodiscard]] int GetViewShiftX() const noexcept override;
+    [[nodiscard]] int GetViewShiftY() const noexcept override;
+    [[nodiscard]] int GetOutputShiftX() const noexcept override;
+    [[nodiscard]] int GetOutputShiftY() const noexcept override;
+
+    void SetHiddenTextures(const u32* hashes, u32 count) override;
+    void SetLightTextures(const u32* hashes, u32 count) override;
+    void SetUiTextures(const u32* hashes, u32 count) override;
+    void SetFocusTextures(const u32* hashes, u32 count) override;
+    void SetTextureListing(bool on) override;
+    [[nodiscard]] const TextureList* GetTextureList() const override;
 
     void Reset(GPU& gpu) override;
     void Stop(const GPU& gpu) override;
@@ -72,15 +84,25 @@ public:
     void RenderFrame(GPU& gpu) override;
     [[nodiscard]] bool CanDrawReplayedScene() const noexcept override { return true; }
 
-    // The readback goes with every render, so there is nothing to prepare; GetLine waits for it.
+    // GetLine asks for the readback, which goes with the renders from then on.
     void PrepareCaptureFrame() override {}
     u32* GetLine(int line) override;
     void FlushCommands() override;
+    [[nodiscard]] bool SupportsBlitAfterRender() const noexcept override { return true; }
+    bool KeepFrameForBlit(const GPU& gpu) override;
+    [[nodiscard]] bool NeedsCaptureRedraw() const noexcept override;
+    void RedrawSkippedFrame(GPU& gpu) override;
+    // The render at line 215 has the readback already, so there is no PrepareEarlyCaptureFrame, and line 0 has nothing to submit.
+    bool TakeEarlyCaptureFrame(bool use) override;
 
     void Blit(const GPU& gpu) override;
     // From the compositor during Blit, once or more: binds the 3D picture to the active unit.
     void SetupAccelFrame() override;
+    // The same for the depth of that picture, false when it has none.
+    bool SetupAccelDepth(DepthCamera& camera) override;
     void SetOutputTexture(int buffer, u32 texture) override;
+    void SetOutputDepthTexture(int buffer, u32 texture) override;
+    void SetSunShadows(const SunShadows& sun) override;
     bool TakeOutputLayout(int buffer, OutputLayout& layout) override;
     [[nodiscard]] bool RunsHiresCapture(int debug) const noexcept override;
 

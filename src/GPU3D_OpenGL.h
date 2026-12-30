@@ -606,7 +606,6 @@ private:
     GLuint DepthResolveShader {};
     GLint DepthResolveWBufferLoc = -1;
     bool DepthResolveFailed = false;
-    static DepthCamera ToDepthCamera(const GPU3D::SceneCamera& camera) noexcept;
     // The early readback is still what line 0 would read; anything drawing into the 3D frame clears it.
     bool EarlyCapture = false;
     GLuint DownScaleBufferTex {};

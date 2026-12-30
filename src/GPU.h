@@ -806,7 +806,7 @@ public:
     bool ShadowMaskDepthTest = true;
     // OpenGL: other depth-equal polygons get the far side of the DS margin too; a debug switch turns it off.
     bool EqualDepthMargin = true;
-    // OpenGL: skip translucent-pass draws that can't change a pixel, a bit each; 0 draws as before.
+    // OpenGL, and Vulkan for bits 0 and 1: skip translucent-pass draws that can't change a pixel, a bit each; 0 draws as before.
     int GLTransSkip = 3;
     // OpenGL: skip the edge pass in frames where nothing set the edge flag (exact); 0 draws as before.
     int GLEdgeSkip = 1;
@@ -885,7 +885,7 @@ public:
     bool GLPaceLog = false;
     // Debug only, Vulkan: a new renderer asks for a queue the GPU prefers over other programs' work, the screens' included.
     bool VKPriority = false;
-    // OpenGL and compute: the adaptive 3D scene divisor, 1 to 3; the frontend sets it between frames.
+    // OpenGL, Vulkan and compute: the adaptive 3D scene divisor, 1 to 3; the frontend sets it between frames.
     int Adaptive3D = 1;
     // What adaptive 3D did at line 215, read and zeroed by the frontend; mutable as the OpenGL Blit gets a const GPU.
     mutable Adaptive3DStats Adaptive3DCount;

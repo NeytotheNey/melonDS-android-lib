@@ -38,7 +38,7 @@ enum VkSet : u32
 {
     // 0 config (uniform buffer), 1 TexMem and 2 TexPalMem (combined image samplers), 3 edges (storage buffer), 4 and 5 the texel heap (as 1), 6 reserved
     VkSet_Scene,
-    // 0 depth and 1 attributes (combined image samplers), for the final pass
+    // 0 depth and 1 attributes (combined image samplers), for the final pass and the depth resolve
     VkSet_Final,
     VkSet_Count,
 };
@@ -51,7 +51,7 @@ public:
     VulkanPipelines(const VulkanPipelines&) = delete;
     VulkanPipelines& operator=(const VulkanPipelines&) = delete;
 
-    // Makes all but the pipelines; cachePath is the saved pipeline cache, empty for none; false after Fail. device outlives this.
+    // Makes all but the pipelines and what CreateDepth makes; cachePath is the saved pipeline cache, empty for none; false after Fail. device outlives this.
     bool Create(VulkanDevice& device, const std::string& cachePath);
     // Saves the cache if it grew and destroys everything, which the GPU has to be done with; nothing without Create.
     void Destroy();
@@ -63,13 +63,15 @@ public:
     // Always false after a failure, as the frontend loops on it.
     [[nodiscard]] bool NeedsCompile() const noexcept;
     void CompileStep(int& current, int& count);
+    // The first time makes all that only frames with depth need: two passes and the resolve's, sun shadows' and likely tagged pipelines; false after Fail.
+    bool CreateDepth();
     // Writes the cache file if pipelines were made since the last time and it grew; a few ms.
     void Save();
 
     // A set of SetLayouts[set] for the caller to write, freed by Destroy; null after Fail; there is room for 8 in all.
     VkDescriptorSet AllocateSet(VkSet set);
 
-    // Made by Create, only read after it.
+    // Made by Create, or DepthResolvePass and SunPass by CreateDepth, only read after it.
     VkDescriptorSetLayout SetLayouts[VkSet_Count] {};
     // both sets, and VkPush for the vertex and fragment stages
     VkPipelineLayout Layout = VK_NULL_HANDLE;
@@ -84,6 +86,11 @@ public:
     VkRenderPass SceneKeepPass = VK_NULL_HANDLE;
     // Attachment 0 color, loaded and stored in COLOR_ATTACHMENT_OPTIMAL.
     VkRenderPass FinalPass = VK_NULL_HANDLE;
+    // The same for the depth resolve's image, whose content from before isn't loaded.
+    VkRenderPass DepthResolvePass = VK_NULL_HANDLE;
+    // For VkPipelineKey::Sun: attachment 0 attributes, at color location 1, and 1 depth, which it only tests; both in SceneKeepPass's last
+    // layouts before and after.
+    VkRenderPass SunPass = VK_NULL_HANDLE;
 
 private:
     struct State;

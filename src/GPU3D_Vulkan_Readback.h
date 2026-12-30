@@ -23,6 +23,7 @@
 
 #include "GPU3D_Vulkan_Frames.h"
 #include "VulkanDevice.h"
+#include "VulkanShared.h"
 
 namespace melonDS
 {
@@ -43,6 +44,13 @@ public:
     // Records each native pixel's texel at offset texel, from DS pixel (left, top) of color on; color is sampled and stays in COLOR_ATTACHMENT_OPTIMAL.
     void Record(const VkFrame& frame, VkImage color, VkImageView view, int left, int top, int scale, VkOffset2D texel);
 
+    // For a render without Record: where its native picture starts, in DS pixels.
+    void Skip(int left, int top, int scale);
+    // Whether the last render went without a readback and ReadShown hasn't made up for it.
+    [[nodiscard]] bool IsMissing() const { return Missing; }
+    // Has OpenGL read that render from its image, for GetLine; GL thread, waits for the GPU, GL state as before.
+    void ReadShown(VulkanSharedImage& image);
+
     // Renderer3D::GetLine, owned here and never null; line 0 waits for the last frame recorded; after a failure it keeps the picture before, at once.
     u32* GetLine(int line);
 
@@ -59,8 +67,10 @@ private:
     VkDescriptorSet Sets[kVkFrames] {};
     // the pixels as GetLine has them
     VulkanBuffer Buffers[kVkFrames];
-    // the frame Record had last, which outlives this; null before the first
+    // the frame Record had last, which outlives this; null before the first and when the last render went without
     const VkFrame* Last = nullptr;
+    bool Missing = false;
+    int SkippedX = 0, SkippedY = 0, SkippedScale = 1;
     u32 Framebuffer[256*192] {};
 };
 

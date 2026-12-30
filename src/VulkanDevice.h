@@ -135,6 +135,9 @@ public:
     // False after a wait that failed with the device not lost: every Destroy in the renderer then leaves its Vulkan objects alone.
     [[nodiscard]] bool CanDestroy() const noexcept { return !MayBeInUse; }
 
+    // Takes back a failure to make something the renderer can do without, whose parts the caller destroys; false when it is worse than that.
+    bool Forgive() noexcept;
+
     // Waits up to kWaitNs kWaitTries times, also after an earlier failure; false after Fail.
     bool WaitFence(VkFence fence, const char* where);
     static constexpr u64 kWaitNs = 1000000000;

@@ -158,6 +158,7 @@ void VulkanRenderer::SetViewWidth(int width) noexcept
     {
         S->ViewWidth = S->ResolveViewWidth(S->RequestedViewWidth, S->RequestedScale);
         S->ViewMargin = S->ResolveViewMargin(S->RequestedViewMargin, S->ViewWidth, S->RequestedScale);
+        S->ResolveViewShift();
     }
 }
 
@@ -165,7 +166,24 @@ void VulkanRenderer::SetViewMargin(int margin) noexcept
 {
     S->RequestedViewMargin = std::clamp(margin, 0, WideMelon::MaxMargin);
     if (S->RequestedScale > 0)
+    {
         S->ViewMargin = S->ResolveViewMargin(S->RequestedViewMargin, S->ViewWidth, S->RequestedScale);
+        S->ResolveViewShift();
+    }
+}
+
+void VulkanRenderer::SetViewShift(int x, int y) noexcept
+{
+    S->RequestedViewShiftX = std::clamp(x, -WideMelon::MaxWidth, WideMelon::MaxWidth);
+    S->RequestedViewShiftY = std::clamp(y, -WideMelon::MaxMargin, WideMelon::MaxMargin);
+    S->ResolveViewShift();
+}
+
+// As GLRenderer's: the shift new geometry gets, within the view's columns and rows on each side.
+void VulkanRenderer::State::ResolveViewShift() noexcept
+{
+    ViewShiftX = WideMelon::ClampShift(RequestedViewShiftX, (ViewWidth - WideMelon::NativeWidth) / 2);
+    ViewShiftY = WideMelon::ClampShift(RequestedViewShiftY, ViewMargin);
 }
 
 int VulkanRenderer::GetViewWidth() const noexcept
@@ -175,7 +193,7 @@ int VulkanRenderer::GetViewWidth() const noexcept
 
 int VulkanRenderer::GetOutputWidth() const noexcept
 {
-    return S->TargetWidth;
+    return S->Target.Width;
 }
 
 int VulkanRenderer::GetViewMargin() const noexcept
@@ -185,7 +203,27 @@ int VulkanRenderer::GetViewMargin() const noexcept
 
 int VulkanRenderer::GetOutputMargin() const noexcept
 {
-    return S->TargetMargin;
+    return S->Target.Margin;
+}
+
+int VulkanRenderer::GetViewShiftX() const noexcept
+{
+    return S->ViewShiftX;
+}
+
+int VulkanRenderer::GetViewShiftY() const noexcept
+{
+    return S->ViewShiftY;
+}
+
+int VulkanRenderer::GetOutputShiftX() const noexcept
+{
+    return S->Target.ShiftX;
+}
+
+int VulkanRenderer::GetOutputShiftY() const noexcept
+{
+    return S->Target.ShiftY;
 }
 
 int VulkanRenderer::GetScaleFactor() const noexcept
@@ -204,12 +242,13 @@ void VulkanRenderer::SetRenderSettings(int scale) noexcept
     S->RequestedScale = scale;
     S->ViewWidth = S->ResolveViewWidth(S->RequestedViewWidth, scale);
     S->ViewMargin = S->ResolveViewMargin(S->RequestedViewMargin, S->ViewWidth, scale);
+    S->ResolveViewShift();
 
     // Later ones wait for the next render, so the Blit before it still has a picture, which the frontend sizes its frame by.
     if (S->ScaleFactor > 0)
         return;
     // The frontend finds a failure through HasFailed.
-    (void)S->ResizeTargets(scale, S->ViewWidth, S->ViewMargin);
+    (void)S->ResizeTargets(scale, {S->ViewWidth, S->ViewMargin, S->ViewShiftX, S->ViewShiftY});
 }
 
 // GPU::OutputCap: the targets stay as they are, only the compositor's output follows the need
@@ -227,49 +266,68 @@ void VulkanRenderer::SetOutputNeed(const GPU& gpu, int frontendNeed) noexcept
         // before the targets' first setup, that one caps it
         if (S->ScaleFactor > 0)
             S->Compositor->SetRenderSettings(GLCompositor::CappedScale(S->ScaleFactor, need, anyRatio), S->ScaleFactor,
-                                             S->TargetWidth, S->TargetMargin);
+                                             S->Target.Width, S->Target.Margin, S->Target.ShiftX, S->Target.ShiftY);
     }
 
     // debug: a line when the cap's outcome or its reason changes
     S->Compositor->LogOutputCap(gpu, frontendNeed);
 }
 
-// The view RenderFrame sizes for, which shrinks only after new geometry; there is no view shift, so it is even on both sides.
-int VulkanRenderer::State::FrameTargetWidth(const GPU& gpu) noexcept
+// Not WideMelon::TargetFor: the native 256 x 192 plus whatever the view or polygons extend; shrinks only after new geometry.
+VkTargetView VulkanRenderer::State::FrameTarget(const GPU& gpu) noexcept
 {
-    const int width = std::max(ViewWidth, gpu.GPU3D.RenderViewWidth);
-    if (!TargetFits(width, RequestedScale) || (width != WideMelon::NativeWidth && !Compositor->PrepareWide()))
-        return ViewWidth;
-    return width;
-}
+    const GPU3D& gpu3d = gpu.GPU3D;
+    const int viewWing = (ViewWidth - WideMelon::NativeWidth) / 2;
+    const int renderWing = (gpu3d.RenderViewWidth - WideMelon::NativeWidth) / 2;
+    // where only the shift differs the polygons' alone counts, as its new columns are still empty and the images can stay
+    const int viewShiftX = viewWing == renderWing ? gpu3d.RenderViewShiftX : ViewShiftX;
+    const int left = std::max(viewWing + viewShiftX, renderWing + gpu3d.RenderViewShiftX);
+    int right = std::max(viewWing - viewShiftX, renderWing - gpu3d.RenderViewShiftX);
+    right += (left + right) & 1;
+    VkTargetView target {WideMelon::NativeWidth + left + right, 0, (left - right) / 2, 0};
+    if (target.Width > WideMelon::MaxWidth || !TargetFits(target.Width, RequestedScale)
+        || (target.Width != WideMelon::NativeWidth && !Compositor->PrepareWide()))
+        target = {ViewWidth, 0, viewShiftX, 0};
+    if (target.Width == WideMelon::NativeWidth)
+        return target;
 
-int VulkanRenderer::State::FrameTargetMargin(const GPU& gpu, int targetWidth) const noexcept
-{
-    if (targetWidth == WideMelon::NativeWidth)
-        return 0;
     const int viewMargin = gpu.WideY ? ViewMargin : 0;
-    const int margin = std::max(viewMargin, gpu.GPU3D.RenderViewMargin);
-    return MarginFits(margin, RequestedScale) ? margin : viewMargin;
+    const int viewShiftY = viewMargin == gpu3d.RenderViewMargin ? gpu3d.RenderViewShiftY : gpu.WideY ? ViewShiftY : 0;
+    const int top = std::max(viewMargin + viewShiftY, gpu3d.RenderViewMargin + gpu3d.RenderViewShiftY);
+    int bottom = std::max(viewMargin - viewShiftY, gpu3d.RenderViewMargin - gpu3d.RenderViewShiftY);
+    bottom += (top + bottom) & 1;
+    target.Margin = (top + bottom) / 2;
+    target.ShiftY = (top - bottom) / 2;
+    if (target.Margin > WideMelon::MaxMargin || !MarginFits(target.Margin, RequestedScale))
+    {
+        target.Margin = viewMargin;
+        target.ShiftY = viewShiftY;
+    }
+    return target;
 }
 
-bool VulkanRenderer::State::ResizeTargets(int scale, int width, int margin)
+bool VulkanRenderer::State::ResizeTargets(int scale, const VkTargetView& target)
 {
     if (Device->HasFailed())
         return false;
-    if (scale == ScaleFactor && width == TargetWidth && margin == TargetMargin)
+    if (scale == ScaleFactor && target == Target)
         return true;
 
-    const bool made = MakeTargets(width * scale, (192 + 2 * margin) * scale);
+    // KeepFrameForBlit refuses such a render, so this is a view that changed since, and the compositor follows it here
+    Kept = nullptr;
+    // a moved shift alone keeps the images, as the next render draws all of them
+    const int width = target.Width * scale, height = (192 + 2 * target.Margin) * scale;
+    const bool made = (Shown && Targets.Width == width && Targets.Height == height) || MakeTargets(width, height);
     // The picture that stays after a failure keeps its size; without one the frontend still needs a size for its frame.
     if (!made && Shown)
         return false;
 
-    Compositor->SetRenderSettings(GLCompositor::CappedScale(scale, OutputNeed, OutputAnyRatio), scale, width, margin);
+    Compositor->SetRenderSettings(GLCompositor::CappedScale(scale, OutputNeed, OutputAnyRatio), scale, target.Width, target.Margin,
+                                  target.ShiftX, target.ShiftY);
     if (scale != ScaleFactor)
         CaptureTexel = VulkanSharing::BlitTexel(scale);
     ScaleFactor = scale;
-    TargetWidth = width;
-    TargetMargin = margin;
+    Target = target;
     TargetsChanged = true;
     return made;
 }
@@ -282,26 +340,29 @@ bool VulkanRenderer::State::MakeTargets(int width, int height)
 
     // before the new images, as both sizes together can be too much; the picture on show only needs its color image
     Targets.Destroy();
-    std::unique_ptr<VulkanSharedImage> last;
-    for (auto& image : Images)
+    VkPicture last;
+    for (VkPicture& picture : Pictures)
     {
-        if (image && image.get() == Shown)
-            last = std::move(image);
-        image.reset();
+        if (&picture == Shown)
+            last.Color = std::move(picture.Color);
+        picture = {};
     }
 
     VkImageView views[kVkFrames] {};
     bool made = true;
     for (u32 i = 0; i < kVkFrames && made; i++)
     {
-        Images[i] = Sharing->CreateImage(width, height);
-        made = Images[i] != nullptr;
+        Pictures[i].Color = Sharing->CreateImage(width, height);
+        made = Pictures[i].Color != nullptr;
         if (made)
-            views[i] = Images[i]->View;
+            views[i] = Pictures[i].Color->View;
     }
     made = made && Targets.Resize(*Device, Pipelines, width, height, views) && ClearPicture();
     if (!made)
-        LastImage = std::move(last);
+    {
+        LastPicture = std::move(last);
+        Shown = LastPicture.Color ? &LastPicture : nullptr;
+    }
     return made;
 }
 
@@ -310,27 +371,136 @@ bool VulkanRenderer::State::ClearPicture()
     VkFrame* frame = Frames.Begin();
     if (!frame)
         return false;
-    VulkanSharedImage& image = *Images[frame->Index];
-    image.RecordAcquire(frame->Cmd);
+    VkPicture& picture = Pictures[frame->Index];
+    picture.Color->RecordAcquire(frame->Cmd);
     RecordVkTransparent(*Device, Pipelines, Targets, *frame);
-    image.RecordRelease(frame->Cmd);
-    return SubmitFrame(*frame, image);
+    picture.Color->RecordRelease(frame->Cmd);
+    return SubmitFrame(*frame, picture);
 }
 
-// The image becomes the one Blits show, unless something fails.
-bool VulkanRenderer::State::SubmitFrame(VkFrame& frame, VulkanSharedImage& image)
+// Makes or frees the depth images as the frontend wants depth or not; false after a failure that isn't only the depth's.
+bool VulkanRenderer::State::UpdateDepthOut()
 {
-    VkSemaphore wait = VK_NULL_HANDLE, signal = VK_NULL_HANDLE;
+    if (NeedsDepthOut() == (Pictures[0].Depth != nullptr))
+        return true;
+    if (!NeedsDepthOut())
+        return FreeDepthOut();
+    if (MakeDepthOut())
+        return true;
+
+    // given up on, so NeedsDraw doesn't draw every still frame again for depth it never gets
+    DepthFailed = true;
+    const char* what = Device->GetErrorPlace();
+    if (!Device->Forgive())
+        return false;
+    Platform::Log(Platform::LogLevel::Error, "Vulkan renderer: the frontend gets no depth (%s)\n", what);
+    return FreeDepthOut();
+}
+
+bool VulkanRenderer::State::MakeDepthOut()
+{
+    // made ahead, as a failure in the middle of a frame would be the picture's too
+    if (!Pipelines.CreateDepth())
+        return false;
+    VkImageView views[kVkFrames] {};
+    for (u32 i = 0; i < kVkFrames; i++)
+    {
+        Pictures[i].Depth = Sharing->CreateImage(Targets.Width, Targets.Height);
+        if (!Pictures[i].Depth)
+            return false;
+        views[i] = Pictures[i].Depth->View;
+    }
+    return Targets.AddDepthOut(Pipelines, views);
+}
+
+bool VulkanRenderer::State::FreeDepthOut()
+{
+    if (!Frames.WaitAll())
+        return false;
+    Targets.RemoveDepthOut();
+    for (VkPicture& picture : Pictures)
+    {
+        picture.Depth.reset();
+        picture.HasDepth = false;
+    }
+    return true;
+}
+
+// The camera that goes with the depth of the scene in Scene.
+DepthCamera VulkanRenderer::State::SceneDepthCamera(const GPU3D& gpu3d) noexcept
+{
+    DepthCamera camera;
+    // a scene without polygons has nothing to rebuild, and no focus
+    if (Scene->HasPolygons)
+    {
+        camera = ToDepthCamera(gpu3d.RenderCamera);
+        camera.Focus = TextureSets->GetFocus();
+    }
+    camera.Focus.WBuffer = Scene->WBuffer;
+    camera.Focus.Scene = ++DepthScenes;
+    return camera;
+}
+
+// The picture becomes the one Blits show, unless something fails. Each of its images has its own semaphores.
+bool VulkanRenderer::State::SubmitFrame(VkFrame& frame, VkPicture& picture)
+{
+    VulkanSharedImage* const depth = picture.HasDepth ? picture.Depth.get() : nullptr;
+    VkSemaphore wait = VK_NULL_HANDLE, signal = VK_NULL_HANDLE, depthWait = VK_NULL_HANDLE, depthSignal = VK_NULL_HANDLE;
     {
         VkCallTimer timer(Log.GLDone);
-        if (!image.BeforeSubmit(wait, signal))
+        if (!picture.Color->BeforeSubmit(wait, signal) || (depth && !depth->BeforeSubmit(depthWait, depthSignal)))
             return false;
     }
     VkCallTimer timer(Log.Submit);
-    if (!Frames.Submit(frame, wait, signal) || !image.AfterSubmit())
+    if (!Frames.Submit(frame, wait, signal, depthWait, depthSignal) || !picture.Color->AfterSubmit() || (depth && !depth->AfterSubmit()))
         return false;
-    Shown = &image;
+    Shown = &picture;
     return true;
+}
+
+// The compositor's size follows the targets, so a resizing render gets the Blit first.
+bool VulkanRenderer::KeepFrameForBlit(const GPU& gpu)
+{
+    if (S->RequestedScale != S->ScaleFactor || !(S->FrameTarget(gpu) == S->Target))
+        return false;
+
+    S->Kept = S->Shown;
+    return true;
+}
+
+void VulkanRenderer::SetHiddenTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetHidden(hashes, count);
+}
+
+void VulkanRenderer::SetLightTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetLight(hashes, count);
+}
+
+void VulkanRenderer::SetUiTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetUi(hashes, count);
+}
+
+void VulkanRenderer::SetFocusTextures(const u32* hashes, u32 count)
+{
+    S->TextureSets->SetFocus(hashes, count);
+}
+
+void VulkanRenderer::SetTextureListing(bool on)
+{
+    S->TextureSets->SetListing(on);
+}
+
+const TextureList* VulkanRenderer::GetTextureList() const
+{
+    return S->TextureSets->GetList();
+}
+
+void VulkanRenderer::SetSunShadows(const SunShadows& sun)
+{
+    S->Sun = sun;
 }
 
 void VulkanRenderer::Reset(GPU& gpu)
@@ -341,6 +511,7 @@ void VulkanRenderer::Reset(GPU& gpu)
     S->TargetsChanged = true;
     // pacing starts over with the new console
     S->PaceFences.Drop();
+    S->ResetAdaptive();
 }
 
 // As GLRenderer's: the dirty 512-byte chunks since the last render, with the flat copies brought up to date.
@@ -359,15 +530,48 @@ void VulkanRenderer::State::SyncTextureMemory(GPU& gpu, VkTextureDirty& dirty)
         dirty.TextureChanged = dirty.PaletteChanged = true;
         TexMemDirtyAll = false;
     }
+
+    // Here and not in DrawFrame, so the hashes also see the changes of a frame that isn't drawn.
+    TextureSets->BeginFrame(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
 }
 
-// False when the picture would be the same, so the next Blits show the last one again.
+// False when the picture would be the same or adaptive 3D leaves the render out, so the next Blits show the last one again.
 bool VulkanRenderer::State::NeedsDraw(const GPU& gpu, const VkTextureDirty& dirty) noexcept
 {
     // A GLSeams change forces a redraw even for a still scene, so the toggle shows.
     const bool seamsChanged = gpu.GLSeams != SeamsDrawn;
     SeamsDrawn = gpu.GLSeams;
-    return TargetsChanged || seamsChanged || dirty.TextureChanged || dirty.PaletteChanged || !gpu.GPU3D.RenderFrameIdentical;
+    // the frontend wants depth now, and the picture was drawn without
+    const bool needsDepth = NeedsDepthOut() && !(Shown && Shown->HasDepth);
+    // what adaptive 3D can't leave out
+    const u32 drawWhy = (TargetsChanged ? 1u << AdaptiveWhy_Targets : 0) | (seamsChanged ? 1u << AdaptiveWhy_Seams : 0)
+        | (needsDepth ? 1u << AdaptiveWhy_NeedsDepth : 0) | (DepthWanted && Sun != SunDrawn ? 1u << AdaptiveWhy_Sun : 0)
+        | (TextureSets->HasChanged() ? 1u << AdaptiveWhy_Textures : 0);
+    const bool changed = drawWhy != 0 || dirty.TextureChanged || dirty.PaletteChanged || !gpu.GPU3D.RenderFrameIdentical;
+    const bool at215 = gpu.VCount == 215;
+    if (!changed && !AdaptiveStale)
+    {
+        if (at215)
+            Cadence.NoteIdentical();
+        return false;
+    }
+    return !at215 || AdaptiveRedraw || KeepsCadence(gpu, changed, drawWhy);
+}
+
+// GPU::Adaptive3D, as in GLRenderer::DecideDraw: whether a render at line 215 is drawn, always with a divisor of 1.
+bool VulkanRenderer::State::KeepsCadence(const GPU& gpu, bool changed, u32 drawWhy) noexcept
+{
+    const int divisor = std::clamp(gpu.Adaptive3D, 1, AdaptiveCadence::MaxDivisor);
+    const u32 why = divisor == 1 ? 0 : drawWhy | (DepthWanted ? 1u << AdaptiveWhy_DepthWanted : 0)
+        | AdaptiveSharedWhy(gpu.VCount, AdaptiveRedraw, Kept != nullptr, CapturedSinceRender, gpu.GPU2D_A.CaptureCnt,
+                            gpu.GPU3D.CanHalfCameraSkipRender(), PaceFenceQueue::NowNs() - AdaptiveRenderNs);
+    const u32 refusedBefore = gpu.Adaptive3DCount.Refused;
+    const bool draw = Cadence.Decide(divisor, changed, AdaptiveStale, divisor > 1 && why == 0, gpu.Adaptive3DCount);
+    if (gpu.Adaptive3DCount.Refused != refusedBefore)
+        gpu.Adaptive3DCount.CountWhy(why);
+    if (!draw)
+        AdaptiveStale = true;
+    return draw;
 }
 
 VkSceneInput VulkanRenderer::State::SceneInput(const GPU& gpu) const noexcept
@@ -389,15 +593,26 @@ VkSceneInput VulkanRenderer::State::SceneInput(const GPU& gpu) const noexcept
     input.RenderViewMargin = gpu3d.RenderViewMargin;
     input.RenderViewShiftX = gpu3d.RenderViewShiftX;
     input.RenderViewShiftY = gpu3d.RenderViewShiftY;
-    input.TargetWidth = TargetWidth;
-    input.TargetMargin = TargetMargin;
+    input.TargetWidth = Target.Width;
+    input.TargetMargin = Target.Margin;
+    input.TargetShiftX = Target.ShiftX;
+    input.TargetShiftY = Target.ShiftY;
     input.Scale = ScaleFactor;
     input.Seams = gpu.GLSeams;
     input.EdgeMark = gpu.GLEdgeMark != 0;
     input.EdgeSkip = gpu.GLEdgeSkip != 0;
-    input.NoDiscard = gpu.GLNoDiscard != 0;
-    input.Scan = (gpu.GLNoDiscard & 2) ? TextureScan.get() : nullptr;
+    input.NoDiscard = gpu.GLNoDiscard;
+    input.Scan = TextureScan.get();
     input.Heap = gpu.GLTexCache != 0 ? TexelHeap.get() : nullptr;
+    input.TransSkip = gpu.GLTransSkip & 3;
+    input.DepthWanted = NeedsDepthOut();
+    if (input.DepthWanted && gpu3d.RenderCamera.Valid)
+        input.TagCamera = gpu3d.RenderCamera.Index;
+    input.Sets = TextureSets->IsActive() ? TextureSets.get() : nullptr;
+    input.Sun = &Sun;
+    input.Camera = &gpu3d.RenderCamera;
+    input.Cameras = &gpu3d.RenderCameras;
+    input.TextureMemory = gpu.VRAMFlat_Texture;
     return input;
 }
 
@@ -405,8 +620,10 @@ bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirt
 {
     TextureScan->BeginFrame(gpu.VRAMFlat_Texture, dirty);
     TexelHeap->BeginFrame(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
+    TextureSets->BeginScene();
     const VkSceneInput input = SceneInput(gpu);
     BuildVkScene(input, *Scene);
+    SunDrawn = Sun;
     BuildVkDrawList(*Scene, *Draws);
 
     VkFrame* frame;
@@ -420,13 +637,25 @@ bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirt
     Textures.Upload(frame->Cmd, frame->Index, gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
     Textures.UploadHeap(frame->Cmd, frame->Index, *TexelHeap);
 
-    VulkanSharedImage& image = *Images[frame->Index];
-    image.RecordAcquire(frame->Cmd);
+    VkPicture& picture = Pictures[frame->Index];
+    picture.HasDepth = input.DepthWanted;
+    picture.Camera = input.DepthWanted ? SceneDepthCamera(gpu.GPU3D) : DepthCamera {};
+    picture.Color->RecordAcquire(frame->Cmd);
+    if (picture.HasDepth)
+        picture.Depth->RecordAcquire(frame->Cmd);
     if (!RecordVkScene(*Device, Pipelines, Targets, *frame, *Scene, *Draws))
         return false;
-    Readback.Record(*frame, image.Image, image.View, input.TargetLeft(), input.TargetTop(), ScaleFactor, CaptureTexel);
-    image.RecordRelease(frame->Cmd);
-    return SubmitFrame(*frame, image);
+    if (CaptureRenders > 0)
+    {
+        CaptureRenders--;
+        Readback.Record(*frame, picture.Color->Image, picture.Color->View, input.TargetLeft(), input.TargetTop(), ScaleFactor, CaptureTexel);
+    }
+    else
+        Readback.Skip(input.TargetLeft(), input.TargetTop(), ScaleFactor);
+    picture.Color->RecordRelease(frame->Cmd);
+    if (picture.HasDepth)
+        picture.Depth->RecordRelease(frame->Cmd);
+    return SubmitFrame(*frame, picture);
 }
 
 void VulkanRenderer::RenderFrame(GPU& gpu)
@@ -440,16 +669,25 @@ void VulkanRenderer::RenderFrame(GPU& gpu)
     // Targets match the polygons drawn here, after the frame's Blit; a redraw at line 0 is before it and keeps them.
     if (gpu.VCount == 215)
     {
-        const int width = S->FrameTargetWidth(gpu);
-        if (!S->ResizeTargets(S->RequestedScale, width, S->FrameTargetMargin(gpu, width)))
+        if (!S->ResizeTargets(S->RequestedScale, S->FrameTarget(gpu)))
             return;
     }
+    if (!S->UpdateDepthOut())
+        return;
 
-    if (!S->NeedsDraw(gpu, dirty))
+    const bool draw = S->NeedsDraw(gpu, dirty);
+    if (gpu.VCount == 215)
+        S->CapturedSinceRender = false;
+    if (!draw)
     {
+        S->SkippedDirty.Add(dirty);
         S->Log.Same++;
         return;
     }
+    S->AdaptiveStale = false;
+    S->AdaptiveRenderNs = PaceFenceQueue::NowNs();
+    dirty.Add(S->SkippedDirty);
+    S->SkippedDirty = {};
     if (!S->DrawFrame(gpu, dirty))
         return;
     S->TargetsChanged = false;

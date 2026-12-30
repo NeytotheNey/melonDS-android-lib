@@ -34,6 +34,14 @@ void VulkanRenderer::State::ResetCompositor() noexcept
     Compositor->ResetShadow2D();
 }
 
+// Reset or savestate load: nothing to redraw; the left-out changes stay for the next render's upload.
+void VulkanRenderer::State::ResetAdaptive() noexcept
+{
+    AdaptiveStale = false;
+    CapturedSinceRender = false;
+    Cadence.Reset();
+}
+
 void VulkanRenderer::Stop(const GPU& gpu)
 {
     S->Compositor->Stop(gpu);
@@ -43,6 +51,7 @@ void VulkanRenderer::SavestateLoaded()
 {
     // The load ends in ResetVRAMCache, so every texture and palette chunk counts as changed.
     S->ResetCompositor();
+    S->ResetAdaptive();
 }
 
 u32* VulkanRenderer::GetLine(int line)
@@ -50,7 +59,33 @@ u32* VulkanRenderer::GetLine(int line)
     if (line != 0)
         return S->Readback.GetLine(line);
     VkCallTimer timer(S->Log.Readback);
+    // the next renders get a readback until none was read for so many, a second or two
+    S->CaptureRenders = 60;
+    if (S->Readback.IsMissing() && S->Shown)
+        S->Readback.ReadShown(*S->Shown->Color);
     return S->Readback.GetLine(0);
+}
+
+bool VulkanRenderer::TakeEarlyCaptureFrame(bool use)
+{
+    S->CapturedSinceRender |= use;
+    return use && !S->Readback.IsMissing();
+}
+
+bool VulkanRenderer::NeedsCaptureRedraw() const noexcept
+{
+    return S->AdaptiveStale;
+}
+
+// A render adaptive 3D left out, drawn after all from the state latched at VBlank.
+void VulkanRenderer::RedrawSkippedFrame(GPU& gpu)
+{
+    if (!S->AdaptiveStale)
+        return;
+
+    S->AdaptiveRedraw = true;
+    RenderFrame(gpu);
+    S->AdaptiveRedraw = false;
 }
 
 void VulkanRenderer::FlushCommands()
@@ -105,17 +140,22 @@ void VulkanRenderer::Blit(const GPU& gpu)
 {
     // GLPace: the frame before the last must be done before this compositor is queued.
     S->UpdatePace(gpu);
+    // GPU::Adaptive3D: an earlier frame still unfinished means the GPU is behind
+    gpu.Adaptive3DCount.Late += S->PaceFences.Count >= 1;
     if (gpu.GLPace != 0 && S->PaceFences.Count >= 2)
         S->WaitForPace();
 
-    S->Bound = false;
+    S->Bound = S->DepthBound = false;
     S->Compositor->RenderFrame(gpu, *this);
     if (S->Bound)
     {
         VkCallTimer timer(S->Log.Handoff);
         // A failure is seen through HasFailed; this frame is drawn already.
-        (void)S->Shown->EndGLUse();
+        (void)S->BlitPicture()->Color->EndGLUse();
+        if (S->DepthBound)
+            (void)S->BlitPicture()->Depth->EndGLUse();
     }
+    S->Kept = nullptr;
 
     // Not flushed here, the frontend's frame-end flush sends it.
     if (gpu.GLPace != 0)
@@ -127,20 +167,40 @@ void VulkanRenderer::Blit(const GPU& gpu)
 void VulkanRenderer::SetupAccelFrame()
 {
     // no image only when making the first ones failed
-    if (!S->Shown)
+    VkPicture* const picture = S->BlitPicture();
+    if (!picture)
     {
         glBindTexture(GL_TEXTURE_2D, 0);
         return;
     }
     VkCallTimer timer(S->Log.Handoff);
     // It binds the texture after a failure too, which is seen through HasFailed.
-    (void)S->Shown->BindForGL();
+    (void)picture->Color->BindForGL();
     S->Bound = true;
+}
+
+bool VulkanRenderer::SetupAccelDepth(DepthCamera& camera)
+{
+    VkPicture* const picture = S->BlitPicture();
+    if (!picture || !picture->HasDepth)
+        return false;
+    VkCallTimer timer(S->Log.Handoff);
+    if (!picture->Depth->BindForGL())
+        return false;
+    S->DepthBound = true;
+    camera = picture->Camera;
+    return true;
 }
 
 void VulkanRenderer::SetOutputTexture(int buffer, u32 texture)
 {
     S->Compositor->SetOutputTexture(buffer, (GLuint)texture);
+}
+
+void VulkanRenderer::SetOutputDepthTexture(int buffer, u32 texture)
+{
+    S->DepthWanted = texture != 0;
+    S->Compositor->SetOutputDepthTexture(buffer, (GLuint)texture);
 }
 
 bool VulkanRenderer::TakeOutputLayout(int buffer, OutputLayout& layout)

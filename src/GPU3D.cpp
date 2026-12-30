@@ -3171,6 +3171,18 @@ int GPU3D::RendererViewMargin() const noexcept
     return WideMelon::SanitizeMargin(CurrentRenderer->GetViewMargin(), ViewWidth);
 }
 
+DepthCamera ToDepthCamera(const GPU3D::SceneCamera& camera) noexcept
+{
+    DepthCamera out;
+    if (camera.Index == GPU3D::NoSceneCamera)
+        return out;
+    for (int i = 0; i < 16; i++)
+        out.Proj[i] = (float)camera.Proj[i] / 4096.0f;
+    out.Viewport = {(float)camera.Viewport[0], (float)camera.Viewport[3], (float)camera.Viewport[4], (float)camera.Viewport[5]};
+    out.Valid = camera.Valid;
+    return out;
+}
+
 // The shift, within the width and margin just latched: 0 at width 256 or margin 0.
 int GPU3D::RendererViewShiftX() const noexcept
 {
