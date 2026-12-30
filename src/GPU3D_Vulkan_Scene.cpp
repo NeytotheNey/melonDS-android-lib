@@ -19,7 +19,9 @@
 // The polygons' vertices, indices and render keys, and the frame's constants
 
 #include "GPU3D_Vulkan_Scene.h"
+#include "GPU3D_Vulkan_Sun.h"
 #include "GPU3D_Vulkan_TexScan.h"
+#include "GPU3D_Vulkan_TexSets.h"
 #include "GPU3D_Vulkan_TexelHeap.h"
 
 #include <algorithm>
@@ -30,32 +32,6 @@ namespace melonDS
 
 namespace
 {
-
-// How a polygon's positions become target pixels.
-struct PositionMap
-{
-    int Scale;
-    int PosFrac;
-    bool PosSub;  // keeps the hi-res fraction
-    bool WideX, WideY;
-    int XAdjust, YAdjust;  // the target's columns and rows before native 0 less the polygons', in hi-res pixels
-
-    // a hi-res position times scale in 1 / (1 << PosFrac) target pixels
-    [[nodiscard]] u32 FromHires(s32 scaled) const noexcept
-    {
-        if (PosSub)
-            return (((u32)scaled << PosFrac) + (8u >> PosFrac)) >> 4;
-        return ((u32)scaled >> 4) << PosFrac;
-    }
-
-    [[nodiscard]] u32 Map(s32 native, s32 hires, bool wide, int adjust) const noexcept
-    {
-        // wide views always go through the hi-res position, which GPU3D already placed on the wide target
-        if (wide)
-            return FromHires(std::max(hires + adjust, 0) * Scale);
-        return Scale > 1 ? FromHires(hires * Scale) : (u32)native << PosFrac;
-    }
-};
 
 // A 5-bit DS color channel of c, from bit shift up; divided as a double, for the same bits as OpenGL's.
 float ColorChannel5(u32 c, int shift)
@@ -75,7 +51,7 @@ bool DrawsOpaque(const Polygon& polygon)
     return !polygon.IsShadowMask && (!polygon.Translucent || (polygon.Attr & 0x001F0000) == 0x001F0000);
 }
 
-PositionMap SetupView(const VkSceneInput& input, VkScene& scene)
+VkPositionMap SetupView(const VkSceneInput& input, VkScene& scene)
 {
     scene.Scale = input.Scale;
     scene.Width = input.TargetWidth * input.Scale;
@@ -85,7 +61,7 @@ PositionMap SetupView(const VkSceneInput& input, VkScene& scene)
     scene.FrameTop = input.RenderViewMargin + input.RenderViewShiftY;
     scene.TargetTop = input.TargetTop();
 
-    PositionMap map;
+    VkPositionMap map;
     map.Scale = input.Scale;
     map.PosSub = (input.Seams & 1) != 0;
     map.WideX = input.TargetWidth != 256 || input.RenderViewWidth != 256;
@@ -141,6 +117,7 @@ void FillClear(const VkSceneInput& input, VkScene& scene)
     scene.ClearDepth = (float)((input.ClearAttr2 & 0x7FFF) * 0x200 + 0x1FF) / 16777216.0f;
     scene.ClearBitmap = (input.DispCnt & (1<<14)) != 0;
     scene.Clear0 = (input.ClearAttr1 & 0x001F0000) == 0;
+    scene.SkipRedrawn = (input.TransSkip & 1) != 0;
 
     scene.Push = {};
     scene.Push.Scale = input.Scale;
@@ -188,7 +165,19 @@ bool CantDiscard(const VkSceneInput& input, const Polygon& polygon)
         return false;
     if (format <= 4 && !(polygon.TexParam & (1<<29)))
         return true;
-    return input.Scan && input.Scan->IsOpaque(polygon.TexParam);
+    return (input.NoDiscard & 2) && input.Scan && input.Scan->IsOpaque(polygon.TexParam);
+}
+
+// VkScenePolygon::AlphaClass, as GLRenderer::ClassifyTransAlpha.
+u8 AlphaClass(const VkSceneInput& input, const Polygon& polygon)
+{
+    constexpr u8 both = VkAlphaClass_Full | VkAlphaClass_Partial;
+    if (!(input.TransSkip & 2) || !polygon.Translucent || !DrawsOpaque(polygon))
+        return both;
+    // untextured, or a decal or shadow, which keep the polygon's alpha
+    if (!(input.DispCnt & (1<<0)) || TextureFormat(polygon.TexParam) == 0 || (polygon.Attr & (1<<4)))
+        return VkAlphaClass_Full;
+    return input.Scan ? input.Scan->AlphaClass(polygon.TexParam) : both;
 }
 
 // Points a polygon at its texture in the heap, where it decodes it if it isn't there yet.
@@ -216,6 +205,10 @@ bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
     {
         const Polygon* polygon = input.Polygons[i];
         if (polygon->Degenerate) continue;
+        VkTextureSets::Marks marks {};
+        if (input.Sets) [[unlikely]]
+            marks = input.Sets->Use(*polygon, (input.DispCnt & (1<<0)) != 0);
+        if (marks.Hidden) continue;
 
         if (scene.FirstTranslucent < 0 && polygon->Translucent)
             scene.FirstTranslucent = (int)scene.NumPolygons;
@@ -231,11 +224,14 @@ bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
         out.TexWord = polygon->TexParam & 0xFFFF;
         UseTexelHeap(input, scene.WBuffer, out);
         out.Lines = polygon->Type == 1;
+        out.Light = marks.Light;
+        out.Ui = marks.Ui;
+        out.AlphaClass = AlphaClass(input, *polygon);
     }
     return anyOpaqueDraw;
 }
 
-void AddVertex(VkScene& scene, const PositionMap& map, const VkScenePolygon& out, u32 j, u32 attr)
+void AddVertex(VkScene& scene, const VkPositionMap& map, const VkScenePolygon& out, u32 j, u32 attr)
 {
     const Polygon& polygon = *out.PolyData;
     const Vertex& from = *polygon.Vertices[j];
@@ -259,7 +255,7 @@ void AddVertex(VkScene& scene, const PositionMap& map, const VkScenePolygon& out
 }
 
 // A line's first two vertices that aren't on the same DS pixel.
-void AddLine(VkScene& scene, const PositionMap& map, VkScenePolygon& out, u32 numVertices, u32 attr)
+void AddLine(VkScene& scene, const VkPositionMap& map, VkScenePolygon& out, u32 numVertices, u32 attr)
 {
     const Polygon& polygon = *out.PolyData;
     const s32* last = nullptr;
@@ -283,7 +279,7 @@ void AddLine(VkScene& scene, const PositionMap& map, VkScenePolygon& out, u32 nu
 }
 
 // A fan around the first vertex.
-void AddTriangles(VkScene& scene, const PositionMap& map, VkScenePolygon& out, u32 numVertices, u32 attr)
+void AddTriangles(VkScene& scene, const VkPositionMap& map, VkScenePolygon& out, u32 numVertices, u32 attr)
 {
     const u32 first = scene.NumVertices;
     for (u32 j = 0; j < numVertices; j++)
@@ -299,7 +295,7 @@ void AddTriangles(VkScene& scene, const PositionMap& map, VkScenePolygon& out, u
     }
 }
 
-void BuildPolygons(VkScene& scene, const PositionMap& map)
+void BuildPolygons(const VkSceneInput& input, VkScene& scene, const VkPositionMap& map)
 {
     for (u32 i = 0; i < scene.NumPolygons; i++)
     {
@@ -315,6 +311,9 @@ void BuildPolygons(VkScene& scene, const PositionMap& map)
         u32 attr = polygon.Attr & 0x1F00C8F0;
         if (polygon.FacingView) attr |= 1<<8;
         if (polygon.WBuffer)    attr |= 1<<9;
+        if (input.TagCamera != GPU3D::NoSceneCamera && polygon.Camera != input.TagCamera) attr |= kVkVtxAttrOtherCamera;
+        if (out.Light)          attr |= kVkVtxAttrLight;
+        if (out.Ui)             attr |= kVkVtxAttrUi;
 
         const u32 firstVertex = scene.NumVertices;
         if (out.Lines)
@@ -347,7 +346,7 @@ void BuildVkScene(const VkSceneInput& input, VkScene& scene)
     scene.WBuffer = scene.HasPolygons && input.Polygons[0]->WBuffer;
     scene.NumVertices = scene.NumEdges = scene.NumIndices = scene.NumSkirtIndices = 0;
 
-    const PositionMap map = SetupView(input, scene);
+    const VkPositionMap map = SetupView(input, scene);
     FillConfig(input, scene);
     FillClear(input, scene);
 
@@ -358,7 +357,10 @@ void BuildVkScene(const VkSceneInput& input, VkScene& scene)
     scene.EdgePass = scene.HasPolygons && edges && (scene.EdgeMark || !input.EdgeSkip);
     scene.FogPass = scene.HasPolygons && (input.DispCnt & (1<<7)) != 0;
 
-    BuildPolygons(scene, map);
+    scene.DepthTags = input.DepthWanted;
+
+    BuildPolygons(input, scene, map);
+    BuildVkSunShadows(input, map, scene);
 }
 
 }

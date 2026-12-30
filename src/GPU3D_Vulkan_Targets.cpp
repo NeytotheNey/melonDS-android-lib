@@ -85,10 +85,32 @@ bool VulkanTargets::Resize(VulkanDevice& device, VulkanPipelines& pipelines, int
     return true;
 }
 
+bool VulkanTargets::AddDepthOut(const VulkanPipelines& pipelines, const VkImageView (&depths)[kVkFrames])
+{
+    for (u32 i = 0; i < kVkFrames; i++)
+        if (!CreateFramebuffer(*Device, pipelines.DepthResolvePass, {depths[i]}, Width, Height, DepthOutFramebuffers[i]))
+            return false;
+    return CreateFramebuffer(*Device, pipelines.SunPass, {Attr.View, Depth.View}, Width, Height, SunFramebuffer);
+}
+
+void VulkanTargets::RemoveDepthOut()
+{
+    for (VkFramebuffer& framebuffer : DepthOutFramebuffers)
+    {
+        if (framebuffer && Device->CanDestroy())
+            Device->Vk.vkDestroyFramebuffer(Device->Device, framebuffer, nullptr);
+        framebuffer = VK_NULL_HANDLE;
+    }
+    if (SunFramebuffer && Device->CanDestroy())
+        Device->Vk.vkDestroyFramebuffer(Device->Device, SunFramebuffer, nullptr);
+    SunFramebuffer = VK_NULL_HANDLE;
+}
+
 void VulkanTargets::Destroy()
 {
     if (!Device)
         return;
+    RemoveDepthOut();
     const VulkanApi& vk = Device->Vk;
     for (u32 i = 0; i < kVkFrames; i++)
     {

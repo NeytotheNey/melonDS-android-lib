@@ -64,8 +64,8 @@ public:
     VkFrame* Begin();
     // Copies the scene's valid vertices, edge info, edges, indices and config into the frame's buffers.
     void Upload(VkFrame& frame, const VkScene& scene);
-    // Ends and submits the command buffer; wait, at the color attachment stage, and signal can be null; false after Fail.
-    bool Submit(VkFrame& frame, VkSemaphore wait, VkSemaphore signal);
+    // Ends and submits the command buffer; false after Fail. The waits, at the color attachment stage, and the signals can be null.
+    bool Submit(VkFrame& frame, VkSemaphore wait, VkSemaphore signal, VkSemaphore depthWait = VK_NULL_HANDLE, VkSemaphore depthSignal = VK_NULL_HANDLE);
     // Waits for every submit (WaitFence); false after Fail.
     bool WaitAll();
 

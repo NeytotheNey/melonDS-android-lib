@@ -198,6 +198,8 @@ struct VulkanSharedImage::Native
     bool CreateImage(VulkanSharedImage& image, VkDeviceSize& size);
     bool ImportImage(VulkanSharedImage& image, VkDeviceSize size);
     bool CreateReady(VulkanSharing& sharing);
+    // Uses up Ready's signal on GL's side.
+    void WaitInGL(VulkanSharedImage& image);
     // Puts LastUse behind everything GL got so far; a failure counts as a timeout, as GL may still use the image.
     bool FenceGL(VulkanDevice& device);
     // Waits for LastUse; the same.
@@ -297,6 +299,14 @@ bool VulkanSharedImage::Native::CreateReady(VulkanSharing& sharing)
     return true;
 }
 
+void VulkanSharedImage::Native::WaitInGL(VulkanSharedImage& image)
+{
+    const GLenum layout = GL_LAYOUT_SHADER_READ_ONLY_EXT;
+    image.Sharing.N->glWaitSemaphoreEXT(GLReady, 0, nullptr, 1, &image.Texture, &layout);
+    Signaled = false;
+    InGLUse = true;
+}
+
 bool VulkanSharedImage::Native::FenceGL(VulkanDevice& device)
 {
     glDeleteSync(LastUse);
@@ -371,12 +381,11 @@ bool VulkanSharedImage::BeforeSubmit(VkSemaphore& wait, VkSemaphore& signal)
     VulkanDevice& device = Sharing.Device;
     if (device.HasFailed())
         return false;
+    // No Blit used up the last render's signal; GL does, as after a wait of Vulkan's NVIDIA's GL on Linux takes the used signal for the next one.
+    if (N->Signaled)
+        N->WaitInGL(*this);
     if ((N->InGLUse && !N->FenceGL(device)) || !N->WaitForGL(device))
         return false;
-    // no Blit bound the last render, and a semaphore can't be signaled twice without a wait between
-    if (N->Signaled)
-        wait = N->Ready;
-    N->Signaled = false;
     signal = N->Ready;
     return true;
 }
@@ -392,11 +401,7 @@ bool VulkanSharedImage::BindForGL()
     // after a failure the signal may never come
     const bool ok = !Sharing.Device.HasFailed();
     if (ok && N->Signaled)
-    {
-        const GLenum layout = GL_LAYOUT_SHADER_READ_ONLY_EXT;
-        Sharing.N->glWaitSemaphoreEXT(N->GLReady, 0, nullptr, 1, &Texture, &layout);
-        N->Signaled = false;
-    }
+        N->WaitInGL(*this);
     glBindTexture(GL_TEXTURE_2D, Texture);
     N->InGLUse = true;
     return ok;

@@ -16,9 +16,10 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-// Takes a texel of each render for each of the DS's own pixels and hands display capture its lines
+// Takes a texel of a render for each of the DS's own pixels and hands display capture its lines
 
 #include "GPU3D_Vulkan_Readback.h"
+#include "Platform.h"
 #include "shaders_vk/Readback.comp.h"
 
 namespace melonDS
@@ -148,6 +149,73 @@ void VulkanReadback::Record(const VkFrame& frame, VkImage color, VkImageView vie
     const VkMemoryBarrier toCpu {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
     vk.vkCmdPipelineBarrier(frame.Cmd, computing, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &toCpu, 0, nullptr, 0, nullptr);
     Last = &frame;
+    Missing = false;
+}
+
+void VulkanReadback::Skip(int left, int top, int scale)
+{
+    Last = nullptr;
+    Missing = true;
+    SkippedX = left * scale;
+    SkippedY = top * scale;
+    SkippedScale = scale;
+}
+
+// OpenGL reads it, as the image is OpenGL's by now: a render only takes it back without its content, and the desktop has no signal for more.
+void VulkanReadback::ReadShown(VulkanSharedImage& image)
+{
+    Missing = false;
+    GLint texture = 0, readFramebuffer = 0, drawFramebuffer = 0, packBuffer = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer);
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &packBuffer);
+    const bool scissor = glIsEnabled(GL_SCISSOR_TEST);
+
+    // after a failure the image may never be done, so the picture before stays
+    if (image.BindForGL())
+    {
+        GLuint native = 0, framebuffers[2] {};
+        glGenTextures(1, &native);
+        glBindTexture(GL_TEXTURE_2D, native);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kWidth, kHeight);
+        glGenFramebuffers(2, framebuffers);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffers[0]);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image.Texture, 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffers[1]);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, native, 0);
+        const bool readable = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (readable)
+        {
+            // the blit of OpenGL's own capture; the shader in Record follows its texels, on Mesa not all of them in a wide view
+            glDisable(GL_SCISSOR_TEST);
+            glBlitFramebuffer(SkippedX, SkippedY, SkippedX + kWidth * SkippedScale, SkippedY + kHeight * SkippedScale, 0, 0, kWidth, kHeight,
+                              GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
+        else
+            Platform::Log(Platform::LogLevel::Error, "Vulkan renderer: OpenGL can't read a shared image, so a capture gets an old picture\n");
+        // also after a failure, which HasFailed shows
+        (void)image.EndGLUse();
+        if (readable)
+        {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffers[1]);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            glReadPixels(0, 0, kWidth, kHeight, GL_RGBA, GL_UNSIGNED_BYTE, Framebuffer);
+            // as Readback.comp: 6 bits each, red and blue swapped back, and 5 of alpha
+            for (u32& pixel : Framebuffer)
+                pixel = (pixel >> 18 & 0x3F) | (pixel >> 2 & 0x3F00) | (pixel << 14 & 0x3F0000) | (pixel >> 3 & 0x1F000000);
+        }
+
+        glDeleteFramebuffers(2, framebuffers);
+        glDeleteTextures(1, &native);
+    }
+
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFramebuffer);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, packBuffer);
+    if (scissor)
+        glEnable(GL_SCISSOR_TEST);
 }
 
 u32* VulkanReadback::GetLine(int line)

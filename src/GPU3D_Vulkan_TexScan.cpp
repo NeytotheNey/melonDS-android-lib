@@ -16,7 +16,7 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-// Scans textures for see-through texels and remembers the answers until the texture memory changes
+// Scans textures for the alphas of their texels and remembers the answers until the texture memory changes
 
 #include "GPU3D_Vulkan_TexScan.h"
 
@@ -30,7 +30,7 @@ namespace
 
 constexpr u32 kTextureSize = 512*1024, kChunkSize = 512;
 
-// what decides whether a texel is see-through: address, size and format
+// what decides the texels' alphas: address, size and format
 u32 KeyOf(u32 texParam) { return texParam & 0x1FF0FFFF; }
 u32 SlotOf(u32 key) { return (key * 2654435761u) >> 20; }
 
@@ -44,7 +44,9 @@ u32 TextureBytes(u32 format, u32 texels)
     case 2:
     case 5:  return texels / 4;
     case 3:  return texels / 2;
-    case 4:  return texels;
+    case 1:
+    case 4:
+    case 6:  return texels;
     case 7:  return texels * 2;
     default: return 0;
     }
@@ -88,6 +90,22 @@ bool HasClearTexel(const u8* texture, u32 format, u32 addr, u32 bytes)
     }
 }
 
+// Formats 1 and 6, whose alpha is each byte's top 3 or 5 bits.
+u8 FindAlphaClass(const u8* begin, const u8* end, u32 format)
+{
+    constexpr u8 both = VkAlphaClass_Full | VkAlphaClass_Partial;
+    const u8 mask = format == 1 ? 0xE0 : 0xF8;
+    u8 found = 0;
+    // in blocks, so it can stop once both are found; the smallest texture has 64 texels
+    for (; begin < end && found != both; begin += 64)
+        for (u32 i = 0; i < 64; i++)
+        {
+            const u8 alpha = begin[i] & mask;
+            found |= alpha == mask ? VkAlphaClass_Full : alpha ? VkAlphaClass_Partial : 0;
+        }
+    return found;
+}
+
 }
 
 void VkTextureScan::Clear()
@@ -124,7 +142,7 @@ void VkTextureScan::Scan(Entry& entry, u32 texParam) const
 {
     const u32 format = TextureFormat(texParam), addr = TextureAddr(texParam);
     const u32 bytes = TextureBytes(format, TextureWidth(texParam) * TextureHeight(texParam));
-    entry = {KeyOf(texParam), 1, 0, 1, 0, false};
+    entry = {KeyOf(texParam), 1, 0, 1, 0, false, VkAlphaClass_Full | VkAlphaClass_Partial};
     // past the texture memory, or a 4x4 one across two slots, whose palette words aren't in a row
     if (!bytes || addr + bytes > kTextureSize || (format == 5 && (addr >> 17) != ((addr + bytes - 1) >> 17)))
         return;
@@ -136,16 +154,29 @@ void VkTextureScan::Scan(Entry& entry, u32 texParam) const
         entry.First1 = (u16)(PaletteWordAddr(addr) / kChunkSize);
         entry.Last1 = (u16)((PaletteWordAddr(addr + bytes - 4) + 1) / kChunkSize);
     }
-    entry.Opaque = !HasClearTexel(Texture, format, addr, bytes);
+    if (format == 1 || format == 6)
+        entry.AlphaClass = FindAlphaClass(Texture + addr, Texture + addr + bytes, format);
+    else
+        entry.Opaque = !HasClearTexel(Texture, format, addr, bytes);
 }
 
 bool VkTextureScan::IsOpaque(u32 texParam)
+{
+    return Find(texParam).Opaque;
+}
+
+u8 VkTextureScan::AlphaClass(u32 texParam)
+{
+    return Find(texParam).AlphaClass;
+}
+
+const VkTextureScan::Entry& VkTextureScan::Find(u32 texParam)
 {
     const u32 key = KeyOf(texParam);
     u32 slot = SlotOf(key);
     for (; Index[slot]; slot = (slot + 1) % kSlots)
         if (Entries[Index[slot] - 1].Key == key)
-            return Entries[Index[slot] - 1].Opaque;
+            return Entries[Index[slot] - 1];
 
     if (NumEntries == kMaxEntries)
     {
@@ -156,7 +187,7 @@ bool VkTextureScan::IsOpaque(u32 texParam)
     Entry& entry = Entries[NumEntries++];
     Scan(entry, texParam);
     Index[slot] = (u16)NumEntries;
-    return entry.Opaque;
+    return entry;
 }
 
 }

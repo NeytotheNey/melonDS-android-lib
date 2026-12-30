@@ -50,7 +50,7 @@ struct Adaptive3DStats
     }
 };
 
-// The guards both renderers share, as AdaptiveWhy_* bits; each renderer adds its own, and only a mask of 0 lets a render be left out.
+// The guards the renderers share, as AdaptiveWhy_* bits; each renderer adds its own, and only a mask of 0 lets a render be left out.
 inline u32 AdaptiveSharedWhy(int vcount, bool redraw, bool keep, bool captured, u32 captureCnt, bool halfCamIdle, s64 renderAgeNs) noexcept
 {
     // DISPCAPCNT: a capture is on and its source is not B alone, so it can read the 3D
