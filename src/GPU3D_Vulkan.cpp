@@ -273,13 +273,13 @@ void VulkanRenderer::SetOutputNeed(const GPU& gpu, int frontendNeed) noexcept
     S->Compositor->LogOutputCap(gpu, frontendNeed);
 }
 
-// As GLRenderer's: the native 256 x 192 plus whatever the view or polygons extend; shrinks only after new geometry. But where only the
-// shift differs, the polygons' view alone: the other's new columns are empty until polygons built for them, and the images' size stays.
+// As GLRenderer's: the native 256 x 192 plus whatever the view or polygons extend; shrinks only after new geometry.
 VkTargetView VulkanRenderer::State::FrameTarget(const GPU& gpu) noexcept
 {
     const GPU3D& gpu3d = gpu.GPU3D;
     const int viewWing = (ViewWidth - WideMelon::NativeWidth) / 2;
     const int renderWing = (gpu3d.RenderViewWidth - WideMelon::NativeWidth) / 2;
+    // where only the shift differs the polygons' alone counts, as its new columns are still empty and the images can stay
     const int viewShiftX = viewWing == renderWing ? gpu3d.RenderViewShiftX : ViewShiftX;
     const int left = std::max(viewWing + viewShiftX, renderWing + gpu3d.RenderViewShiftX);
     int right = std::max(viewWing - viewShiftX, renderWing - gpu3d.RenderViewShiftX);

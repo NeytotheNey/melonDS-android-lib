@@ -381,8 +381,7 @@ bool VulkanSharedImage::BeforeSubmit(VkSemaphore& wait, VkSemaphore& signal)
     VulkanDevice& device = Sharing.Device;
     if (device.HasFailed())
         return false;
-    // No Blit bound the last render, and a semaphore can't be signaled twice without a wait between. GL waits, as after a wait of Vulkan's
-    // NVIDIA's GL on Linux takes the used signal for the next one.
+    // No Blit used up the last render's signal; GL does, as after a wait of Vulkan's NVIDIA's GL on Linux takes the used signal for the next one.
     if (N->Signaled)
         N->WaitInGL(*this);
     if ((N->InGLUse && !N->FenceGL(device)) || !N->WaitForGL(device))
