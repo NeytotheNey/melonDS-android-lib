@@ -39,7 +39,7 @@ public:
     // Replaces all, with the GPU done with it, around the caller's color views; keep is for tools that copy the others; false after Fail.
     bool Resize(VulkanDevice& device, VulkanPipelines& pipelines, int width, int height, const VkImageView (&colors)[kVkFrames],
                 bool keep = false);
-    // Adds the depth resolve's framebuffers around the caller's views, for Resize's size and until the next; false after Fail.
+    // Adds the framebuffers for depth, with CreateDepth's passes, around the caller's views, until the next Resize; false after Fail.
     bool AddDepthOut(const VulkanPipelines& pipelines, const VkImageView (&depths)[kVkFrames]);
     // Only these, as Destroy; nothing without them.
     void RemoveDepthOut();
@@ -56,7 +56,7 @@ public:
     VkFramebuffer FinalFramebuffers[kVkFrames] {};
     // null without AddDepthOut
     VkFramebuffer DepthOutFramebuffers[kVkFrames] {};
-    VkFramebuffer SunFramebuffer = VK_NULL_HANDLE;
+    VkFramebuffer SunFramebuffer = VK_NULL_HANDLE;  // the same
     // VkSet_Final, allocated by the first Resize, written again by each, and kept by Destroy as sets can't be freed one by one
     VkDescriptorSet FinalSet = VK_NULL_HANDLE;
 
