@@ -522,7 +522,7 @@ void BuildVkSunShadows(const VkSceneInput& input, const VkPositionMap& map, VkSc
         const VkScenePolygon& from = scene.Polygons[i];
         const Polygon* poly = from.PolyData;
         // the ones TagCamera tags, where they write depth, but the UI textures', which are 2D to the effects
-        if (from.Ui || poly->Camera == input.TagCamera || poly->IsShadowMask || poly->IsShadow || from.Lines)
+        if (from.Ui || poly->Camera == input.TagCamera || poly->IsShadowMask || poly->IsShadow || poly->Type == 1)
             continue;
         const bool opaque = !poly->Translucent || (poly->Attr & 0x001F0000) == 0x001F0000;
         const bool trans = poly->Translucent && (poly->Attr & (1 << 11));
