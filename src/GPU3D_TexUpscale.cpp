@@ -2,7 +2,11 @@
 
 #include <algorithm>
 
+#include "GPU3D.h"
 #include "xbrz/xbrz.h"
+
+#define XXH_STATIC_LINKING_ONLY
+#include "xxhash/xxhash.h"
 
 namespace melonDS
 {
@@ -132,6 +136,40 @@ void TexUpscaleGuard::Clear()
 {
     Histories.clear();
     Refused.clear();
+}
+
+UpscaledPictures::Picture UpscaledPictures::Get(u64 textureKey, u32 frame, u32 texParam, const u32* texels, int filter)
+{
+    const u32 width = TextureWidth(texParam), height = TextureHeight(texParam);
+    const u32 fmt = TextureFormat(texParam);
+    const bool softAlpha = fmt == 1 || fmt == 6;
+    const u32 wrapAndSize = (texParam >> 16) & 0x3FF;
+    const u64 pictureKey = XXH64(texels, width*height*4, wrapAndSize | (softAlpha << 10));
+
+    auto it = Pictures.find(pictureKey);
+    const bool upscaledBefore = it != Pictures.end();
+    if (!Guard.NoteDecode(textureKey, pictureKey, frame, upscaledBefore))
+        return nullptr;
+    if (upscaledBefore)
+        return it->second;
+
+    auto picture = std::make_shared<const std::vector<u32>>(UpscaleTexture(texels, width, height, wrapAndSize & 0xF, softAlpha, filter));
+    const size_t bytes = picture->size() * sizeof(u32);
+    if (Bytes + bytes > MaxBytes)
+    {
+        Pictures.clear();
+        Bytes = 0;
+    }
+    Bytes += bytes;
+    Pictures.emplace(pictureKey, picture);
+    return picture;
+}
+
+void UpscaledPictures::Clear()
+{
+    Pictures.clear();
+    Bytes = 0;
+    Guard.Clear();
 }
 
 }

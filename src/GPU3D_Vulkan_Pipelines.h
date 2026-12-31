@@ -36,7 +36,7 @@ constexpr VkFormat kVkAttrFormat = VK_FORMAT_R8G8B8A8_UNORM;
 // The descriptor sets of Layout; every shader has the same ones, see shaders_vk/Common.glsl.
 enum VkSet : u32
 {
-    // 0 config (uniform buffer), 1 TexMem and 2 TexPalMem (combined image samplers), 3 edges (storage buffer), 4 and 5 the texel heap (as 1), 6 reserved
+    // 0 config (uniform buffer), 1 TexMem and 2 TexPalMem (combined image samplers), 3 edges (storage buffer), 4 and 5 the texel heap (as 1), 6 the upscaled textures (as 1)
     VkSet_Scene,
     // 0 depth and 1 attributes (combined image samplers), for the final pass and the depth resolve
     VkSet_Final,

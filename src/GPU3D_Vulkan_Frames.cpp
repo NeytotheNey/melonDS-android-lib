@@ -79,6 +79,8 @@ bool MakeSet(VulkanDevice& device, VulkanPipelines& pipelines, const VulkanTextu
         {type, nullptr, frame.Set, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &edges, nullptr},
         {type, nullptr, frame.Set, 4, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &records, nullptr, nullptr},
         {type, nullptr, frame.Set, 5, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &colors, nullptr, nullptr},
+        // until UseUpscaled, as a set needs an image there
+        {type, nullptr, frame.Set, 6, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &records, nullptr, nullptr},
     };
     device.Vk.vkUpdateDescriptorSets(device.Device, std::size(writes), writes, 0, nullptr);
     return true;
@@ -100,6 +102,18 @@ bool VulkanFrames::Create(VulkanDevice& device, VulkanPipelines& pipelines, cons
         }
     }
     return true;
+}
+
+void VulkanFrames::UseUpscaled(const VulkanTextures& textures)
+{
+    const VkImageView view = textures.Upscaled.View ? textures.Upscaled.View : textures.HeapRecords.View;
+    const VkDescriptorImageInfo image {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    for (const VkFrame& frame : Frames)
+    {
+        const VkWriteDescriptorSet write {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.Set, 6, 0, 1,
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image, nullptr, nullptr};
+        Device->Vk.vkUpdateDescriptorSets(Device->Device, 1, &write, 0, nullptr);
+    }
 }
 
 void VulkanFrames::Destroy()

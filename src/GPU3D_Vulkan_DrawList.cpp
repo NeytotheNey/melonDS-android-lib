@@ -123,6 +123,7 @@ VkPipelineKey WithShortcuts(VkPipelineKey key, const VkScenePolygon& polygon)
 {
     key.NoDiscard = key.Mode == VkRenderMode_Opaque && (polygon.RenderKey & kVkRenderKeyNoDiscard);
     key.TexPlane = HasTexPlane(key) && (polygon.RenderKey & kVkRenderKeyTexPlane);
+    key.TexUpscaled = (polygon.RenderKey & kVkRenderKeyTexUpscaled) != 0;
     return key;
 }
 
@@ -441,7 +442,7 @@ struct KeyList
     }
 };
 
-// Every key the passes above can make, once: each key only for the choices it has.
+// Every key the passes above can make without upscaled textures, once: each key only for the choices it has.
 void AddAllKeys(KeyList& list)
 {
     list.Add(MaskClearKey());

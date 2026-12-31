@@ -22,6 +22,7 @@
 #include "GPU3D_Vulkan_Sun.h"
 #include "GPU3D_Vulkan_TexScan.h"
 #include "GPU3D_Vulkan_TexSets.h"
+#include "GPU3D_Vulkan_TexUpscale.h"
 #include "GPU3D_Vulkan_TexelHeap.h"
 
 #include <algorithm>
@@ -180,6 +181,27 @@ u8 AlphaClass(const VkSceneInput& input, const Polygon& polygon)
     return input.Scan ? input.Scan->AlphaClass(polygon.TexParam) : both;
 }
 
+// Points a polygon at its upscaled texture; false when it has to be drawn at its own size.
+bool UseUpscaledTexture(const VkSceneInput& input, VkScenePolygon& out)
+{
+    const Polygon& polygon = *out.PolyData;
+    if (!input.Upscaled || polygon.IsShadowMask)
+        return false;
+    const u32 format = TextureFormat(polygon.TexParam);
+    if ((input.DispCnt & (1<<0)) && format != 0)
+    {
+        const int tile = input.Upscaled->Use(polygon.TexParam, polygon.TexPalette);
+        if (tile < 0)
+            return false;
+        out.TexWord = (u32)tile;
+        // between a solid and a clear texel the filter makes partial ones
+        if ((format == 1 || format == 6) && (out.AlphaClass & VkAlphaClass_Full))
+            out.AlphaClass |= VkAlphaClass_Partial;
+    }
+    out.RenderKey |= kVkRenderKeyTexUpscaled;
+    return true;
+}
+
 // Points a polygon at its texture in the heap, where it decodes it if it isn't there yet.
 void UseTexelHeap(const VkSceneInput& input, bool wbuffer, VkScenePolygon& out)
 {
@@ -222,11 +244,12 @@ bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
         if (input.NoDiscard && !scene.WBuffer && CantDiscard(input, *polygon))
             out.RenderKey |= kVkRenderKeyNoDiscard;
         out.TexWord = polygon->TexParam & 0xFFFF;
-        UseTexelHeap(input, scene.WBuffer, out);
         out.Lines = polygon->Type == 1;
         out.Light = marks.Light;
         out.Ui = marks.Ui;
         out.AlphaClass = AlphaClass(input, *polygon);
+        if (!UseUpscaledTexture(input, out))
+            UseTexelHeap(input, scene.WBuffer, out);
     }
     return anyOpaqueDraw;
 }

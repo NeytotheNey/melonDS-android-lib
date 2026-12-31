@@ -53,6 +53,7 @@ static_assert(offsetof(VkSceneVertex, Color) == 8 && offsetof(VkSceneVertex, Tex
 constexpr u32 kVkTexWordHeap = 0x40000000;
 constexpr u32 kVkTexWordColor = 0x400000;  // in the color plane too
 constexpr u32 kVkTexWordAlpha = 0x800000;  // whose alpha is in the records
+// With VkPipelineKey::TexUpscaled it is the texture's first tile in VkUpscaledTextures' image instead.
 
 // Bits of VkSceneVertex::Attr that POLYGON_ATTR leaves free, GLRenderer's VtxAttr_ ones: what the fragment shader writes to attribute A.
 constexpr u32 kVkVtxAttrUi = 1u << 10;           // a UI texture's polygon
@@ -278,7 +279,8 @@ struct VkPipelineKey
     u32 Stencil : 4;       // VkStencil
     u32 TexPlane : 1;      // scene, in the likeliest keys: every texel is in the heap's color plane, so the shader has no other way to get one
     u32 Sun : 1;           // scene: the sun shadows' draws, in their own pass and with the larger value in the attribute target
-    u32 Unused : 5;        // 0
+    u32 TexUpscaled : 1;   // scene: every texture is one of VkUpscaledTextures'
+    u32 Unused : 4;        // 0
 
     [[nodiscard]] u32 Packed() const noexcept
     {
@@ -365,6 +367,7 @@ struct VkTextureDirty
 
 class VkTextureScan;
 class VkTexelHeap;
+class VkUpscaledTextures;
 class VkTextureSets;
 
 // All that BuildVkScene reads, so a test can fill it without a GPU; pointers are the caller's and only read during the call.
@@ -411,6 +414,9 @@ struct VkSceneInput
     // GPU::GLTexCache: decodes the textures ahead, null for none
     VkTexelHeap* Heap = nullptr;
 
+    // GPU::TexUpscale: draws textures at 4 times their size, null for none
+    VkUpscaledTextures* Upscaled = nullptr;
+
     // GPU::GLTransSkip bits 0 and 1: leaves out translucent polygons' draws that can't change a pixel
     int TransSkip = 0;
 
@@ -444,6 +450,8 @@ static_assert(kVkMaxVertices <= 65536 && kVkMaxEdges <= 65536);
 constexpr u32 kVkRenderKeyNoDiscard = 0x8000;
 // And the one for VkPipelineKey::TexPlane.
 constexpr u32 kVkRenderKeyTexPlane = 0x40000;
+// And for VkPipelineKey::TexUpscaled.
+constexpr u32 kVkRenderKeyTexUpscaled = 0x80000;
 
 // What a translucent polygon drawn as opaque too has: pixels of alpha 31, for its opaque draw, and of 1 to 30, for the translucent one.
 enum VkAlphaClass : u8

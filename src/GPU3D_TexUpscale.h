@@ -1,6 +1,7 @@
 #ifndef GPU3D_TEXUPSCALE_H
 #define GPU3D_TEXUPSCALE_H
 
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -47,6 +48,24 @@ private:
     };
     std::unordered_map<u64, History> Histories; // by texture key
     std::unordered_set<u64> Refused; // texture and picture keys combined
+};
+
+// Upscaled pictures kept by content, as animations cycle through a few, behind a TexUpscaleGuard.
+class UpscaledPictures
+{
+public:
+    using Picture = std::shared_ptr<const std::vector<u32>>;
+
+    // The decoded texture (RGB6A5, its size and format in texParam) with a filter other than Off; null when the guard refuses it.
+    Picture Get(u64 textureKey, u32 frame, u32 texParam, const u32* texels, int filter);
+    void Clear();
+
+private:
+    static constexpr size_t MaxBytes = 256*1024*1024;
+
+    std::unordered_map<u64, Picture> Pictures; // by content, size, wrap and kind of alpha
+    size_t Bytes = 0;
+    TexUpscaleGuard Guard;
 };
 
 }

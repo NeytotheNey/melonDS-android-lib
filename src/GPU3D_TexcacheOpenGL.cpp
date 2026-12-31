@@ -12,7 +12,7 @@ GLuint TexcacheOpenGLLoader::GenerateTexture(u32 width, u32 height, u32 layers)
     return texarray;
 }
 
-void TexcacheOpenGLLoader::UploadTexture(GLuint handle, u32 width, u32 height, u32 layer, void* data)
+void TexcacheOpenGLLoader::UploadTexture(GLuint handle, u32 width, u32 height, u32 layer, const void* data)
 {
     glBindTexture(GL_TEXTURE_2D_ARRAY, handle);
     glTexSubImage3D(GL_TEXTURE_2D_ARRAY,

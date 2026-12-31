@@ -33,6 +33,8 @@ layout(set = 0, binding = 2) uniform sampler2D TexPalMem;
 // set 0 bindings 4 and 5, the same: VkTexelHeap's records, R8G8B8A8_UINT 1024 x 4096, and its colors, as the palette
 layout(set = 0, binding = 4) uniform usampler2D TexHeap;
 layout(set = 0, binding = 5) uniform sampler2D TexColor;
+// set 0 binding 6, the same: VkUpscaledTextures' image, R8G8B8A8_UINT 4096 x 4096, or TexHeap while there is none
+layout(set = 0, binding = 6) uniform usampler2D TexUpscaled;
 // set 0 binding 3, a storage buffer: VkSceneEdge
 layout(std430, set = 0, binding = 3) readonly buffer uEdges
 {

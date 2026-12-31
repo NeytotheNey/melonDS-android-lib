@@ -473,7 +473,8 @@ void SetupSunVertices(const SunFrame& frame, const VkPositionMap& map, const VkS
         to.TexCoord[0] = (s16)std::clamp(std::round(v.S), -32768.0, 32767.0);
         to.TexCoord[1] = (s16)std::clamp(std::round(v.T), -32768.0, 32767.0);
         to.Attr = attr | zattr;
-        to.TexWord = from.TexWord;
+        // their draws have no upscaled textures
+        to.TexWord = from.RenderKey & kVkRenderKeyTexUpscaled ? poly->TexParam & 0xFFFF : from.TexWord;
         to.TexAttr = (poly->TexParam >> 16) | (poly->TexPalette << 16);
     }
 }

@@ -23,14 +23,35 @@ enum
     outputFmt_BGRA8
 };
 
+// The flat copies of texture and palette memory (GPU::VRAMFlat_Texture and VRAMFlat_TexPal), which addresses wrap around in.
+struct TextureMemory
+{
+    const u8* Texture;
+    const u8* Palette;
+
+    template <typename T>
+    T ReadVRAMFlat_Texture(u32 addr) const { return *(const T*)&Texture[addr & 0x7FFFF]; }
+    template <typename T>
+    T ReadVRAMFlat_TexPal(u32 addr) const { return *(const T*)&Palette[addr & 0x1FFFF]; }
+};
+
+// Where a 4x4 texture's palette words are, in texture slot 1.
+inline u32 CompressedTextureAux(u32 addr)
+{
+    return 0x20000 + ((addr & 0x1FFFC) >> 1) + (addr >= 0x40000 ? 0x10000 : 0);
+}
+
+// A whole texture as RGB6A5 texels, row by row.
+void DecodeTexture(u32 texParam, u32 palBase, u32* output, TextureMemory memory);
+
 template <int outputFmt>
-void ConvertBitmapTexture(u32 width, u32 height, u32* output, u32 addr, GPU& gpu);
+void ConvertBitmapTexture(u32 width, u32 height, u32* output, u32 addr, TextureMemory memory);
 template <int outputFmt>
-void ConvertCompressedTexture(u32 width, u32 height, u32* output, u32 addr, u32 addrAux, u32 palAddr, GPU& gpu);
+void ConvertCompressedTexture(u32 width, u32 height, u32* output, u32 addr, u32 addrAux, u32 palAddr, TextureMemory memory);
 template <int outputFmt, int X, int Y>
-void ConvertAXIYTexture(u32 width, u32 height, u32* output, u32 addr, u32 palAddr, GPU& gpu);
+void ConvertAXIYTexture(u32 width, u32 height, u32* output, u32 addr, u32 palAddr, TextureMemory memory);
 template <int outputFmt, int colorBits>
-void ConvertNColorsTexture(u32 width, u32 height, u32* output, u32 addr, u32 palAddr, bool color0Transparent, GPU& gpu);
+void ConvertNColorsTexture(u32 width, u32 height, u32* output, u32 addr, u32 palAddr, bool color0Transparent, TextureMemory memory);
 
 template <typename TexLoaderT, typename TexHandleT>
 class Texcache
@@ -237,26 +258,20 @@ public:
         entry.HeightLog2 = heightLog2;
 
         // apparently a new texture
+        DecodeTexture(texParam, palBase, DecodingBuffer, {gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal});
+
         if (fmt == 7)
         {
             entry.TextureRAMSize[0] = width*height*2;
-
-            ConvertBitmapTexture<outputFmt_RGB6A5>(width, height, DecodingBuffer, addr, gpu);
         }
         else if (fmt == 5)
         {
-            u32 slot1addr = 0x20000 + ((addr & 0x1FFFC) >> 1);
-            if (addr >= 0x40000)
-                slot1addr += 0x10000;
-
             entry.TextureRAMSize[0] = width*height/16*4;
-            entry.TextureRAMStart[1] = slot1addr;
+            entry.TextureRAMStart[1] = CompressedTextureAux(addr);
             entry.TextureRAMSize[1] = width*height/16*2;
             entry.TexPalStart = palBase*16;
             // A block's palette index reaches 0x3FFF and its four colors start at 4 bytes times that, so the end is 0x10004.
             entry.TexPalSize = 0x10004;
-
-            ConvertCompressedTexture<outputFmt_RGB6A5>(width, height, DecodingBuffer, addr, slot1addr, entry.TexPalStart, gpu);
         }
         else
         {
@@ -270,27 +285,9 @@ public:
             case 4: texSize = width*height; numPalEntries = 256; break;
             }
 
-            palAddr &= 0x1FFFF;
-
-            /*printf("creating texture | fmt: %d | %dx%d | %08x | %08x\n", fmt, width, height, addr, palAddr);
-            svcSleepThread(1000*1000);*/
-
             entry.TextureRAMSize[0] = texSize;
-            entry.TexPalStart = palAddr;
+            entry.TexPalStart = palAddr & 0x1FFFF;
             entry.TexPalSize = numPalEntries*2;
-
-            //assert(entry.TexPalStart+entry.TexPalSize <= 128*1024*1024);
-
-            bool color0Transparent = texParam & (1 << 29);
-
-            switch (fmt)
-            {
-            case 1: ConvertAXIYTexture<outputFmt_RGB6A5, 3, 5>(width, height, DecodingBuffer, addr, palAddr, gpu); break;
-            case 6: ConvertAXIYTexture<outputFmt_RGB6A5, 5, 3>(width, height, DecodingBuffer, addr, palAddr, gpu); break;
-            case 2: ConvertNColorsTexture<outputFmt_RGB6A5, 2>(width, height, DecodingBuffer, addr, palAddr, color0Transparent, gpu); break;
-            case 3: ConvertNColorsTexture<outputFmt_RGB6A5, 4>(width, height, DecodingBuffer, addr, palAddr, color0Transparent, gpu); break;
-            case 4: ConvertNColorsTexture<outputFmt_RGB6A5, 8>(width, height, DecodingBuffer, addr, palAddr, color0Transparent, gpu); break;
-            }
         }
 
         for (int i = 0; i < 2; i++)
@@ -303,11 +300,13 @@ public:
             entry.TexPalHash = MaskedHash(gpu.VRAMFlat_TexPal, sizeof(gpu.VRAMFlat_TexPal),
                 entry.TexPalStart, entry.TexPalSize);
 
-        u32* texels = DecodingBuffer;
+        const u32* texels = DecodingBuffer;
+        UpscaledPictures::Picture upscaled;
         u32 storedWidth = width, storedHeight = height;
         if (Upscale && HasUpscaledRoom(widthLog2, heightLog2))
         {
-            if (std::vector<u32>* upscaled = UpscaledTexels(key, gpu.NDS.NumFrames, texParam, width, height))
+            upscaled = Pictures.Get(key, gpu.NDS.NumFrames, texParam, DecodingBuffer, Upscale);
+            if (upscaled)
             {
                 texels = upscaled->data();
                 storedWidth *= TexUpscaleFactor;
@@ -373,14 +372,11 @@ public:
         }
         UpscaledArrayBytes = 0;
         Cache.clear();
-        UpscaledPictures.clear();
-        UpscaledPictureBytes = 0;
-        Guard.Clear();
+        Pictures.Clear();
         AnyRefused = false;
     }
 private:
     static constexpr u32 MaxArrayBytes = 8*1024*1024;
-    static constexpr size_t MaxPictureBytes = 256*1024*1024;
     static constexpr u32 MaxUpscaledArrayBytes = 512*1024*1024;
 
     static u32 ArrayLayers(u32 width, u32 height)
@@ -397,32 +393,6 @@ private:
         const u32 layers = ArrayLayers(width, height);
         // no layer fits when one alone would pass MaxArrayBytes
         return layers > 0 && UpscaledArrayBytes + layers*width*height*4 <= MaxUpscaledArrayBytes;
-    }
-
-    // DecodingBuffer's picture upscaled, kept by content as animations cycle through a few; null when the guard refuses it.
-    std::vector<u32>* UpscaledTexels(u64 textureKey, u32 frame, u32 texParam, u32 width, u32 height)
-    {
-        const u32 fmt = TextureFormat(texParam);
-        const bool softAlpha = fmt == 1 || fmt == 6;
-        const u32 wrapAndSize = (texParam >> 16) & 0x3FF;
-        const u64 pictureKey = XXH64(DecodingBuffer, width*height*4, wrapAndSize | (softAlpha << 10));
-
-        auto it = UpscaledPictures.find(pictureKey);
-        const bool upscaledBefore = it != UpscaledPictures.end();
-        if (!Guard.NoteDecode(textureKey, pictureKey, frame, upscaledBefore))
-            return nullptr;
-        if (upscaledBefore)
-            return &it->second;
-
-        std::vector<u32> texels = UpscaleTexture(DecodingBuffer, width, height, wrapAndSize & 0xF, softAlpha, Upscale);
-        const size_t bytes = texels.size() * sizeof(u32);
-        if (UpscaledPictureBytes + bytes > MaxPictureBytes)
-        {
-            UpscaledPictures.clear();
-            UpscaledPictureBytes = 0;
-        }
-        UpscaledPictureBytes += bytes;
-        return &UpscaledPictures.emplace(pictureKey, std::move(texels)).first->second;
     }
 
     struct TexArrayEntry
@@ -455,10 +425,8 @@ private:
     std::vector<TexHandleT> TexArrays[2][8][8];
 
     int Upscale = TexUpscale_Off;
-    std::unordered_map<u64, std::vector<u32>> UpscaledPictures;
-    size_t UpscaledPictureBytes = 0;
+    UpscaledPictures Pictures;
     u32 UpscaledArrayBytes = 0;
-    TexUpscaleGuard Guard;
     bool AnyRefused = false; // whether Cache may hold a refused texture
 
     u32 DecodingBuffer[1024*1024];

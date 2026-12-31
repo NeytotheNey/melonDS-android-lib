@@ -35,6 +35,7 @@
 #include "GPU3D_Vulkan_Targets.h"
 #include "GPU3D_Vulkan_TexScan.h"
 #include "GPU3D_Vulkan_TexSets.h"
+#include "GPU3D_Vulkan_TexUpscale.h"
 #include "GPU3D_Vulkan_Textures.h"
 #include "GPU_OpenGL.h"
 #include "GPU_Pace.h"
@@ -101,6 +102,8 @@ struct VulkanRenderer::State
     VulkanTargets Targets;
     std::unique_ptr<VkTextureScan> TextureScan = std::make_unique<VkTextureScan>();
     std::unique_ptr<VkTexelHeap> TexelHeap = std::make_unique<VkTexelHeap>();
+    // only while UpscaleFilter is on and its memory could be made
+    std::unique_ptr<VkUpscaledTextures> Upscaled;
     std::unique_ptr<VkTextureSets> TextureSets = std::make_unique<VkTextureSets>();
     std::unique_ptr<VkScene> Scene = std::make_unique<VkScene>();
     std::unique_ptr<VkDrawList> Draws = std::make_unique<VkDrawList>();
@@ -151,6 +154,9 @@ struct VulkanRenderer::State
     // new targets, polygons of another view or a reset, so an unchanged scene is drawn too
     bool TargetsChanged = true;
     bool TexMemDirtyAll = true;
+    // GPU::TexUpscale as far as the scale allows it, and that it changed since the last drawn render
+    int UpscaleFilter = TexUpscale_Off;
+    bool UpscaleChanged = false;
     int SeamsDrawn = 0;
     // the frontend's sun shadows and the last drawn ones, as new ones need an unchanged scene drawn again
     SunShadows Sun;
@@ -201,6 +207,7 @@ struct VulkanRenderer::State
     bool UpdateDepthOut(bool canMake);
     bool FreeDepthOut();
     bool SubmitFrame(VkFrame& frame, VkPicture& picture);
+    bool UpdateUpscale(const GPU& gpu);
     bool DrawFrame(const GPU& gpu, const VkTextureDirty& dirty);
 
     void SyncTextureMemory(GPU& gpu, VkTextureDirty& dirty);

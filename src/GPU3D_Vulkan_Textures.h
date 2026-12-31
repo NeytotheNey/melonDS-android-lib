@@ -23,6 +23,7 @@
 
 #include <vector>
 
+#include "GPU3D_Vulkan_TexUpscale.h"
 #include "GPU3D_Vulkan_TexelHeap.h"
 #include "GPU3D_Vulkan_Types.h"
 #include "VulkanDevice.h"
@@ -49,21 +50,32 @@ public:
     // Records the upload of what the heap decoded for this frame, after its Upload.
     void UploadHeap(VkCommandBuffer cmd, u32 frame, const VkTexelHeap& heap);
 
+    // The image of the upscaled textures and its staging, about 100 MB; false after Fail.
+    bool CreateUpscaled();
+    // The GPU has to be done with them; nothing without CreateUpscaled.
+    void DestroyUpscaled();
+    // Records the upload of what was upscaled for this frame, after its Upload.
+    void UploadUpscaled(VkCommandBuffer cmd, u32 frame, const VkUpscaledTextures& textures);
+
     // R8_UINT 1024 x 512, a byte of texture memory a texel, SHADER_READ_ONLY_OPTIMAL
     VulkanImage Memory;
     // A1R5G5B5 1024 x 48, a palette word a texel, its view swaps red and blue to match the DS, SHADER_READ_ONLY_OPTIMAL
     VulkanImage Palette;
     // VkTexelHeap's Records (R8G8B8A8_UINT) and Colors (as Palette), SHADER_READ_ONLY_OPTIMAL from the first Upload on
     VulkanImage HeapRecords, HeapColors;
+    // VkUpscaledTextures' texels, R8G8B8A8_UINT, SHADER_READ_ONLY_OPTIMAL from the first UploadUpscaled on; empty without CreateUpscaled
+    VulkanImage Upscaled;
 
 private:
     VulkanDevice* Device = nullptr;
     // the texture rows' part first, then the palette's and the heap's two
     VulkanBuffer Staging[kVkFrames];
+    VulkanBuffer UpscaledStaging[kVkFrames];
     // no upload recorded yet, so the images' layouts are undefined
     bool Fresh = true;
+    bool UpscaledFresh = true;
     // kept for its memory
-    std::vector<VkBufferImageCopy> HeapCopies;
+    std::vector<VkBufferImageCopy> HeapCopies, UpscaledCopies;
 };
 
 }
