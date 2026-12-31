@@ -87,6 +87,20 @@ bool GLCompositor::BuildDepthProgram(bool wide) noexcept
     return true;
 }
 
+// The sun's guard band makes the view wide, so an effect can need the wide programs in a game that isn't.
+bool GLCompositor::PrepareDepthEffects() noexcept
+{
+    bool built = false;
+    if (!IsWideTried())
+        built = PrepareWide();
+    for (bool wide : {false, true})
+    {
+        if (!DepthOut.Programs[wide].Program && !DepthOut.Failed[wide])
+            built |= BuildDepthProgram(wide);
+    }
+    return built;
+}
+
 // The frontend's depth of field: the top half's depth into the buffer's depth texture; true when it holds this frame's depth.
 bool GLCompositor::RenderDepth(Renderer3D& renderer, int backbuf, bool hiresDisplay, int halvesAt1x) noexcept
 {

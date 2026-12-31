@@ -204,6 +204,12 @@ void VulkanRenderer::SetOutputDepthTexture(int buffer, u32 texture)
     S->Compositor->SetOutputDepthTexture(buffer, (GLuint)texture);
 }
 
+// The depth's own pipelines are built on a thread once it's wanted (DepthPending).
+bool VulkanRenderer::PrepareDepthEffects()
+{
+    return S->Compositor->PrepareDepthEffects();
+}
+
 bool VulkanRenderer::TakeOutputLayout(int buffer, OutputLayout& layout)
 {
     layout.DepthPending = S->DepthPending;

@@ -93,6 +93,7 @@ public:
     void BindOutputTexture(int buffer) override;
     void SetOutputDepthTexture(int buffer, u32 texture) override;
     bool SetupAccelDepth(DepthCamera& camera) override;
+    bool PrepareDepthEffects() override;
     void SetSunShadows(const SunShadows& sun) override { Sun = sun; }
     void SetHiddenTextures(const u32* hashes, u32 count) override;
     void SetLightTextures(const u32* hashes, u32 count) override;
@@ -222,6 +223,7 @@ private:
     bool ResizeTargets(bool betterpolygons, int scale, const WideMelon::ViewPlace& target) noexcept;
     void FillNewColorBuffer(GLuint lastColorTex, int lastW, int lastH) noexcept;
     void KeepColorBuffer() noexcept;
+    bool BuildDepthResolve() noexcept;
     void ResolveDepth(const GPU3D& gpu3d) noexcept;
     void FreeDepthOut() noexcept;
     void ReadBackCaptureFrame(CaptureReadback::Buffer& buffer) noexcept;
@@ -602,7 +604,7 @@ private:
     // DepthResolveFB's attachment, which follows DepthOutTex as it swaps, and whether it was complete
     GLuint DepthResolveFB {}, DepthResolveAttached {};
     bool DepthResolveComplete = false;
-    // built the first time depth is wanted; a failed build leaves the frontend without depth
+    // built by PrepareDepthEffects or the first time depth is wanted; a failed build leaves the frontend without depth
     GLuint DepthResolveShader {};
     GLint DepthResolveWBufferLoc = -1;
     bool DepthResolveFailed = false;

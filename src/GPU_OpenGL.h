@@ -99,6 +99,8 @@ public:
     void BindOutputTexture(int buf);
     // see Renderer3D::SetOutputDepthTexture
     void SetOutputDepthTexture(int buf, GLuint texture) noexcept;
+    // see Renderer3D::PrepareDepthEffects
+    bool PrepareDepthEffects() noexcept;
     // GPU::Comp1x: see Renderer3D::TakeOutputLayout
     bool TakeOutputLayout(int buf, OutputLayout& layout) noexcept;
     // Drops the held WideMelon wings for a reset or savestate load; CPU state only, no GL context needed.
