@@ -109,6 +109,9 @@ vec4 UpscaledLookup(vec2 texcoord)
     int attr = fPolygonAttr.z;
     int width = 32 << ((attr >> 4) & 0x7);
     int height = 32 << ((attr >> 7) & 0x7);
+    // Interpolation can put a negative coordinate a bit below the border it is on, which floor would make the texel before, at the other side of a
+    // repeated texture. Positive ones round to the same side as in TextureLookup.
+    texcoord += vec2(lessThan(texcoord, vec2(0.0))) / 256.0;
     ivec2 st = ivec2(floor(texcoord * 4.0));
     st.x = TexcoordWrap(st.x, width, attr);
     st.y = TexcoordWrap(st.y, height, attr >> 1);
