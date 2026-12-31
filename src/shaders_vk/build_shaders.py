@@ -33,7 +33,7 @@ BINDINGS = {
     (0, 3): ('Edges', 'readonly buffer'),
     (0, 4): ('TexHeap', 'usampler2D'),
     (0, 5): ('TexColor', 'sampler2D'),
-    (0, 6): ('TexHeapPal', 'reserved'),
+    (0, 6): ('TexUpscaled', 'usampler2D'),
     (1, 0): ('Depth', 'sampler2D'),
     (1, 1): ('Attributes', 'sampler2D'),
 }

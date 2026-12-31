@@ -21,6 +21,7 @@
 #include "GPU3D_Vulkan_Internal.h"
 
 #include "GPU.h"
+#include "NDS.h"
 #include "Platform.h"
 #include "WideMelon.h"
 
@@ -419,6 +420,34 @@ bool VulkanRenderer::State::FreeDepthOut()
     return true;
 }
 
+// Follows GPU::TexUpscale; without memory for it the textures stay at their own size, and false is a failure of the renderer.
+bool VulkanRenderer::State::UpdateUpscale(const GPU& gpu)
+{
+    // internal resolution 1x has no extra pixels to show upscaled texels with
+    const int filter = ScaleFactor > 1 ? std::clamp(gpu.TexUpscale, 0, (int)TexUpscale_xBRZOutlines) : TexUpscale_Off;
+    if (filter == UpscaleFilter)
+        return true;
+    UpscaleFilter = filter;
+    UpscaleChanged = true;
+    if (!Frames.WaitAll())
+        return false;
+    Upscaled.reset();
+    Textures.DestroyUpscaled();
+    if (filter != TexUpscale_Off && Textures.CreateUpscaled())
+        Upscaled = std::make_unique<VkUpscaledTextures>(filter);
+    else
+        Textures.DestroyUpscaled();
+    Frames.UseUpscaled(Textures);
+
+    const char* what = Device->GetErrorPlace();
+    if (!Device->HasFailed())
+        return true;
+    if (!Device->Forgive())
+        return false;
+    Platform::Log(Platform::LogLevel::Error, "Vulkan renderer: textures aren't upscaled (%s)\n", what);
+    return true;
+}
+
 // The camera that goes with the depth of the scene in Scene.
 DepthCamera VulkanRenderer::State::SceneDepthCamera(const GPU3D& gpu3d) noexcept
 {
@@ -539,7 +568,7 @@ bool VulkanRenderer::State::NeedsDraw(const GPU& gpu, const VkTextureDirty& dirt
     // what adaptive 3D can't leave out
     const u32 drawWhy = (TargetsChanged ? 1u << AdaptiveWhy_Targets : 0) | (seamsChanged ? 1u << AdaptiveWhy_Seams : 0)
         | (needsDepth ? 1u << AdaptiveWhy_NeedsDepth : 0) | (HasDepthOut() && Sun != SunDrawn ? 1u << AdaptiveWhy_Sun : 0)
-        | (TextureSets->HasChanged() ? 1u << AdaptiveWhy_Textures : 0);
+        | (TextureSets->HasChanged() || UpscaleChanged || (Upscaled && Upscaled->WantsRedraw(gpu.NDS.NumFrames)) ? 1u << AdaptiveWhy_Textures : 0);
     const bool changed = drawWhy != 0 || dirty.TextureChanged || dirty.PaletteChanged || !gpu.GPU3D.RenderFrameIdentical;
     const bool at215 = gpu.VCount == 215;
     if (!changed && !AdaptiveStale)
@@ -597,6 +626,7 @@ VkSceneInput VulkanRenderer::State::SceneInput(const GPU& gpu) const noexcept
     input.NoDiscard = gpu.GLNoDiscard;
     input.Scan = TextureScan.get();
     input.Heap = gpu.GLTexCache != 0 ? TexelHeap.get() : nullptr;
+    input.Upscaled = Upscaled.get();
     input.TransSkip = gpu.GLTransSkip & 3;
     input.DepthWanted = HasDepthOut();
     if (input.DepthWanted && gpu3d.RenderCamera.Valid)
@@ -613,6 +643,8 @@ bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirt
 {
     TextureScan->BeginFrame(gpu.VRAMFlat_Texture, dirty);
     TexelHeap->BeginFrame(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
+    if (Upscaled)
+        Upscaled->BeginFrame(gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty, gpu.NDS.NumFrames);
     TextureSets->BeginScene();
     const VkSceneInput input = SceneInput(gpu);
     BuildVkScene(input, *Scene);
@@ -629,6 +661,8 @@ bool VulkanRenderer::State::DrawFrame(const GPU& gpu, const VkTextureDirty& dirt
     Frames.Upload(*frame, *Scene);
     Textures.Upload(frame->Cmd, frame->Index, gpu.VRAMFlat_Texture, gpu.VRAMFlat_TexPal, dirty);
     Textures.UploadHeap(frame->Cmd, frame->Index, *TexelHeap);
+    if (Upscaled)
+        Textures.UploadUpscaled(frame->Cmd, frame->Index, *Upscaled);
 
     VkPicture& picture = Pictures[frame->Index];
     picture.HasDepth = input.DepthWanted;
@@ -675,6 +709,9 @@ void VulkanRenderer::RenderFrame(GPU& gpu)
     if (!S->UpdateDepthOut(gpu.VCount == 215))
         return;
 
+    if (!S->UpdateUpscale(gpu))
+        return;
+
     const bool draw = S->NeedsDraw(gpu, dirty);
     if (gpu.VCount == 215)
         S->CapturedSinceRender = false;
@@ -690,7 +727,7 @@ void VulkanRenderer::RenderFrame(GPU& gpu)
     S->SkippedDirty = {};
     if (!S->DrawFrame(gpu, dirty))
         return;
-    S->TargetsChanged = false;
+    S->TargetsChanged = S->UpscaleChanged = false;
     S->Log.Renders++;
 }
 

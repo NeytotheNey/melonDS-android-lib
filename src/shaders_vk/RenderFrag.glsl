@@ -9,6 +9,8 @@ layout(constant_id = 2) const int uNoDiscard = 0;
 layout(constant_id = 3) const int uTexPlane = 0;
 // VkPipelineKey::AttrMask has VkAttrMask_Tag
 layout(constant_id = 4) const int uTag = 0;
+// VkPipelineKey::TexUpscaled
+layout(constant_id = 5) const int uTexUpscaled = 0;
 
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oAttr;
@@ -101,6 +103,22 @@ vec4 HeapLookup(int word, int texel)
     return color;
 }
 
+// VkUpscaledTextures' textures, 4 times as wide and high as the DS's: in rows of 32 x 32 tiles, 128 of them across the image.
+vec4 UpscaledLookup(vec2 texcoord)
+{
+    int attr = fPolygonAttr.z;
+    int width = 32 << ((attr >> 4) & 0x7);
+    int height = 32 << ((attr >> 7) & 0x7);
+    ivec2 st = ivec2(floor(texcoord * 4.0));
+    st.x = TexcoordWrap(st.x, width, attr);
+    st.y = TexcoordWrap(st.y, height, attr >> 1);
+
+    int tile = fPolygonAttr.y + (st.y >> 5) * (width >> 5) + (st.x >> 5);
+    ivec4 texel = ivec4(texelFetch(TexUpscaled, (ivec2(tile & 0x7F, tile >> 7) << 5) | (st & 0x1F), 0));
+    // a color c of the DS is 2 * c + 1 here, or 0
+    return vec4(vec3(max(texel.rgb - 1, 0)) / 62.0, float(texel.a) / 31.0);
+}
+
 vec4 TextureLookup(vec2 texcoord)
 {
     // TexParam's high half, with the palette's address above it
@@ -186,7 +204,7 @@ vec4 FinalColor()
     }
     else
     {
-        vec4 tcol = TextureLookup(fTexcoord);
+        vec4 tcol = uTexUpscaled != 0 ? UpscaledLookup(fTexcoord) : TextureLookup(fTexcoord);
 
         if ((blendmode & 1) != 0)
         {

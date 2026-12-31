@@ -59,6 +59,8 @@ public:
     bool Create(VulkanDevice& device, VulkanPipelines& pipelines, const VulkanTextures& textures);
     // The GPU has to be done with them (WaitAll); nothing without Create.
     void Destroy();
+    // After each VulkanTextures::CreateUpscaled and DestroyUpscaled, the same.
+    void UseUpscaled(const VulkanTextures& textures);
 
     // The other frame than the last, once its last submit is done (WaitFence), with its command buffer begun; null after Fail.
     VkFrame* Begin();

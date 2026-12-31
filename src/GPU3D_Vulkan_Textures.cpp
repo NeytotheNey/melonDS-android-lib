@@ -105,6 +105,7 @@ void VulkanTextures::Destroy()
     Device->DestroyImage(Palette);
     Device->DestroyImage(HeapRecords);
     Device->DestroyImage(HeapColors);
+    DestroyUpscaled();
     for (VulkanBuffer& staging : Staging)
         Device->DestroyBuffer(staging);
     Device = nullptr;
@@ -174,6 +175,56 @@ void VulkanTextures::UploadHeap(VkCommandBuffer cmd, u32 frame, const VkTexelHea
         vk.vkCmdCopyBufferToImage(cmd, staging.Buffer, upload.Image, writing, upload.NumCopies, upload.Copies);
         vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &after);
     }
+}
+
+bool VulkanTextures::CreateUpscaled()
+{
+    UpscaledFresh = true;
+    bool ok = Device->CreateImage(Upscaled, VkUpscaledTextures::kWidth, VkUpscaledTextures::kRows, VK_FORMAT_R8G8B8A8_UINT,
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    for (VulkanBuffer& staging : UpscaledStaging)
+        ok = ok && Device->CreateBuffer(staging, VkUpscaledTextures::kFrameBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VulkanDevice::BufferKind::Upload);
+    return ok;
+}
+
+void VulkanTextures::DestroyUpscaled()
+{
+    Device->DestroyImage(Upscaled);
+    for (VulkanBuffer& staging : UpscaledStaging)
+        Device->DestroyBuffer(staging);
+}
+
+void VulkanTextures::UploadUpscaled(VkCommandBuffer cmd, u32 frame, const VkUpscaledTextures& textures)
+{
+    if (textures.Loads.empty() && !UpscaledFresh)
+        return;
+    constexpr u32 tile = VkUpscaledTextures::kTile, tilesAcross = VkUpscaledTextures::kWidth / tile;
+    UpscaledCopies.clear();
+    VkDeviceSize offset = 0;
+    for (const VkUpscaledTextures::Load& load : textures.Loads)
+    {
+        const size_t bytes = load.Texels->size() * sizeof(u32);
+        memcpy((u8*)UpscaledStaging[frame].Mapped + offset, load.Texels->data(), bytes);
+        // a texture's row of tiles never goes over the image's edge, as its first tile is a multiple of their number
+        for (u32 y = 0; y < load.Height; y += tile)
+        {
+            const u32 first = load.FirstTile + y / tile * (load.Width / tile);
+            UpscaledCopies.push_back({offset + y * load.Width * sizeof(u32), 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                {(s32)(first % tilesAcross * tile), (s32)(first / tilesAcross * tile), 0}, {load.Width, tile, 1}});
+        }
+        offset += bytes;
+    }
+
+    constexpr VkImageLayout reading = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, writing = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    // the frame in flight can still read tiles that are written here, so the first barrier waits for its fragment shaders
+    const VkImageMemoryBarrier before = Barrier(Upscaled.Image, 0, UpscaledFresh ? VK_IMAGE_LAYOUT_UNDEFINED : reading, VK_ACCESS_TRANSFER_WRITE_BIT, writing);
+    const VkImageMemoryBarrier after = Barrier(Upscaled.Image, VK_ACCESS_TRANSFER_WRITE_BIT, writing, VK_ACCESS_SHADER_READ_BIT, reading);
+    UpscaledFresh = false;
+    const VulkanApi& vk = Device->Vk;
+    vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &before);
+    if (!UpscaledCopies.empty())
+        vk.vkCmdCopyBufferToImage(cmd, UpscaledStaging[frame].Buffer, Upscaled.Image, writing, (u32)UpscaledCopies.size(), UpscaledCopies.data());
+    vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &after);
 }
 
 }
