@@ -80,6 +80,8 @@ private:
         u32 RefusedFrame;
     };
 
+    // Whether a refused picture stayed long enough to be upscaled after all.
+    static bool Settled(const Entry& entry, u32 frame);
     void Fill(u64 key, Entry& entry, u32 texParam, u32 texPalette);
     bool MakeRoom(u32 order, int& firstTile);
     bool Allocate(u32 order, int& firstTile);

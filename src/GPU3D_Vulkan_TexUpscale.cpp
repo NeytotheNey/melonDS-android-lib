@@ -59,9 +59,13 @@ void VkUpscaledTextures::BeginFrame(const u8* texture, const u8* palette, const 
     OverBudget = NoRoom = false;
     Loads.clear();
 
-    // the others are bounded by the tiles
+    // The others are bounded by the tiles. A refused one stays until it would be upscaled anyway, as coming back anew makes its picture a repeat.
     for (auto it = Entries.begin(); it != Entries.end();)
-        it = it->second.FirstTile < 0 && it->second.LastUsed != Draw ? Entries.erase(it) : std::next(it);
+    {
+        const Entry& entry = it->second;
+        const bool waits = entry.Refused && !Settled(entry, frame);
+        it = entry.FirstTile < 0 && entry.LastUsed != Draw && !waits ? Entries.erase(it) : std::next(it);
+    }
     Draw++;
 
     if (!dirty.TextureChanged && !dirty.PaletteChanged)
@@ -87,11 +91,14 @@ int VkUpscaledTextures::Use(u32 texParam, u32 texPalette)
     const u32 hash = Hashes.Hash(Texture, Palette, texParam, texPalette);
     const bool changed = added || entry.Hash != hash;
     entry.Hash = hash;
-    // a refused picture that stays is upscaled after all
-    const bool settled = entry.Refused && Frame - entry.RefusedFrame > TexUpscaleGuard::SoonFrames;
-    if (changed || settled || (entry.FirstTile < 0 && !entry.Refused))
+    if (changed || Settled(entry, Frame) || (entry.FirstTile < 0 && !entry.Refused))
         Fill(key, entry, texParam, texPalette);
     return entry.FirstTile;
+}
+
+bool VkUpscaledTextures::Settled(const Entry& entry, u32 frame)
+{
+    return entry.Refused && frame - entry.RefusedFrame > TexUpscaleGuard::SoonFrames;
 }
 
 // Upscales the texture into its tiles, or leaves it without any.
@@ -177,7 +184,7 @@ bool VkUpscaledTextures::WantsRedraw(u32 frame) const
         // tiles that the last frame didn't use are free for the next one
         if (e.LastUsed != Draw)
             return NoRoom && e.FirstTile >= 0;
-        return e.Refused && frame - e.RefusedFrame > TexUpscaleGuard::SoonFrames;
+        return Settled(e, frame);
     });
 }
 
