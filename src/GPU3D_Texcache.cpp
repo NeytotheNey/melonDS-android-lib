@@ -75,11 +75,11 @@ inline u32 ConvertRGB5ToRGB6(u16 val)
 }
 
 template <int outputFmt>
-void ConvertBitmapTexture(u32 width, u32 height, u32* output, u32 addr, GPU& gpu)
+void ConvertBitmapTexture(u32 width, u32 height, u32* output, u32 addr, TextureMemory memory)
 {
     for (u32 i = 0; i < width*height; i++)
     {
-        u16 value = gpu.ReadVRAMFlat_Texture<u16>(addr + i * 2);
+        u16 value = memory.ReadVRAMFlat_Texture<u16>(addr + i * 2);
 
         switch (outputFmt)
         {
@@ -96,24 +96,24 @@ void ConvertBitmapTexture(u32 width, u32 height, u32* output, u32 addr, GPU& gpu
     }
 }
 
-template void ConvertBitmapTexture<outputFmt_RGB6A5>(u32 width, u32 height, u32* output, u32 addr, GPU& gpu);
+template void ConvertBitmapTexture<outputFmt_RGB6A5>(u32 width, u32 height, u32* output, u32 addr, TextureMemory memory);
 
 template <int outputFmt>
-void ConvertCompressedTexture(u32 width, u32 height, u32* output, u32 addr, u32 addrAux, u32 palAddr, GPU& gpu)
+void ConvertCompressedTexture(u32 width, u32 height, u32* output, u32 addr, u32 addrAux, u32 palAddr, TextureMemory memory)
 {
     // we process a whole block at the time
     for (int y = 0; y < height / 4; y++)
     {
         for (int x = 0; x < width / 4; x++)
         {
-            u32 data = gpu.ReadVRAMFlat_Texture<u32>(addr + (x + y * (width / 4))*4);
-            u16 auxData = gpu.ReadVRAMFlat_Texture<u16>(addrAux + (x + y * (width / 4))*2);
+            u32 data = memory.ReadVRAMFlat_Texture<u32>(addr + (x + y * (width / 4))*4);
+            u16 auxData = memory.ReadVRAMFlat_Texture<u16>(addrAux + (x + y * (width / 4))*2);
 
             u32 paletteOffset = palAddr + (auxData & 0x3FFF) * 4;
-            u16 color0 = gpu.ReadVRAMFlat_TexPal<u16>(paletteOffset) | 0x8000;
-            u16 color1 = gpu.ReadVRAMFlat_TexPal<u16>(paletteOffset+2) | 0x8000;
-            u16 color2 = gpu.ReadVRAMFlat_TexPal<u16>(paletteOffset+4) | 0x8000;
-            u16 color3 = gpu.ReadVRAMFlat_TexPal<u16>(paletteOffset+6) | 0x8000;
+            u16 color0 = memory.ReadVRAMFlat_TexPal<u16>(paletteOffset) | 0x8000;
+            u16 color1 = memory.ReadVRAMFlat_TexPal<u16>(paletteOffset+2) | 0x8000;
+            u16 color2 = memory.ReadVRAMFlat_TexPal<u16>(paletteOffset+4) | 0x8000;
+            u16 color3 = memory.ReadVRAMFlat_TexPal<u16>(paletteOffset+6) | 0x8000;
 
             switch ((auxData >> 14) & 0x3)
             {
@@ -196,20 +196,20 @@ void ConvertCompressedTexture(u32 width, u32 height, u32* output, u32 addr, u32 
     }
 }
 
-template void ConvertCompressedTexture<outputFmt_RGB6A5>(u32, u32, u32*, u32, u32, u32, GPU&);
+template void ConvertCompressedTexture<outputFmt_RGB6A5>(u32, u32, u32*, u32, u32, u32, TextureMemory);
 
 template <int outputFmt, int X, int Y>
-void ConvertAXIYTexture(u32 width, u32 height, u32* output, u32 addr, u32 palAddr, GPU& gpu)
+void ConvertAXIYTexture(u32 width, u32 height, u32* output, u32 addr, u32 palAddr, TextureMemory memory)
 {
     for (int y = 0; y < height; y++)
     {
         for (int x = 0; x < width; x++)
         {
-            u8 val = gpu.ReadVRAMFlat_Texture<u8>(addr + x + y * width);
+            u8 val = memory.ReadVRAMFlat_Texture<u8>(addr + x + y * width);
 
             u32 idx = val & ((1 << Y) - 1);
 
-            u16 color = gpu.ReadVRAMFlat_TexPal<u16>(palAddr + idx * 2);
+            u16 color = memory.ReadVRAMFlat_TexPal<u16>(palAddr + idx * 2);
             u32 alpha = (val >> Y) & ((1 << X) - 1);
             if (X != 5)
                 alpha = alpha * 4 + alpha / 2;
@@ -227,24 +227,24 @@ void ConvertAXIYTexture(u32 width, u32 height, u32* output, u32 addr, u32 palAdd
     }
 }
 
-template void ConvertAXIYTexture<outputFmt_RGB6A5, 5, 3>(u32, u32, u32*, u32, u32, GPU&);
-template void ConvertAXIYTexture<outputFmt_RGB6A5, 3, 5>(u32, u32, u32*, u32, u32, GPU&);
+template void ConvertAXIYTexture<outputFmt_RGB6A5, 5, 3>(u32, u32, u32*, u32, u32, TextureMemory);
+template void ConvertAXIYTexture<outputFmt_RGB6A5, 3, 5>(u32, u32, u32*, u32, u32, TextureMemory);
 
 template <int outputFmt, int colorBits>
-void ConvertNColorsTexture(u32 width, u32 height, u32* output, u32 addr, u32 palAddr, bool color0Transparent, GPU& gpu)
+void ConvertNColorsTexture(u32 width, u32 height, u32* output, u32 addr, u32 palAddr, bool color0Transparent, TextureMemory memory)
 {
     for (int y = 0; y < height; y++)
     {
         for (int x = 0; x < width / (16 / colorBits); x++)
         {
             // smallest possible row is 8 pixels with 2bpp => fits in u16
-            u16 val = gpu.ReadVRAMFlat_Texture<u16>(addr + 2 * (x + y * (width / (16 / colorBits))));
+            u16 val = memory.ReadVRAMFlat_Texture<u16>(addr + 2 * (x + y * (width / (16 / colorBits))));
 
             for (int i = 0; i < 16 / colorBits; i++)
             {
                 u32 index = val & ((1 << colorBits) - 1);
                 val >>= colorBits;
-                u16 color = gpu.ReadVRAMFlat_TexPal<u16>(palAddr + index * 2);
+                u16 color = memory.ReadVRAMFlat_TexPal<u16>(palAddr + index * 2);
 
                 bool transparent = color0Transparent && index == 0;
                 u32 res;
@@ -263,8 +263,26 @@ void ConvertNColorsTexture(u32 width, u32 height, u32* output, u32 addr, u32 pal
     }
 }
 
-template void ConvertNColorsTexture<outputFmt_RGB6A5, 2>(u32, u32, u32*, u32, u32, bool, GPU&);
-template void ConvertNColorsTexture<outputFmt_RGB6A5, 4>(u32, u32, u32*, u32, u32, bool, GPU&);
-template void ConvertNColorsTexture<outputFmt_RGB6A5, 8>(u32, u32, u32*, u32, u32, bool, GPU&);
+template void ConvertNColorsTexture<outputFmt_RGB6A5, 2>(u32, u32, u32*, u32, u32, bool, TextureMemory);
+template void ConvertNColorsTexture<outputFmt_RGB6A5, 4>(u32, u32, u32*, u32, u32, bool, TextureMemory);
+template void ConvertNColorsTexture<outputFmt_RGB6A5, 8>(u32, u32, u32*, u32, u32, bool, TextureMemory);
+
+void DecodeTexture(u32 texParam, u32 palBase, u32* output, TextureMemory memory)
+{
+    const u32 width = TextureWidth(texParam), height = TextureHeight(texParam);
+    const u32 addr = TextureAddr(texParam);
+    const u32 palAddr = (palBase * 16) & 0x1FFFF;
+    const bool color0Transparent = texParam & (1 << 29);
+    switch (TextureFormat(texParam))
+    {
+    case 1: ConvertAXIYTexture<outputFmt_RGB6A5, 3, 5>(width, height, output, addr, palAddr, memory); break;
+    case 6: ConvertAXIYTexture<outputFmt_RGB6A5, 5, 3>(width, height, output, addr, palAddr, memory); break;
+    case 2: ConvertNColorsTexture<outputFmt_RGB6A5, 2>(width, height, output, addr, (palBase * 8) & 0x1FFFF, color0Transparent, memory); break;
+    case 3: ConvertNColorsTexture<outputFmt_RGB6A5, 4>(width, height, output, addr, palAddr, color0Transparent, memory); break;
+    case 4: ConvertNColorsTexture<outputFmt_RGB6A5, 8>(width, height, output, addr, palAddr, color0Transparent, memory); break;
+    case 5: ConvertCompressedTexture<outputFmt_RGB6A5>(width, height, output, addr, CompressedTextureAux(addr), palBase * 16, memory); break;
+    case 7: ConvertBitmapTexture<outputFmt_RGB6A5>(width, height, output, addr, memory); break;
+    }
+}
 
 }
