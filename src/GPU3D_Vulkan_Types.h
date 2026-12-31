@@ -470,7 +470,7 @@ struct VkScenePolygon
     // SetupPolygon's: consecutive polygons with the same RenderKey and Lines draw together
     u32 RenderKey;
     u32 TexWord;
-    bool Lines;
+    bool Lines;  // not for a line polygon on one DS pixel, which is two triangles
     // its texture is one of the light or the UI textures
     bool Light;
     bool Ui;

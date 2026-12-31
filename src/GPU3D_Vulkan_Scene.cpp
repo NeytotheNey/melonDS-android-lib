@@ -254,10 +254,10 @@ bool CollectPolygons(const VkSceneInput& input, u32 numPolygons, VkScene& scene)
     return anyOpaqueDraw;
 }
 
-void AddVertex(VkScene& scene, const VkPositionMap& map, const VkScenePolygon& out, u32 j, u32 attr)
+// from is the polygon's vertex j, or one like it at another position.
+void AddVertex(VkScene& scene, const VkPositionMap& map, const VkScenePolygon& out, u32 j, const Vertex& from, u32 attr)
 {
     const Polygon& polygon = *out.PolyData;
-    const Vertex& from = *polygon.Vertices[j];
     VkSceneVertex& to = scene.Vertices[scene.NumVertices++];
 
     u32 z, zattr;
@@ -277,7 +277,27 @@ void AddVertex(VkScene& scene, const VkPositionMap& map, const VkScenePolygon& o
     to.TexAttr = (polygon.TexParam >> 16) | (polygon.TexPalette << 16);
 }
 
-// A line's first two vertices that aren't on the same DS pixel.
+// The rest of a line that is all on one DS pixel, which the DS fills: triangles, as a GPU's line there draws nothing or a neighbor.
+void AddLinePixel(VkScene& scene, const VkPositionMap& map, VkScenePolygon& out, u32 attr)
+{
+    out.Lines = false;
+    const u32 first = scene.NumVertices - 1;
+    for (int j = 1; j < 4; j++)
+    {
+        Vertex corner = *out.PolyData->Vertices[0];
+        const int right = j < 3, down = j > 1;
+        corner.FinalPosition[0] += right;
+        corner.FinalPosition[1] += down;
+        corner.HiresPosition[0] += right * 16;
+        corner.HiresPosition[1] += down * 16;
+        AddVertex(scene, map, out, 0, corner, attr);
+    }
+    for (u32 j : {1, 2, 0, 2, 3})
+        scene.Indices[scene.NumIndices++] = (u16)(first + j);
+    out.NumIndices = 6;
+}
+
+// A line's first two vertices that aren't on the same DS pixel, or that pixel's square when there is only one.
 void AddLine(VkScene& scene, const VkPositionMap& map, VkScenePolygon& out, u32 numVertices, u32 attr)
 {
     const Polygon& polygon = *out.PolyData;
@@ -290,15 +310,10 @@ void AddLine(VkScene& scene, const VkPositionMap& map, VkScenePolygon& out, u32 
 
         scene.Indices[scene.NumIndices++] = (u16)scene.NumVertices;
         out.NumIndices++;
-        AddVertex(scene, map, out, j, attr);
+        AddVertex(scene, map, out, j, *polygon.Vertices[j], attr);
     }
-
-    // one index alone would pair with the batch's next line
     if (out.NumIndices == 1)
-    {
-        scene.NumIndices--;
-        out.NumIndices = 0;
-    }
+        AddLinePixel(scene, map, out, attr);
 }
 
 // A fan around the first vertex.
@@ -314,7 +329,7 @@ void AddTriangles(VkScene& scene, const VkPositionMap& map, VkScenePolygon& out,
             scene.Indices[scene.NumIndices++] = (u16)scene.NumVertices;
             out.NumIndices += 3;
         }
-        AddVertex(scene, map, out, j, attr);
+        AddVertex(scene, map, out, j, *out.PolyData->Vertices[j], attr);
     }
 }
 
@@ -328,7 +343,7 @@ void BuildPolygons(const VkSceneInput& input, VkScene& scene, const VkPositionMa
         out.FirstIndex = scene.NumIndices;
         out.FirstSkirtIndex = scene.NumSkirtIndices;
         // only skirts can fill the vertices early (the indices have room for every polygon); the polygon then draws nothing
-        if (scene.NumVertices + (out.Lines ? std::min(numVertices, 2u) : numVertices) > kVkMaxVertices)
+        if (scene.NumVertices + (out.Lines ? 4u : numVertices) > kVkMaxVertices)
             continue;
 
         u32 attr = polygon.Attr & 0x1F00C8F0;
