@@ -274,7 +274,7 @@ void AddLinePixel(VkScene& scene, const VkPositionMap& map, VkScenePolygon& out,
     out.NumIndices = 6;
 }
 
-// A line's first two vertices that aren't on the same DS pixel.
+// A line's first two vertices that aren't on the same DS pixel, or that pixel's square when there is only one.
 void AddLine(VkScene& scene, const VkPositionMap& map, VkScenePolygon& out, u32 numVertices, u32 attr)
 {
     const Polygon& polygon = *out.PolyData;
