@@ -742,6 +742,22 @@ void GLRenderer::FreeDepthOut() noexcept
     DepthResolveAttached = 0;
 }
 
+bool GLRenderer::BuildDepthResolve() noexcept
+{
+    if (!OpenGL::CompileVertexFragmentProgram(DepthResolveShader, kFinalPassVS, kDepthResolveFS, "DepthResolveShader",
+                                              {{"vPosition", 0}}, {{"oColor", 0}}))
+    {
+        DepthResolveFailed = true;
+        Platform::Log(Platform::LogLevel::Error, "the depth resolve program didn't build, so the frontend gets no depth\n");
+        return false;
+    }
+    glUseProgram(DepthResolveShader);
+    glUniform1i(glGetUniformLocation(DepthResolveShader, "DepthBuffer"), 0);
+    glUniform1i(glGetUniformLocation(DepthResolveShader, "AttrBuffer"), 1);
+    DepthResolveWBufferLoc = glGetUniformLocation(DepthResolveShader, "uWBuffer");
+    return true;
+}
+
 // The frontend's depth pass into DepthOutTex; a failure leaves the frontend without depth, never the frame.
 void GLRenderer::ResolveDepth(const GPU3D& gpu3d) noexcept
 {
@@ -749,20 +765,8 @@ void GLRenderer::ResolveDepth(const GPU3D& gpu3d) noexcept
     DepthOutCamera = {};
     if (DepthResolveFailed)
         return;
-    if (!DepthResolveShader)
-    {
-        if (!OpenGL::CompileVertexFragmentProgram(DepthResolveShader, kFinalPassVS, kDepthResolveFS, "DepthResolveShader",
-                                                  {{"vPosition", 0}}, {{"oColor", 0}}))
-        {
-            DepthResolveFailed = true;
-            Platform::Log(Platform::LogLevel::Error, "the depth resolve program didn't build, so the frontend gets no depth\n");
-            return;
-        }
-        glUseProgram(DepthResolveShader);
-        glUniform1i(glGetUniformLocation(DepthResolveShader, "DepthBuffer"), 0);
-        glUniform1i(glGetUniformLocation(DepthResolveShader, "AttrBuffer"), 1);
-        DepthResolveWBufferLoc = glGetUniformLocation(DepthResolveShader, "uWBuffer");
-    }
+    if (!DepthResolveShader && !BuildDepthResolve())
+        return;
 
     if (!DepthResolveFB)
         glGenFramebuffers(1, &DepthResolveFB);

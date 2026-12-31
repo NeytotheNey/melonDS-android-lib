@@ -305,6 +305,14 @@ bool GLRenderer::SetupAccelDepth(DepthCamera& camera)
     return true;
 }
 
+bool GLRenderer::PrepareDepthEffects()
+{
+    bool built = CurGLCompositor.PrepareDepthEffects();
+    if (!DepthResolveShader && !DepthResolveFailed)
+        built |= BuildDepthResolve();
+    return built;
+}
+
 void GLRenderer::SavestateLoaded()
 {
     CurGLCompositor.ResetWingHold();
