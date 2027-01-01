@@ -635,7 +635,8 @@ void SoftRenderer::DoCapture(u32 line, u32 width)
         if (record && capmode != 1)
             memcpy(record->Planes[line], BGOBJLine, sizeof(record->Planes[line]));
 
-        if (CurJob->Accelerated)
+        // mode 1 (source B only) fetches no 3D line, so _3DLine may be stale or never set
+        if (CurJob->Accelerated && capmode != 1)
         {
             // in GPU3D::CurrentRenderer->Accelerated mode, compositing is normally done on the GPU
             // but when doing display capture, we do need the composited output
