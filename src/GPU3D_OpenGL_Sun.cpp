@@ -437,7 +437,7 @@ u32* GLRenderer::SetupSunVertices(const SunFrame& frame, const RendererPolygon* 
     double maxw = 0.0;
     for (int i = 0; i < n; i++)
         maxw = std::max(maxw, shadow[i].Clip[3]);
-    const u32 vtxattr = (poly->Attr & 0x1F00C8F0) | (poly->FacingView ? (1 << 8) : 0) | VtxAttr_SunShadow;
+    const u32 vtxattr = (poly->Attr & 0x3F00C8F0) | (poly->FacingView ? (1 << 8) : 0) | VtxAttr_SunShadow;
     const Vertex* first = poly->Vertices[0];
     const u32 color = (first->FinalColor[0] >> 1) | ((first->FinalColor[1] >> 1) << 8) | ((first->FinalColor[2] >> 1) << 16)
                       | (((poly->Attr >> 16) & 0x1F) << 24);

@@ -990,7 +990,7 @@ void GLRenderer::BuildPolygons(GLRenderer::RendererPolygon* polygons, int npolys
 
         u32 alpha = (polyattr >> 16) & 0x1F;
 
-        u32 vtxattr = polyattr & 0x1F00C8F0;
+        u32 vtxattr = polyattr & 0x3F00C8F0;
         if (poly->FacingView) vtxattr |= (1<<8);
         if (poly->WBuffer)    vtxattr |= (1<<9);
         if (TagCamera != GPU3D::NoSceneCamera && poly->Camera != TagCamera) vtxattr |= VtxAttr_OtherCamera;

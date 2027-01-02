@@ -447,7 +447,7 @@ void SetupSunVertices(const SunFrame& frame, const VkPositionMap& map, const VkS
     double maxw = 0.0;
     for (int i = 0; i < n; i++)
         maxw = std::max(maxw, shadow[i].Clip[3]);
-    const u32 attr = (poly->Attr & 0x1F00C8F0) | (poly->FacingView ? (1 << 8) : 0) | kVkVtxAttrSunShadow;
+    const u32 attr = (poly->Attr & 0x3F00C8F0) | (poly->FacingView ? (1 << 8) : 0) | kVkVtxAttrSunShadow;
     const Vertex* first = poly->Vertices[0];
     for (int i = 0; i < n; i++)
     {
