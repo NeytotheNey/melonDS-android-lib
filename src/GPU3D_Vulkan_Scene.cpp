@@ -346,7 +346,7 @@ void BuildPolygons(const VkSceneInput& input, VkScene& scene, const VkPositionMa
         if (scene.NumVertices + (out.Lines ? 4u : numVertices) > kVkMaxVertices)
             continue;
 
-        u32 attr = polygon.Attr & 0x1F00C8F0;
+        u32 attr = polygon.Attr & 0x3F00C8F0;
         if (polygon.FacingView) attr |= 1<<8;
         if (polygon.WBuffer)    attr |= 1<<9;
         if (input.TagCamera != GPU3D::NoSceneCamera && polygon.Camera != input.TagCamera) attr |= kVkVtxAttrOtherCamera;
